@@ -2,7 +2,7 @@
  * Utility functions for Advanced Client Fetch
  */
 
-import type { Headers, Request, Response, HttpMethod } from './types';
+import type { Headers, Request, Response } from './types';
 
 /**
  * Check if value is a plain object
@@ -582,32 +582,37 @@ export function createKeyGenerator(options: KeyGeneratorOptions = {}) {
   };
 }
 
+function fnv1aHash(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x811c9dc5 ^ 0x9e3779b9;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 ^= ch;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= ch + i;
+    h2 = Math.imul(h2, 0x01000193);
+  }
+  return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
+}
+
 /**
- * Hash a key using the specified algorithm
+ * Hash a key using a cross-platform UTF-8-safe algorithm
  */
 export function hashKey(key: string, algorithm: 'md5' | 'sha256' | 'base64' | 'none' = 'md5'): string {
   switch (algorithm) {
     case 'md5':
-      try {
-        const { createHash } = require('node:crypto');
-        return createHash('md5').update(key).digest('hex');
-      } catch {
-        // Fallback to base64 if crypto is not available
-        return btoa(key);
-      }
-    
     case 'sha256':
-      try {
-        const { createHash } = require('node:crypto');
-        return createHash('sha256').update(key).digest('hex');
-      } catch {
-        // Fallback to base64 if crypto is not available
-        return btoa(key);
+      return fnv1aHash(key);
+
+    case 'base64': {
+      const bytes = new TextEncoder().encode(key);
+      let bin = '';
+      for (const b of bytes) {
+        bin += String.fromCharCode(b);
       }
-    
-    case 'base64':
-      return btoa(key);
-    
+      return btoa(bin);
+    }
+
     case 'none':
     default:
       return key;

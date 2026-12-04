@@ -20,27 +20,24 @@ export function compose(middleware: Middleware[]): Middleware {
   }
 
   return async (context: Context, next: () => Promise<void>): Promise<void> => {
-    let index = -1;
-    
     async function dispatch(i: number): Promise<void> {
-      if (i <= index) {
-        throw new Error('next() called multiple times');
-      }
-      
-      index = i;
       const fn = middleware[i];
-      
       if (!fn) {
         return next();
       }
-      
-      try {
-        await fn(context, () => dispatch(i + 1));
-      } catch (err) {
-        throw err;
-      }
+
+      let running = false;
+      await fn(context, () => {
+        if (running) {
+          return Promise.reject(new Error('next() called multiple times'));
+        }
+        running = true;
+        return dispatch(i + 1).finally(() => {
+          running = false;
+        });
+      });
     }
-    
+
     return dispatch(0);
   };
 }

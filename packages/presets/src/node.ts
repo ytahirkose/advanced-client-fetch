@@ -3,27 +3,24 @@
  * Optimized for Node.js runtime with full feature set
  */
 
-import { createClient, type Client, type ClientOptions } from '@advanced-client-fetch/core';
-import { 
-  retry, 
-  timeout, 
-  cache, 
-  rateLimit, 
-  circuitBreaker, 
-  dedupe, 
-  metrics 
+import { createClient, type Client, type ClientOptions, type Middleware } from '@advanced-client-fetch/core';
+import {
+  retry,
+  timeout,
+  cache,
+  rateLimit,
+  circuitBreaker,
+  dedupe,
+  metrics,
+  type RetryPluginOptions,
+  type CachePluginOptions,
+  type RateLimitPluginOptions,
+  type CircuitBreakerPluginOptions,
+  type DedupePluginOptions,
+  type MetricsOptions as MetricsPluginOptions
 } from '@advanced-client-fetch/plugins';
-import type { 
-  Middleware, 
-  RetryPluginOptions, 
-  CachePluginOptions,
-  RateLimitPluginOptions,
-  CircuitBreakerPluginOptions,
-  DedupePluginOptions, 
-  MetricsPluginOptions 
-} from '@advanced-client-fetch/core';
 
-export interface NodePresetOptions extends ClientOptions {
+export interface NodePresetOptions extends Omit<ClientOptions, 'timeout'> {
   /** Enable retry middleware */
   retry?: boolean | RetryPluginOptions;
   /** Enable timeout middleware */
@@ -78,7 +75,7 @@ export function createNodeClient(options: NodePresetOptions = {}): Client {
   if (timeoutOptions) {
     const timeoutConfig = typeof timeoutOptions === 'number'
       ? { timeout: timeoutOptions }
-      : timeoutOptions;
+      : { timeout: 30000 };
     nodeMiddleware.push(timeout(timeoutConfig));
   }
 

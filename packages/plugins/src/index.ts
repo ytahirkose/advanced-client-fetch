@@ -42,25 +42,13 @@ export {
 // Rate limiting plugin
 export {
   rateLimit,
-  tokenBucketRateLimit,
-  slidingWindowRateLimit,
-  adaptiveRateLimit,
   type RateLimitPluginOptions,
-  type RateLimitStorage,
-  type RateLimitInfo,
-  MemoryRateLimitStorage,
 } from './rate-limit.js';
 
 // Circuit breaker plugin
 export {
   circuitBreaker,
-  circuitBreakerWithCustomDetection,
-  adaptiveCircuitBreaker,
   type CircuitBreakerPluginOptions,
-  type CircuitBreakerStorage,
-  type CircuitBreakerState,
-  type CircuitBreakerInfo,
-  MemoryCircuitBreakerStorage,
 } from './circuit-breaker.js';
 
 // Deduplication plugin

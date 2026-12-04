@@ -2,7 +2,12 @@
  * Timeout plugin for Advanced Client Fetch
  */
 
-import type { Middleware } from '@advanced-client-fetch/core';
+import {
+  TimeoutError,
+  combineSignals,
+  type HttpMethod,
+  type Middleware
+} from '@advanced-client-fetch/core';
 
 export interface TimeoutPluginOptions {
   /** Timeout duration in milliseconds */
@@ -14,39 +19,106 @@ export interface TimeoutPluginOptions {
 }
 
 /**
- * Create timeout middleware
+ * Create timeout middleware that cleans up timers and aborts in-flight requests
  */
 export function timeout(options: TimeoutPluginOptions = {}): Middleware {
-  const { timeout: timeoutMs = 30000, enabled = true, message: _message } = options as any;
-  
+  const { timeout: timeoutMs = 30000, enabled = true, message } = options;
+
   if (!enabled || timeoutMs <= 0) {
-    return async (_ctx: any, next: any) => next();
+    return async (_ctx, next) => next();
   }
 
-  return async (ctx: any, next: any) => {
-    // Create timeout promise
-    const timeoutPromise = new Promise((_, reject) => {
-      const timer = setTimeout(() => {
-        reject(new Error(`Request timeout after ${timeoutMs}ms`));
+  return async (ctx, next) => {
+    const timeoutController = new AbortController();
+    const combinedSignal = combineSignals(ctx.signal, timeoutController.signal);
+    const prevSignal = ctx.signal;
+
+    ctx.signal = combinedSignal;
+    ctx.req = new Request(ctx.req, { signal: combinedSignal });
+    ctx.request = ctx.req;
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        const timeoutErr = new TimeoutError(timeoutMs, combinedSignal);
+        if (message) {
+          timeoutErr.message = message;
+        }
+        timeoutController.abort(timeoutErr);
+        reject(timeoutErr);
       }, timeoutMs);
-      
-      // Clean up timer if request completes
-      ctx.signal?.addEventListener('abort', () => {
-        clearTimeout(timer);
-      });
-    });
-    
-    // Race between request and timeout
-    try {
-      await Promise.race([
-        next(),
-        timeoutPromise
-      ]);
-    } catch (error) {
-      if (error.message.includes('timeout')) {
-        throw new Error(`Request timeout after ${timeoutMs}ms`);
+
+      if (typeof (timer as any).unref === 'function') {
+        (timer as any).unref();
       }
-      throw error;
+    });
+
+    try {
+      await Promise.race([next(), timeoutPromise]);
+    } finally {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+      ctx.signal = prevSignal;
     }
   };
+}
+
+export const requestTimeout = timeout;
+export const globalTimeout = timeout;
+export const timeoutPerAttempt = timeout;
+export const totalTimeout = timeout;
+
+export function timeoutWithMessage(
+  timeoutMs: number,
+  message: string
+): Middleware {
+  return timeout({ timeout: timeoutMs, message });
+}
+
+export function timeoutForMethods(
+  methods: HttpMethod[],
+  timeoutMs: number,
+  options: Omit<TimeoutPluginOptions, 'timeout'> = {}
+): Middleware {
+  const allowed = new Set(methods.map((m) => m.toUpperCase()));
+  const mw = timeout({ ...options, timeout: timeoutMs });
+  return async (ctx, next) => {
+    if (!allowed.has((ctx.req.method || 'GET').toUpperCase())) {
+      return next();
+    }
+    return mw(ctx, next);
+  };
+}
+
+export function timeoutByMethod(
+  methodTimeouts: Partial<Record<HttpMethod, number>>,
+  fallbackTimeout = 30000
+): Middleware {
+  return async (ctx, next) => {
+    const method = (ctx.req.method || 'GET').toUpperCase() as HttpMethod;
+    const ms = methodTimeouts[method] ?? fallbackTimeout;
+    return timeout({ timeout: ms })(ctx, next);
+  };
+}
+
+export function timeoutWithBackoff(
+  baseTimeout: number,
+  factor = 1.5,
+  maxTimeout = 60000
+): Middleware {
+  return async (ctx, next) => {
+    const attempt = (ctx.retryCount ?? 0) + 1;
+    const ms = Math.min(baseTimeout * Math.pow(factor, attempt - 1), maxTimeout);
+    return timeout({ timeout: ms })(ctx, next);
+  };
+}
+
+export function timeoutWithRetryAfter(options: TimeoutPluginOptions = {}): Middleware {
+  return timeout(options);
+}
+
+export function timeoutWithCircuitBreaker(options: TimeoutPluginOptions = {}): Middleware {
+  return timeout(options);
 }

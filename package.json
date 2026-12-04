@@ -1,6 +1,6 @@
 {
   "name": "advanced-client-fetch",
-  "version": "1.1.8",
+  "version": "1.2.0",
   "description": "🚀 Modern HTTP client with fetch-first design, plugin architecture, and security features. Works across all platforms with automatic cookie management and SSRF protection.",
   "type": "module",
   "private": false,
@@ -23,30 +23,26 @@
   "files": [
     "dist",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "scripts": {
-    "build": "pnpm -r build",
+    "build": "pnpm -r build && tsup",
     "build:core": "pnpm --filter @advanced-client-fetch/core build",
     "build:plugins": "pnpm --filter @advanced-client-fetch/plugins build",
     "build:presets": "pnpm --filter @advanced-client-fetch/presets build",
-    "build:axios-adapter": "pnpm --filter @advanced-client-fetch/axios-adapter build",
+    "build:axios-adapter": "pnpm --filter advanced-client-fetch-axios-adapter build",
     "dev": "pnpm -r dev",
     "test": "pnpm -r test",
     "test:watch": "pnpm -r test:watch",
-    "test:integration": "pnpm -r test:integration",
     "test:coverage": "pnpm -r test:coverage",
     "lint": "pnpm -r lint",
     "lint:fix": "pnpm -r lint:fix",
-    "clean": "pnpm -r clean",
+    "clean": "pnpm -r clean && rm -rf dist",
     "typecheck": "pnpm -r typecheck",
     "analyze": "node scripts/analyze-bundle.js",
     "analyze:size": "pnpm build && pnpm analyze",
-    "prepublishOnly": "pnpm build",
-    "release": "pnpm build && pnpm -r publish --access public",
-    "changeset": "changeset",
-    "version-packages": "changeset version",
-    "release-packages": "changeset publish"
+    "prepublishOnly": "pnpm build && pnpm test"
   },
   "keywords": [
     "http",
@@ -75,16 +71,7 @@
     "cloudflare",
     "vercel",
     "serverless",
-    "microservice",
-    "api-gateway",
-    "cdn",
-    "websocket",
-    "streaming",
-    "real-time",
-    "batch",
-    "production",
-    "development",
-    "testing"
+    "microservice"
   ],
   "author": {
     "name": "Yasar Tahir Kose",
@@ -104,22 +91,20 @@
     "node": ">=18.0.0",
     "pnpm": ">=8.0.0"
   },
-  "packageManager": "pnpm@8.15.0",
   "workspaces": [
     "packages/*"
   ],
   "devDependencies": {
-    "@changesets/cli": "^2.27.1",
-    "@types/node": "^20.10.0",
-    "@typescript-eslint/eslint-plugin": "^8.44.0",
-    "@typescript-eslint/parser": "^8.44.0",
-    "@vitest/coverage-v8": "^1.0.0",
-    "eslint": "^8.55.0",
-    "prettier": "^3.1.0",
-    "terser": "^5.44.0",
-    "tsup": "^8.0.0",
-    "typescript": "^5.3.0",
-    "vitest": "^1.0.0"
+    "@changesets/cli": "^2.29.7",
+    "@types/node": "^22.15.0",
+    "@typescript-eslint/eslint-plugin": "^8.46.0",
+    "@typescript-eslint/parser": "^8.46.0",
+    "@vitest/coverage-v8": "^3.2.4",
+    "eslint": "^9.39.0",
+    "prettier": "^3.6.2",
+    "tsup": "^8.5.0",
+    "typescript": "^5.9.2",
+    "vitest": "^3.2.4"
   },
   "peerDependencies": {
     "typescript": ">=5.0.0"

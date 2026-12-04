@@ -170,6 +170,8 @@ export interface RequestOptions {
   onResponse?: (response: Response) => void;
   /** Error callback */
   onError?: (error: Error) => void;
+  /** Include credentials (cookies) on cross-site Fetch requests */
+  withCredentials?: boolean;
 }
 
 // Client types
@@ -205,7 +207,7 @@ export interface ClientOptions {
   plugins?: Middleware[];
   /** Request/response interceptors */
   interceptors?: {
-    request?: Array<(request: Request) => Request>;
+    request?: Array<(request: Request) => Request | Promise<Request>>;
     response?: Array<(response: any) => any>;
   };
   /** Query parameter serializer */

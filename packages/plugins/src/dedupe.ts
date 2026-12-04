@@ -2,8 +2,12 @@
  * Deduplication plugin for Advanced Client Fetch
  */
 
-import type { Middleware, Request, Response } from '@advanced-client-fetch/core';
-import { defaultKeyGenerator } from '@advanced-client-fetch/core';
+import {
+  defaultKeyGenerator,
+  type Middleware,
+  type Request,
+  type Response
+} from '@advanced-client-fetch/core';
 
 export interface DedupePluginOptions {
   /** Maximum age for deduplication in milliseconds */
@@ -26,7 +30,7 @@ export interface DedupeStorage {
 }
 
 export interface DedupeEntry {
-  promise: Promise<Response>;
+  response: Response;
   timestamp: number;
 }
 
@@ -37,26 +41,26 @@ export interface InFlightRequest {
 }
 
 /**
- * In-memory deduplication storage
+ * In-memory deduplication storage with lazy unref'd cleanup
  */
 export class MemoryDedupeStorage implements DedupeStorage {
   private storage = new Map<string, DedupeEntry>();
-  private cleanupInterval: NodeJS.Timeout | null = null;
+  private cleanupInterval: ReturnType<typeof setInterval> | null = null;
 
-  constructor() {
-    this.startCleanup();
-  }
-
-  private startCleanup(): void {
+  private ensureCleanup(): void {
+    if (this.cleanupInterval !== null) return;
     this.cleanupInterval = setInterval(() => {
       this.cleanup();
-    }, 30000); // Clean up every 30 seconds
+    }, 30000);
+    if (typeof (this.cleanupInterval as any).unref === 'function') {
+      (this.cleanupInterval as any).unref();
+    }
   }
 
   private cleanup(): void {
     const now = Date.now();
     for (const [key, entry] of this.storage.entries()) {
-      if (now - entry.timestamp > 300000) { // 5 minutes
+      if (now - entry.timestamp > 300000) {
         this.storage.delete(key);
       }
     }
@@ -66,8 +70,7 @@ export class MemoryDedupeStorage implements DedupeStorage {
     const entry = this.storage.get(key);
     if (!entry) return undefined;
 
-    const now = Date.now();
-    if (now - entry.timestamp > 300000) { // 5 minutes
+    if (Date.now() - entry.timestamp > 300000) {
       this.storage.delete(key);
       return undefined;
     }
@@ -76,6 +79,7 @@ export class MemoryDedupeStorage implements DedupeStorage {
   }
 
   async set(key: string, entry: DedupeEntry): Promise<void> {
+    this.ensureCleanup();
     this.storage.set(key, entry);
   }
 
@@ -97,119 +101,104 @@ export class MemoryDedupeStorage implements DedupeStorage {
 }
 
 /**
- * Create deduplication middleware
+ * Create deduplication middleware that clones Responses safely for every caller
  */
 export function dedupe(options: DedupePluginOptions = {}): Middleware {
   const {
-    maxAge = 30000, // 30 seconds
+    maxAge = 30000,
     maxPending = 10,
     keyGenerator = defaultKeyGenerator,
     onDedupe,
-    enabled = true,
-  } = options as any;
+    enabled = true
+  } = options;
 
   if (!enabled) {
-    return async (_ctx: any, next: any) => next();
+    return async (_ctx, next) => next();
   }
 
   const storage = new MemoryDedupeStorage();
   const pendingRequests = new Map<string, InFlightRequest>();
 
-  return async (ctx: any, next: any) => {
+  return async (ctx, next) => {
     const key = keyGenerator(ctx.req);
     const now = Date.now();
 
-    // Check if request is already in flight
     const pendingRequest = pendingRequests.get(key);
     if (pendingRequest) {
-      if (onDedupe) {
-        onDedupe(key);
-      }
-      
-      // Return the existing promise
-      ctx.res = await pendingRequest.promise;
+      onDedupe?.(key);
+      const sharedRes = await pendingRequest.promise;
+      const cloned = sharedRes.clone();
+      ctx.res = cloned;
+      ctx.response = cloned;
       return;
     }
 
-    // Check if we have a cached response
-    const cachedEntry = await storage.get(key);
-    if (cachedEntry && (now - cachedEntry.timestamp) < maxAge) {
-      if (onDedupe) {
-        onDedupe(key);
-      }
-      
-      ctx.res = await cachedEntry.promise;
-      return;
-    }
-
-    // Check if we have too many pending requests
     if (pendingRequests.size >= maxPending) {
-      // Remove oldest pending request
       const oldestKey = pendingRequests.keys().next().value;
       if (oldestKey) {
         pendingRequests.delete(oldestKey);
       }
     }
 
-    // Create new request
     const requestPromise = (async () => {
       try {
+        const cachedEntry = await storage.get(key);
+        if (cachedEntry && Date.now() - cachedEntry.timestamp < maxAge) {
+          onDedupe?.(key);
+          return cachedEntry.response;
+        }
+
         await next();
-        return ctx.res!;
+        const res = ctx.res ?? ctx.response;
+        if (!res) {
+          throw new Error('No response received');
+        }
+        await storage.set(key, {
+          response: res.clone(),
+          timestamp: Date.now()
+        });
+        return res;
       } finally {
-        // Remove from pending requests
         pendingRequests.delete(key);
       }
     })();
 
-    // Store as pending request
     pendingRequests.set(key, {
       promise: requestPromise,
       timestamp: now,
-      key,
+      key
     });
 
-    // Wait for request to complete
-    ctx.res = await requestPromise;
-
-    // Cache the response
-    await storage.set(key, {
-      promise: Promise.resolve(ctx.res),
-      timestamp: now,
-    });
+    const resolvedRes = await requestPromise;
+    const callerRes = resolvedRes.clone();
+    ctx.res = callerRes;
+    ctx.response = callerRes;
   };
 }
 
-/**
- * Create deduplication middleware with custom key
- */
 export function dedupeWithCustomKey(
   keyGenerator: (req: Request) => string,
   options: Omit<DedupePluginOptions, 'keyGenerator'> = {}
 ): Middleware {
   return dedupe({
     ...options,
-    keyGenerator,
+    keyGenerator
   });
 }
 
-/**
- * Create deduplication middleware that includes request body
- */
-export function dedupeWithBody(options: Omit<DedupePluginOptions, 'keyGenerator'> = {}): Middleware {
+export function dedupeWithBody(
+  options: Omit<DedupePluginOptions, 'keyGenerator'> = {}
+): Middleware {
   return dedupe({
     ...options,
     keyGenerator: (req) => {
       const baseKey = defaultKeyGenerator(req);
       const bodyKey = req.body ? JSON.stringify(req.body) : '';
       return `${baseKey}:body:${bodyKey}`;
-    },
+    }
   });
 }
 
-/**
- * Create deduplication middleware that includes specific headers
- */
 export function dedupeWithHeaders(
   headers: string[],
   options: Omit<DedupePluginOptions, 'keyGenerator'> = {}
@@ -219,32 +208,25 @@ export function dedupeWithHeaders(
     keyGenerator: (req) => {
       const baseKey = defaultKeyGenerator(req);
       const headerKey = headers
-        .map(h => `${h}:${req.headers.get(h) || ''}`)
+        .map((h) => `${h}:${req.headers.get(h) || ''}`)
         .join('|');
       return `${baseKey}:headers:${headerKey}`;
-    },
+    }
   });
 }
 
-/**
- * Get deduplication statistics
- */
 export function getDedupeStats(_storage: DedupeStorage): Promise<{
   totalEntries: number;
   pendingRequests: number;
   cacheHits: number;
 }> {
-  // This would need to be implemented in the storage class
   return Promise.resolve({
     totalEntries: 0,
     pendingRequests: 0,
-    cacheHits: 0,
+    cacheHits: 0
   });
 }
 
-/**
- * Clear deduplication cache
- */
 export function clearDedupeCache(storage: DedupeStorage): Promise<void> {
   return storage.clear();
 }

@@ -3,16 +3,18 @@
  * Optimized for browser environments
  */
 
-import { createClient, type Client, type ClientOptions } from '@advanced-client-fetch/core';
-import { retry, timeout, dedupe, metrics } from '@advanced-client-fetch/plugins';
-import type { 
-  Middleware, 
-  RetryPluginOptions, 
-  DedupePluginOptions, 
-  MetricsPluginOptions 
-} from '@advanced-client-fetch/core';
+import { createClient, type Client, type ClientOptions, type Middleware } from '@advanced-client-fetch/core';
+import {
+  retry,
+  timeout,
+  dedupe,
+  metrics,
+  type RetryPluginOptions,
+  type DedupePluginOptions,
+  type MetricsOptions as MetricsPluginOptions
+} from '@advanced-client-fetch/plugins';
 
-export interface BrowserPresetOptions extends ClientOptions {
+export interface BrowserPresetOptions extends Omit<ClientOptions, 'timeout'> {
   /** Enable retry middleware */
   retry?: boolean | RetryPluginOptions;
   /** Enable timeout middleware */
@@ -58,7 +60,7 @@ export function createBrowserClient(options: BrowserPresetOptions = {}): Client 
   if (timeoutOptions) {
     const timeoutConfig = typeof timeoutOptions === 'number'
       ? { timeout: timeoutOptions }
-      : timeoutOptions;
+      : { timeout: 30000 };
     browserMiddleware.push(timeout(timeoutConfig));
   }
 

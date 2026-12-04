@@ -2,8 +2,7 @@
  * Axios-compatible types for Advanced Client Fetch
  */
 
-// @ts-ignore
-import type { Request } from '@advanced-client-fetch/core';
+import type { Request } from 'advanced-client-fetch';
 
 // Axios-compatible request config
 export interface AxiosRequestConfig {

@@ -64,13 +64,13 @@ const user = await client.post('/users', { name: 'John', email: 'john@example.co
 ### With Plugins
 
 ```typescript
-import { createClient, retry, timeout, cache, metrics } from 'advanced-client-fetch';
+import { createClient, retry, timeout, cache, metrics } from 'advanced-client-fetch/all';
 
 const client = createClient({
   baseURL: 'https://api.example.com',
   plugins: [
     retry({ retries: 3, minDelay: 100, maxDelay: 2000 }),
-    timeout(30000),
+    timeout({ timeout: 30000 }),
     cache({ ttl: 300000 }),
     metrics({ enabled: true })
   ]
@@ -86,7 +86,7 @@ import {
   createBrowserClient,
   createDenoClient,
   createBunClient 
-} from 'advanced-client-fetch';
+} from 'advanced-client-fetch/all';
 
 // Node.js optimized
 const nodeClient = createNodeClient({
@@ -107,7 +107,7 @@ const browserClient = createBrowserClient({
 ### Axios Compatibility
 
 ```typescript
-import { createAxiosAdapter } from 'advanced-client-fetch';
+import { createAxiosAdapter } from 'advanced-client-fetch-axios-adapter';
 
 const axios = createAxiosAdapter({
   baseURL: 'https://api.example.com',

@@ -314,7 +314,7 @@ export class CircuitBreakerError extends BaseError {
 /**
  * Get error code from HTTP status
  */
-function getErrorCode(status: number): string {
+export function getErrorCode(status: number): string {
   if (status >= 400 && status < 500) {
     return 'CLIENT_ERROR';
   }

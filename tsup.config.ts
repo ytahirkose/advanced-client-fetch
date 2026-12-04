@@ -3,59 +3,45 @@ import { defineConfig } from 'tsup';
 export default defineConfig({
   entry: {
     index: 'src/index.ts',
-    all: 'src/all.ts',
+    all: 'src/all.ts'
   },
   format: ['esm', 'cjs'],
-  dts: false,
+  dts: {
+    compilerOptions: {
+      strict: false,
+      skipLibCheck: true,
+      composite: false,
+      noUnusedLocals: false,
+      noUnusedParameters: false
+    }
+  },
   sourcemap: false,
   clean: true,
   splitting: false,
-  minify: 'terser',
-  terserOptions: {
-    compress: {
-      passes: 3,
-      drop_console: true,
-      drop_debugger: true,
-      pure_getters: true,
-      unsafe: true
-    },
-    mangle: {
-      toplevel: true,
-    },
-    format: {
-      comments: false
-    }
-  },
+  minify: true,
   treeshake: true,
-  external: [],
-  esbuildOptions(options) {
-    options.conditions = ['node', 'import'];
-    options.target = 'es2020';
-    options.define = {
-      'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV || 'production')
+  target: 'es2020',
+  platform: 'neutral',
+  outExtension({ format }) {
+    return {
+      js: format === 'cjs' ? '.cjs' : '.js'
     };
-    options.minify = true;
-    options.minifyIdentifiers = true;
-    options.minifySyntax = true;
-    options.minifyWhitespace = true;
-    options.drop = ['console', 'debugger'];
-    options.treeShaking = true;
-    options.legalComments = 'none';
-    options.charset = 'ascii';
-    options.keepNames = false;
-    options.mangleProps = /^_/;
-    options.ignoreAnnotations = true;
-    options.pure = ['console.log', 'console.info', 'console.debug'];
-    options.resolveExtensions = ['.js', '.ts', '.json'];
-    options.mainFields = ['module', 'main'];
-    options.conditions = ['node', 'import', 'require'];
   },
-  banner: {
-    js: '/* ACF */'
-  },
-  platform: 'node',
-  metafile: true,
-  env: {
-    NODE_ENV: 'production'
-  }
+  external: [
+    'fs',
+    'path',
+    'url',
+    'util',
+    'crypto',
+    'stream',
+    'events',
+    'buffer',
+    'os',
+    'http',
+    'https',
+    'zlib',
+    'net',
+    'tls',
+    'dns'
+  ]
 });

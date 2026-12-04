@@ -20,7 +20,7 @@
 ## 📦 Installation
 
 ```bash
-npm install advanced-client-fetch-axios-adapter
+npm install advanced-client-fetch advanced-client-fetch-axios-adapter
 ```
 
 ## 🚀 Quick Start

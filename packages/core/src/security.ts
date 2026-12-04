@@ -9,47 +9,91 @@ import type { Middleware, Context } from './types';
  * Security options interface
  */
 export interface SecurityOptions {
+  allowedHosts?: string[];
+  blockedHosts?: string[];
+  allowedProtocols?: string[];
+  blockedHeaders?: string[];
+  maxRedirects?: number;
+  maxRequestSize?: number;
+  maxResponseSize?: number;
+  maxBodySize?: number;
+  allowPrivateIPs?: boolean;
+  allowLocalhost?: boolean;
   enableRateLimiting?: boolean;
   rateLimitWindow?: number;
   rateLimitMax?: number;
   onSecurityViolation?: (violation: SecurityViolation) => void;
-  allowPrivateIPs?: boolean;
-  maxRedirects?: number;
-  maxBodySize?: number;
-  allowedProtocols?: string[];
-  blockedHeaders?: string[];
   customValidators?: Array<(ctx: Context) => Promise<boolean>>;
 }
 
 /**
- * Check if an IP address is private
+ * Security violation interface
  */
-export function isPrivateIP(ip: string): boolean {
-  // IPv4 private ranges
-  const privateRanges = [
-    /^10\./,                    // 10.0.0.0/8
-    /^172\.(1[6-9]|2[0-9]|3[0-1])\./, // 172.16.0.0/12
-    /^192\.168\./,              // 192.168.0.0/16
-    /^127\./,                   // 127.0.0.0/8 (loopback)
-    /^169\.254\./,              // 169.254.0.0/16 (link-local)
-    /^0\./,                     // 0.0.0.0/8
-    /^::1$/,                    // IPv6 loopback
-    /^fe80:/,                   // IPv6 link-local
-    /^fc00:/,                   // IPv6 unique local
-    /^fd00:/,                   // IPv6 unique local
-  ];
-  
-  return privateRanges.some(range => range.test(ip));
+export interface SecurityViolation {
+  type: 'ssrf' | 'redirect' | 'header' | 'size' | 'rate_limit';
+  message: string;
+  url?: string;
+  headers?: Record<string, string>;
+  size?: number;
+  maxSize?: number;
+  timestamp: number;
+}
+
+function normalizeHostname(hostname: string): string {
+  const lower = hostname.trim().toLowerCase();
+  return lower.startsWith('[') && lower.endsWith(']') ? lower.slice(1, -1) : lower;
+}
+
+function matchesHostPattern(hostname: string, pattern: string): boolean {
+  const normalizedHost = normalizeHostname(hostname);
+  const normalizedPattern = normalizeHostname(pattern);
+  return (
+    normalizedHost === normalizedPattern ||
+    normalizedHost.endsWith(`.${normalizedPattern}`)
+  );
 }
 
 /**
- * Check if an IP address is localhost
+ * Check if an IP address is private or reserved
+ */
+export function isPrivateIP(ip: string): boolean {
+  let clean = normalizeHostname(ip);
+
+  // Strip IPv4-mapped IPv6 prefix (::ffff:127.0.0.1)
+  if (clean.startsWith('::ffff:')) {
+    clean = clean.slice('::ffff:'.length);
+  }
+
+  const privateRanges = [
+    /^10\./, // 10.0.0.0/8
+    /^172\.(1[6-9]|2[0-9]|3[0-1])\./, // 172.16.0.0/12
+    /^192\.168\./, // 192.168.0.0/16
+    /^127\./, // 127.0.0.0/8 (loopback)
+    /^169\.254\./, // 169.254.0.0/16 (link-local / cloud metadata)
+    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./, // 100.64.0.0/10 (CGNAT)
+    /^0\./, // 0.0.0.0/8
+    /^::1$/, // IPv6 loopback
+    /^::$/, // IPv6 unspecified
+    /^fe[89ab][0-9a-f]:/i, // IPv6 link-local fe80::/10
+    /^f[cd][0-9a-f]{2}:/i // IPv6 unique local fc00::/7
+  ];
+
+  return privateRanges.some((range) => range.test(clean));
+}
+
+/**
+ * Check if a hostname resolves/refers to localhost
  */
 export function isLocalhost(ip: string): boolean {
-  return ip === 'localhost' || 
-         ip === '127.0.0.1' || 
-         ip === '::1' || 
-         ip === '0.0.0.0';
+  const clean = normalizeHostname(ip);
+  return (
+    clean === 'localhost' ||
+    clean.endsWith('.localhost') ||
+    clean === '127.0.0.1' ||
+    clean === '::1' ||
+    clean === '::ffff:127.0.0.1' ||
+    clean === '0.0.0.0'
+  );
 }
 
 /**
@@ -58,33 +102,33 @@ export function isLocalhost(ip: string): boolean {
 export function validateUrlForSSRF(url: string, options: SecurityOptions = {}): boolean {
   try {
     const parsedUrl = new URL(url);
-    const hostname = parsedUrl.hostname;
-    
-    // Check blocked hosts
-    if (options.blockedHosts?.some(blocked => hostname.includes(blocked))) {
+    const hostname = normalizeHostname(parsedUrl.hostname);
+    const allowedProtocols = options.allowedProtocols ?? ['http:', 'https:'];
+
+    if (!allowedProtocols.includes(parsedUrl.protocol)) {
       return false;
     }
-    
-    // Check allowed hosts (if specified)
-    if (options.allowedHosts && !options.allowedHosts.some(allowed => hostname.includes(allowed))) {
+
+    if (options.blockedHosts?.some((blocked) => matchesHostPattern(hostname, blocked))) {
       return false;
     }
-    
-    // Check for private IPs
-    if (isPrivateIP(hostname)) {
+
+    if (
+      options.allowedHosts &&
+      options.allowedHosts.length > 0 &&
+      !options.allowedHosts.some((allowed) => matchesHostPattern(hostname, allowed))
+    ) {
       return false;
     }
-    
-    // Check for localhost
-    if (isLocalhost(hostname)) {
+
+    if (!options.allowPrivateIPs && isPrivateIP(hostname)) {
       return false;
     }
-    
-    // Check protocol
-    if (!['http:', 'https:'].includes(parsedUrl.protocol)) {
+
+    if (!options.allowLocalhost && isLocalhost(hostname)) {
       return false;
     }
-    
+
     return true;
   } catch {
     return false;
@@ -105,15 +149,15 @@ export function cleanHopByHopHeaders(headers: Headers): Headers {
     'transfer-encoding',
     'upgrade'
   ];
-  
+
   const cleaned = new Headers();
-  
+
   for (const [key, value] of headers.entries()) {
     if (!hopByHopHeaders.includes(key.toLowerCase())) {
       cleaned.set(key, value);
     }
   }
-  
+
   return cleaned;
 }
 
@@ -134,15 +178,15 @@ export function blockDangerousHeaders(headers: Headers): Headers {
     'x-csrf-token',
     'x-xsrf-token'
   ];
-  
+
   const cleaned = new Headers();
-  
+
   for (const [key, value] of headers.entries()) {
     if (!dangerousHeaders.includes(key.toLowerCase())) {
       cleaned.set(key, value);
     }
   }
-  
+
   return cleaned;
 }
 
@@ -152,11 +196,17 @@ export function blockDangerousHeaders(headers: Headers): Headers {
 export function createSSRFProtection(options: SecurityOptions = {}): Middleware {
   return async (ctx: Context, next: () => Promise<void>) => {
     const url = ctx.req.url;
-    
+
     if (!validateUrlForSSRF(url, options)) {
+      options.onSecurityViolation?.({
+        type: 'ssrf',
+        message: `SSRF protection: URL ${url} is not allowed`,
+        url,
+        timestamp: Date.now()
+      });
       throw new Error(`SSRF protection: URL ${url} is not allowed`);
     }
-    
+
     await next();
   };
 }
@@ -164,19 +214,15 @@ export function createSSRFProtection(options: SecurityOptions = {}): Middleware 
 /**
  * Create redirect security middleware
  */
-export function createRedirectSecurity(options: SecurityOptions = {}): Middleware {
+export function createRedirectSecurity(_options: SecurityOptions = {}): Middleware {
   return async (ctx: Context, next: () => Promise<void>) => {
-    // Store original headers
     const originalHeaders = new Headers(ctx.req.headers);
-    
-    // Clean dangerous headers before redirect
     const cleanedHeaders = blockDangerousHeaders(originalHeaders);
-    
-    // Create new request with cleaned headers
-    ctx.req = new Request(ctx.req, {
-      headers: cleanedHeaders
-    });
-    
+    const updatedReq = new Request(ctx.req, { headers: cleanedHeaders });
+
+    ctx.req = updatedReq;
+    ctx.request = updatedReq;
+
     await next();
   };
 }
@@ -186,17 +232,21 @@ export function createRedirectSecurity(options: SecurityOptions = {}): Middlewar
  */
 export function createSecurityMiddleware(options: SecurityOptions = {}): Middleware {
   return async (ctx: Context, next: () => Promise<void>) => {
-    // SSRF protection
     if (!validateUrlForSSRF(ctx.req.url, options)) {
+      options.onSecurityViolation?.({
+        type: 'ssrf',
+        message: `Security: URL ${ctx.req.url} is not allowed`,
+        url: ctx.req.url,
+        timestamp: Date.now()
+      });
       throw new Error(`Security: URL ${ctx.req.url} is not allowed`);
     }
-    
-    // Clean headers
+
     const cleanedHeaders = cleanHopByHopHeaders(ctx.req.headers);
-    ctx.req = new Request(ctx.req, {
-      headers: cleanedHeaders
-    });
-    
+    const updatedReq = new Request(ctx.req, { headers: cleanedHeaders });
+    ctx.req = updatedReq;
+    ctx.request = updatedReq;
+
     await next();
   };
 }
@@ -206,32 +256,36 @@ export function createSecurityMiddleware(options: SecurityOptions = {}): Middlew
  */
 export function sanitizeHeaders(headers: Headers): Headers {
   const sanitized = new Headers();
-  
+
   for (const [key, value] of headers.entries()) {
-    // Remove null bytes and control characters
+    // eslint-disable-next-line no-control-regex
     const sanitizedKey = key.replace(/[\x00-\x1F\x7F]/g, '');
+    // eslint-disable-next-line no-control-regex
     const sanitizedValue = value.replace(/[\x00-\x1F\x7F]/g, '');
-    
+
     if (sanitizedKey && sanitizedValue) {
       sanitized.set(sanitizedKey, sanitizedValue);
     }
   }
-  
+
   return sanitized;
 }
 
 /**
  * Validate request size
  */
-export function validateRequestSize(request: Request, maxSize: number = 10 * 1024 * 1024): boolean {
+export function validateRequestSize(
+  request: Request,
+  maxSize: number = 10 * 1024 * 1024
+): boolean {
   const contentLength = request.headers.get('content-length');
-  
+
   if (contentLength) {
     const size = parseInt(contentLength, 10);
     return size <= maxSize;
   }
-  
-  return true; // Unknown size, allow it
+
+  return true;
 }
 
 /**
@@ -242,7 +296,7 @@ export function createRequestSizeValidation(maxSize: number = 10 * 1024 * 1024):
     if (!validateRequestSize(ctx.req, maxSize)) {
       throw new Error(`Request size exceeds maximum allowed size of ${maxSize} bytes`);
     }
-    
+
     await next();
   };
 }
@@ -250,15 +304,18 @@ export function createRequestSizeValidation(maxSize: number = 10 * 1024 * 1024):
 /**
  * Validate response size
  */
-export function validateResponseSize(response: Response, maxSize: number = 50 * 1024 * 1024): boolean {
+export function validateResponseSize(
+  response: Response,
+  maxSize: number = 50 * 1024 * 1024
+): boolean {
   const contentLength = response.headers.get('content-length');
-  
+
   if (contentLength) {
     const size = parseInt(contentLength, 10);
     return size <= maxSize;
   }
-  
-  return true; // Unknown size, allow it
+
+  return true;
 }
 
 /**
@@ -267,7 +324,7 @@ export function validateResponseSize(response: Response, maxSize: number = 50 * 
 export function createResponseSizeValidation(maxSize: number = 50 * 1024 * 1024): Middleware {
   return async (ctx: Context, next: () => Promise<void>) => {
     await next();
-    
+
     if (ctx.res && !validateResponseSize(ctx.res, maxSize)) {
       throw new Error(`Response size exceeds maximum allowed size of ${maxSize} bytes`);
     }
@@ -279,61 +336,31 @@ export function createResponseSizeValidation(maxSize: number = 50 * 1024 * 1024)
  */
 export function createComprehensiveSecurity(options: SecurityOptions = {}): Middleware {
   return async (ctx: Context, next: () => Promise<void>) => {
-    // SSRF protection
     if (!validateUrlForSSRF(ctx.req.url, options)) {
       throw new Error(`Security: URL ${ctx.req.url} is not allowed`);
     }
-    
-    // Request size validation
+
     if (options.maxRequestSize && !validateRequestSize(ctx.req, options.maxRequestSize)) {
-      throw new Error(`Request size exceeds maximum allowed size`);
+      throw new Error('Request size exceeds maximum allowed size');
     }
-    
-    // Sanitize headers
+
     const sanitizedHeaders = sanitizeHeaders(ctx.req.headers);
     const cleanedHeaders = cleanHopByHopHeaders(sanitizedHeaders);
-    
-    ctx.req = new Request(ctx.req, {
-      headers: cleanedHeaders
-    });
-    
+
+    const updatedReq = new Request(ctx.req, { headers: cleanedHeaders });
+    ctx.req = updatedReq;
+    ctx.request = updatedReq;
+
     await next();
-    
-    // Response size validation
-    if (ctx.res && options.maxResponseSize && !validateResponseSize(ctx.res, options.maxResponseSize)) {
-      throw new Error(`Response size exceeds maximum allowed size`);
+
+    if (
+      ctx.res &&
+      options.maxResponseSize &&
+      !validateResponseSize(ctx.res, options.maxResponseSize)
+    ) {
+      throw new Error('Response size exceeds maximum allowed size');
     }
   };
-}
-
-/**
- * Security options interface
- */
-export interface SecurityOptions {
-  allowedHosts?: string[];
-  blockedHosts?: string[];
-  maxRedirects?: number;
-  maxRequestSize?: number;
-  maxResponseSize?: number;
-  allowPrivateIPs?: boolean;
-  allowLocalhost?: boolean;
-  enableRateLimiting?: boolean;
-  rateLimitWindow?: number;
-  rateLimitMax?: number;
-  onSecurityViolation?: (violation: SecurityViolation) => void;
-}
-
-/**
- * Security violation interface
- */
-export interface SecurityViolation {
-  type: 'ssrf' | 'redirect' | 'header' | 'size' | 'rate_limit';
-  message: string;
-  url?: string;
-  headers?: Record<string, string>;
-  size?: number;
-  maxSize?: number;
-  timestamp: number;
 }
 
 /**
@@ -342,52 +369,38 @@ export interface SecurityViolation {
 export function createEnhancedSecurity(options: SecurityOptions = {}): Middleware {
   const {
     enableRateLimiting = true,
-    rateLimitWindow = 60000, // 1 minute
-    rateLimitMax = 100, // 100 requests per minute
+    rateLimitWindow = 60000,
+    rateLimitMax = 100,
     onSecurityViolation,
     ...securityOptions
   } = options;
 
   return async (ctx: Context, next: () => Promise<void>) => {
-    // Call comprehensive security first
     await createComprehensiveSecurity(securityOptions)(ctx, next);
 
-    // Add rate limiting if enabled
-    if (enableRateLimiting) {
-      // This would integrate with the rate-limit plugin
-      // For now, we'll add a basic implementation
+    if (enableRateLimiting && typeof globalThis !== 'undefined') {
       const clientId = ctx.req.headers.get('x-forwarded-for') || 'unknown';
       const now = Date.now();
-      
-      // Simple in-memory rate limiting (in production, use Redis or similar)
-      if (typeof globalThis !== 'undefined') {
-        const rateLimitStore = (globalThis as any).__rateLimitStore || new Map();
-        (globalThis as any).__rateLimitStore = rateLimitStore;
-        
-        const key = `rate_limit:${clientId}`;
-        const requests = rateLimitStore.get(key) || [];
-        
-        // Remove old requests outside the window
-        const validRequests = requests.filter((time: number) => now - time < rateLimitWindow);
-        
-        if (validRequests.length >= rateLimitMax) {
-          const violation: SecurityViolation = {
-            type: 'rate_limit',
-            message: `Rate limit exceeded: ${validRequests.length}/${rateLimitMax} requests in ${rateLimitWindow}ms`,
-            timestamp: now
-          };
-          
-          if (onSecurityViolation) {
-            onSecurityViolation(violation);
-          }
-          
-          throw new Error(`Rate limit exceeded: ${validRequests.length}/${rateLimitMax} requests in ${rateLimitWindow}ms`);
-        }
-        
-        // Add current request
-        validRequests.push(now);
-        rateLimitStore.set(key, validRequests);
+      const rateLimitStore = (globalThis as any).__rateLimitStore || new Map();
+      (globalThis as any).__rateLimitStore = rateLimitStore;
+
+      const key = `rate_limit:${clientId}`;
+      const requests = rateLimitStore.get(key) || [];
+      const validRequests = requests.filter((time: number) => now - time < rateLimitWindow);
+
+      if (validRequests.length >= rateLimitMax) {
+        const violation: SecurityViolation = {
+          type: 'rate_limit',
+          message: `Rate limit exceeded: ${validRequests.length}/${rateLimitMax} requests in ${rateLimitWindow}ms`,
+          timestamp: now
+        };
+
+        onSecurityViolation?.(violation);
+        throw new Error(violation.message);
       }
+
+      validRequests.push(now);
+      rateLimitStore.set(key, validRequests);
     }
   };
 }

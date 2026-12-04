@@ -10,6 +10,13 @@ export * from '../packages/plugins/src/index';
 // Presets
 export * from '../packages/presets/src/index';
 
-// Re-export main types
-export type { Client, ClientOptions } from '../packages/core/src/types';
-export type { Middleware, Context } from '../packages/core/src/types';
+// Explicitly resolve type re-export ambiguities between core and plugins/presets
+export type {
+  CachePluginOptions,
+  CircuitBreakerPluginOptions,
+  DedupePluginOptions,
+  ProgressEvent,
+  RateLimitPluginOptions,
+  RetryPluginOptions
+} from '../packages/plugins/src/index';
+export type { Client, ClientOptions, Middleware, Context } from '../packages/core/src/types';

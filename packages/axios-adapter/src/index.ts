@@ -3,9 +3,22 @@
  * Provides Axios-compatible interface
  */
 
-import { createClient } from '@advanced-client-fetch/core';
-import type { ClientOptions } from '@advanced-client-fetch/core';
-import type { AxiosRequestConfig, AxiosResponse, AxiosError, AxiosInstance, AxiosInterceptorManager } from './types';
+import {
+  BaseHttpError,
+  isAbortError,
+  isTimeoutError,
+  isNetworkError,
+  createClient,
+  type ClientOptions,
+  type RequestOptions
+} from 'advanced-client-fetch';
+import type {
+  AxiosRequestConfig,
+  AxiosResponse,
+  AxiosError,
+  AxiosInstance,
+  AxiosInterceptorManager
+} from './types';
 import { AxiosErrorFactory, BaseAxiosError } from './errors';
 
 export interface AxiosAdapterOptions extends ClientOptions {
@@ -27,6 +40,7 @@ export interface AxiosAdapterInstance extends AxiosInstance {
     request: AxiosInterceptorManager<AxiosRequestConfig>;
     response: AxiosInterceptorManager<AxiosResponse>;
   };
+  VERSION: string;
 }
 
 /**
@@ -44,13 +58,14 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
     ...options
   });
 
-  // Request/Response interceptors storage
   const requestInterceptors: Array<{
     id: number;
-    onFulfilled?: (config: AxiosRequestConfig) => AxiosRequestConfig | Promise<AxiosRequestConfig>;
+    onFulfilled?: (
+      config: AxiosRequestConfig
+    ) => AxiosRequestConfig | Promise<AxiosRequestConfig>;
     onRejected?: (error: AxiosError) => AxiosError | Promise<AxiosError>;
   }> = [];
-  
+
   const responseInterceptors: Array<{
     id: number;
     onFulfilled?: (response: AxiosResponse) => AxiosResponse | Promise<AxiosResponse>;
@@ -59,10 +74,38 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
 
   let interceptorId = 0;
 
-  // Convert Advanced Client Fetch response to Axios response
+  const defaultTransformsRequest = options.transformRequest ?? [];
+  const defaultTransformsResponse = options.transformResponse ?? [];
+
+  function runRequestTransforms(
+    data: unknown,
+    headers: Record<string, string> | undefined,
+    transforms?: ((data: unknown, headers?: Record<string, string>) => unknown)[]
+  ): unknown {
+    const fns = transforms && transforms.length > 0 ? transforms : defaultTransformsRequest;
+    let current = data;
+    for (const fn of fns) {
+      current = fn(current, headers);
+    }
+    return current;
+  }
+
+  function runResponseTransforms(
+    data: unknown,
+    transforms?: ((data: unknown) => unknown)[]
+  ): unknown {
+    const fns = transforms && transforms.length > 0 ? transforms : defaultTransformsResponse;
+    let current = data;
+    for (const fn of fns) {
+      current = fn(current);
+    }
+    return current;
+  }
+
   function convertResponse(response: any, config: AxiosRequestConfig): AxiosResponse {
+    const transformedData = runResponseTransforms(response.data, config.transformResponse);
     return {
-      data: response.data,
+      data: transformedData,
       status: response.status,
       statusText: response.statusText,
       headers: response.headers || {},
@@ -71,20 +114,35 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
     };
   }
 
-  // Convert Axios config to Advanced Client Fetch options
-  function convertConfig(config: AxiosRequestConfig): ClientOptions {
+  function convertConfig(config: AxiosRequestConfig): Omit<RequestOptions, 'url'> {
+    const transformedBody =
+      config.data !== undefined
+        ? runRequestTransforms(config.data, config.headers, config.transformRequest)
+        : undefined;
+
+    const signal =
+      config.signal ??
+      (config.cancelToken && typeof (config.cancelToken as any).signal !== 'undefined'
+        ? (config.cancelToken as any).signal
+        : config.cancelToken instanceof AbortSignal
+          ? config.cancelToken
+          : undefined);
+
+    const mappedResponseType =
+      config.responseType === 'arraybuffer' ? 'arrayBuffer' : config.responseType;
+
     return {
       method: config.method?.toUpperCase() as any,
       headers: config.headers,
-      body: config.data,
+      body: transformedBody as any,
       timeout: config.timeout,
-      signal: config.signal,
+      signal,
       query: config.params,
-      responseType: config.responseType,
+      responseType: mappedResponseType,
+      withCredentials: config.withCredentials
     };
   }
 
-  // Apply request interceptors
   async function applyRequestInterceptors(config: AxiosRequestConfig): Promise<AxiosRequestConfig> {
     let processedConfig = config;
     for (const interceptor of requestInterceptors) {
@@ -95,7 +153,6 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
     return processedConfig;
   }
 
-  // Apply response interceptors
   async function applyResponseInterceptors(response: AxiosResponse): Promise<AxiosResponse> {
     let processedResponse = response;
     for (const interceptor of responseInterceptors) {
@@ -106,7 +163,6 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
     return processedResponse;
   }
 
-  // Apply error interceptors
   async function applyErrorInterceptors(error: AxiosError): Promise<AxiosError> {
     let processedError = error;
     for (const interceptor of responseInterceptors) {
@@ -117,129 +173,46 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
     return processedError;
   }
 
-  // Axios-like interface
+  async function executeRequest(config: AxiosRequestConfig): Promise<AxiosResponse> {
+    try {
+      const processedConfig = await applyRequestInterceptors(config);
+      const targetUrl = processedConfig.url!;
+      const response = await client.request({
+        ...convertConfig(processedConfig),
+        url: targetUrl,
+        method: (processedConfig.method?.toUpperCase() || 'GET') as any
+      });
+      const axiosResponse = convertResponse(response, processedConfig);
+      return await applyResponseInterceptors(axiosResponse);
+    } catch (error) {
+      throw await applyErrorInterceptors(transformError(error as Error, config));
+    }
+  }
+
   const adapter: AxiosAdapterInstance = {
-    // HTTP methods
-    get: async (url: string, config?: AxiosRequestConfig) => {
-      try {
-        const processedConfig = await applyRequestInterceptors({ ...config, method: 'GET', url });
-        const response = await client.get(url, convertConfig(processedConfig));
-        const axiosResponse = convertResponse(response, processedConfig);
-        return await applyResponseInterceptors(axiosResponse);
-      } catch (error) {
-        throw await applyErrorInterceptors(transformError(error as Error, { method: 'GET', url }));
-      }
-    },
+    get: (url: string, config?: AxiosRequestConfig) =>
+      executeRequest({ ...config, method: 'GET', url }),
 
-    post: async (url: string, data?: unknown, config?: AxiosRequestConfig) => {
-      try {
-        const processedConfig = await applyRequestInterceptors({ ...config, method: 'POST', url, data });
-        const response = await client.post(url, data, convertConfig(processedConfig));
-        const axiosResponse = convertResponse(response, processedConfig);
-        return await applyResponseInterceptors(axiosResponse);
-      } catch (error) {
-        throw await applyErrorInterceptors(transformError(error as Error, { method: 'POST', url, data }));
-      }
-    },
+    post: (url: string, data?: unknown, config?: AxiosRequestConfig) =>
+      executeRequest({ ...config, method: 'POST', url, data }),
 
-    put: async (url: string, data?: unknown, config?: AxiosRequestConfig) => {
-      try {
-        const processedConfig = await applyRequestInterceptors({ ...config, method: 'PUT', url, data });
-        const response = await client.put(url, data, convertConfig(processedConfig));
-        const axiosResponse = convertResponse(response, processedConfig);
-        return await applyResponseInterceptors(axiosResponse);
-      } catch (error) {
-        throw await applyErrorInterceptors(transformError(error as Error, { method: 'PUT', url, data }));
-      }
-    },
+    put: (url: string, data?: unknown, config?: AxiosRequestConfig) =>
+      executeRequest({ ...config, method: 'PUT', url, data }),
 
-    patch: async (url: string, data?: unknown, config?: AxiosRequestConfig) => {
-      try {
-        const processedConfig = await applyRequestInterceptors({ ...config, method: 'PATCH', url, data });
-        const response = await client.patch(url, data, convertConfig(processedConfig));
-        const axiosResponse = convertResponse(response, processedConfig);
-        return await applyResponseInterceptors(axiosResponse);
-      } catch (error) {
-        throw await applyErrorInterceptors(transformError(error as Error, { method: 'PATCH', url, data }));
-      }
-    },
+    patch: (url: string, data?: unknown, config?: AxiosRequestConfig) =>
+      executeRequest({ ...config, method: 'PATCH', url, data }),
 
-    delete: async (url: string, config?: AxiosRequestConfig) => {
-      try {
-        const processedConfig = await applyRequestInterceptors({ ...config, method: 'DELETE', url });
-        const response = await client.delete(url, convertConfig(processedConfig));
-        const axiosResponse = convertResponse(response, processedConfig);
-        return await applyResponseInterceptors(axiosResponse);
-      } catch (error) {
-        throw await applyErrorInterceptors(transformError(error as Error, { method: 'DELETE', url }));
-      }
-    },
+    delete: (url: string, config?: AxiosRequestConfig) =>
+      executeRequest({ ...config, method: 'DELETE', url }),
 
-    head: async (url: string, config?: AxiosRequestConfig) => {
-      try {
-        const processedConfig = await applyRequestInterceptors({ ...config, method: 'HEAD', url });
-        const response = await client.head(url, convertConfig(processedConfig));
-        const axiosResponse = convertResponse(response, processedConfig);
-        return await applyResponseInterceptors(axiosResponse);
-      } catch (error) {
-        throw await applyErrorInterceptors(transformError(error as Error, { method: 'HEAD', url }));
-      }
-    },
+    head: (url: string, config?: AxiosRequestConfig) =>
+      executeRequest({ ...config, method: 'HEAD', url }),
 
-    options: async (url: string, config?: AxiosRequestConfig) => {
-      try {
-        const processedConfig = await applyRequestInterceptors({ ...config, method: 'OPTIONS', url });
-        const response = await client.options(url, convertConfig(processedConfig));
-        const axiosResponse = convertResponse(response, processedConfig);
-        return await applyResponseInterceptors(axiosResponse);
-      } catch (error) {
-        throw await applyErrorInterceptors(transformError(error as Error, { method: 'OPTIONS', url }));
-      }
-    },
+    options: (url: string, config?: AxiosRequestConfig) =>
+      executeRequest({ ...config, method: 'OPTIONS', url }),
 
-    // Request method with full config
-    request: async (config: AxiosRequestConfig) => {
-      try {
-        const processedConfig = await applyRequestInterceptors(config);
-        const method = processedConfig.method?.toLowerCase() || 'get';
-        const url = processedConfig.url!;
-        const data = processedConfig.data;
-        
-        let response: Response;
-        switch (method) {
-          case 'get':
-            response = await client.get(url, convertConfig(processedConfig));
-            break;
-          case 'post':
-            response = await client.post(url, data, convertConfig(processedConfig));
-            break;
-          case 'put':
-            response = await client.put(url, data, convertConfig(processedConfig));
-            break;
-          case 'patch':
-            response = await client.patch(url, data, convertConfig(processedConfig));
-            break;
-          case 'delete':
-            response = await client.delete(url, convertConfig(processedConfig));
-            break;
-          case 'head':
-            response = await client.head(url, convertConfig(processedConfig));
-            break;
-          case 'options':
-            response = await client.options(url, convertConfig(processedConfig));
-            break;
-          default:
-            throw new Error(`Unsupported method: ${method}`);
-        }
-        
-        const axiosResponse = convertResponse(response, processedConfig);
-        return await applyResponseInterceptors(axiosResponse);
-      } catch (error) {
-        throw await applyErrorInterceptors(transformError(error as Error, config));
-      }
-    },
+    request: (config: AxiosRequestConfig) => executeRequest(config),
 
-    // Axios interceptors
     interceptors: {
       request: {
         use: (onFulfilled?: (config: any) => any, onRejected?: (error: any) => any) => {
@@ -248,7 +221,7 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
           return id;
         },
         eject: (id: number) => {
-          const index = requestInterceptors.findIndex(i => i.id === id);
+          const index = requestInterceptors.findIndex((i) => i.id === id);
           if (index !== -1) {
             requestInterceptors.splice(index, 1);
           }
@@ -264,7 +237,7 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
           return id;
         },
         eject: (id: number) => {
-          const index = responseInterceptors.findIndex(i => i.id === id);
+          const index = responseInterceptors.findIndex((i) => i.id === id);
           if (index !== -1) {
             responseInterceptors.splice(index, 1);
           }
@@ -274,8 +247,7 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
         }
       }
     },
-    
-    // Axios defaults
+
     defaults: {
       headers: options.headers || {},
       timeout: options.timeout || 0,
@@ -289,21 +261,27 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
       responseType: options.responseType || 'json'
     },
 
-    // Additional Axios-like properties
     create: (config?: AxiosAdapterOptions) => createAxiosAdapter({ ...options, ...config }),
-    
-    // Cancel token support (simplified)
+
     CancelToken: {
-      source: () => ({
-        token: new AbortController().signal,
-        cancel: (message?: string) => {
-          console.log('Cancel token triggered:', message);
-        }
-      })
+      source: () => {
+        const controller = new AbortController();
+        return {
+          token: controller.signal,
+          cancel: (message?: string) => {
+            controller.abort(message ? new Error(message) : undefined);
+          }
+        };
+      }
     },
-    
-    // Axios version
-    VERSION: '1.0.0'
+
+    isCancel: (value: unknown) =>
+      isAbortError(value) || (value instanceof Error && value.name === 'AbortError'),
+
+    isAxiosError: (payload: unknown): payload is AxiosError =>
+      Boolean((payload as any)?.isAxiosError),
+
+    VERSION: '1.1.0'
   } as any;
 
   return adapter;
@@ -313,27 +291,46 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
  * Transform error to Axios-compatible error
  */
 function transformError(error: Error, config: AxiosRequestConfig): AxiosError {
-  if (error.name === 'AbortError') {
-    return AxiosErrorFactory.createAbortError(error.message, config);
+  if (error instanceof BaseAxiosError) {
+    return error;
   }
-  
-  if (error.message.includes('timeout')) {
+
+  if (isTimeoutError(error) || error.message.toLowerCase().includes('timeout')) {
     return AxiosErrorFactory.createTimeoutError(error.message, config);
   }
-  
-  if (error.message.includes('network') || error.message.includes('fetch')) {
-    return AxiosErrorFactory.createNetworkError(error.message, config);
+
+  if (isAbortError(error) || error.name === 'AbortError') {
+    return AxiosErrorFactory.createAbortError(error.message, config);
   }
-  
-  // Generic error
+
+  if (isNetworkError(error)) {
+    return AxiosErrorFactory.createNetworkError(error.message, config, error.request);
+  }
+
+  if (error instanceof BaseHttpError) {
+    const axiosResponse: AxiosResponse | undefined = error.response
+      ? {
+          data: error.data,
+          status: error.status,
+          statusText: error.response.statusText,
+          headers: Object.fromEntries(error.response.headers.entries()),
+          config,
+          request: error.request
+        }
+      : undefined;
+
+    return AxiosErrorFactory.createHttpError(
+      error.message,
+      config,
+      error.code,
+      error.request,
+      axiosResponse
+    );
+  }
+
   return new BaseAxiosError(error.message, config);
 }
 
-// Default export
-
-// Named exports
 export { createAxiosAdapter as createAdapter };
 export { createAxiosAdapter as createAxiosInstance };
-
-// Re-export types
-export type { AxiosRequestConfig, AxiosResponse, AxiosError, AxiosInstance } from './types.js';
+export type { AxiosRequestConfig, AxiosResponse, AxiosError, AxiosInstance } from './types';

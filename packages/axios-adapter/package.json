@@ -1,6 +1,6 @@
 {
   "name": "advanced-client-fetch-axios-adapter",
-  "version": "1.0.6",
+  "version": "1.1.0",
   "description": "🔄 Axios-compatible adapter for Advanced Client Fetch. Drop-in replacement for Axios with modern fetch-based architecture.",
   "type": "module",
   "private": false,
@@ -23,9 +23,10 @@
     "build": "tsup",
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
-    "test": "echo 'No tests available'",
-    "test:watch": "echo 'No tests available'",
-    "test:coverage": "echo 'No tests available'",
+    "test": "vitest run",
+    "test:watch": "vitest --watch",
+    "test:coverage": "vitest run --coverage",
+    "clean": "rm -rf dist",
     "prepublishOnly": "npm run build"
   },
   "keywords": [
@@ -47,7 +48,8 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ytahirkose/advanced-client-fetch.git"
+    "url": "git+https://github.com/ytahirkose/advanced-client-fetch.git",
+    "directory": "packages/axios-adapter"
   },
   "bugs": {
     "url": "https://github.com/ytahirkose/advanced-client-fetch/issues"
@@ -57,11 +59,12 @@
     "advanced-client-fetch": "^1.0.0"
   },
   "devDependencies": {
-    "@types/node": "^20.0.0",
+    "advanced-client-fetch": "workspace:*",
+    "@types/node": "^22.15.0",
+    "@vitest/coverage-v8": "^3.2.4",
     "tsup": "^8.5.0",
-    "typescript": "^5.0.0",
-    "vitest": "^1.0.0",
-    "@vitest/coverage-v8": "^1.0.0"
+    "typescript": "^5.9.2",
+    "vitest": "^3.2.4"
   },
   "engines": {
     "node": ">=18.0.0"

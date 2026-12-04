@@ -9,28 +9,32 @@ import type { AbortSignal } from './types';
  */
 export function combineSignals(...signals: (AbortSignal | undefined)[]): AbortSignal {
   const validSignals = signals.filter((signal): signal is AbortSignal => !!signal);
-  
+
   if (validSignals.length === 0) {
     return new AbortController().signal;
   }
-  
+
   if (validSignals.length === 1) {
     return validSignals[0];
   }
-  
+
   const controller = new AbortController();
-  
+
   for (const signal of validSignals) {
     if (signal.aborted) {
-      controller.abort();
+      controller.abort(signal.reason);
       break;
     }
-    
-    signal.addEventListener('abort', () => {
-      controller.abort();
-    }, { once: true });
+
+    signal.addEventListener(
+      'abort',
+      () => {
+        controller.abort(signal.reason);
+      },
+      { once: true }
+    );
   }
-  
+
   return controller.signal;
 }
 
@@ -44,24 +48,30 @@ export function combineTimeoutAndSignal(
   if (!timeout || timeout <= 0) {
     return { signal: signal || new AbortController().signal, cleanup: undefined };
   }
-  
+
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeout);
-  
+  const timeoutId = setTimeout(
+    () => controller.abort(new Error(`Request timeout after ${timeout}ms`)),
+    timeout
+  );
+  if (typeof (timeoutId as any).unref === 'function') {
+    (timeoutId as any).unref();
+  }
+
   let cleanup: (() => void) | undefined;
-  
+
   if (signal) {
     if (signal.aborted) {
       clearTimeout(timeoutId);
-      controller.abort();
+      controller.abort(signal.reason);
     } else {
       const onAbort = () => {
         clearTimeout(timeoutId);
-        controller.abort();
+        controller.abort(signal.reason);
       };
-      
+
       signal.addEventListener('abort', onAbort, { once: true });
-      
+
       cleanup = () => {
         clearTimeout(timeoutId);
         signal.removeEventListener('abort', onAbort);
@@ -70,7 +80,7 @@ export function combineTimeoutAndSignal(
   } else {
     cleanup = () => clearTimeout(timeoutId);
   }
-  
+
   return { signal: controller.signal, cleanup };
 }
 
@@ -79,7 +89,13 @@ export function combineTimeoutAndSignal(
  */
 export function createTimeoutSignal(timeout: number): AbortSignal {
   const controller = new AbortController();
-  setTimeout(() => controller.abort(), timeout);
+  const id = setTimeout(
+    () => controller.abort(new Error(`Request timeout after ${timeout}ms`)),
+    timeout
+  );
+  if (typeof (id as any).unref === 'function') {
+    (id as any).unref();
+  }
   return controller.signal;
 }
 
@@ -100,11 +116,15 @@ export function createDelayedSignal(delay: number): AbortSignal {
 }
 
 /**
- * Create a signal that aborts on the next tick
+ * Create a signal that aborts on the next tick (cross-platform)
  */
 export function createNextTickSignal(): AbortSignal {
   const controller = new AbortController();
-  setImmediate(() => controller.abort());
+  const scheduleTick =
+    typeof setImmediate === 'function'
+      ? (cb: () => void) => setImmediate(cb)
+      : (cb: () => void) => setTimeout(cb, 0);
+  scheduleTick(() => controller.abort());
   return controller.signal;
 }
 
@@ -113,13 +133,4 @@ export function createNextTickSignal(): AbortSignal {
  */
 export function createNeverAbortSignal(): AbortSignal {
   return new AbortController().signal;
-}
-
-/**
- * Create a signal that is already aborted
- */
-export function createAbortedSignal(): AbortSignal {
-  const controller = new AbortController();
-  controller.abort();
-  return controller.signal;
 }

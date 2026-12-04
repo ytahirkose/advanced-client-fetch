@@ -9,16 +9,15 @@ import type {
   Context,
   Transport,
   ResponseType,
-  HttpMethod,
+  HttpMethod
 } from './types';
 import { compose } from './compose';
 import { buildURL, mergeHeaders, normalizeBody, generateRequestId } from './utils';
 import { combineTimeoutAndSignal } from './signal';
-import { 
-  AdvancedClientFetchError, 
-  AdvancedClientFetchAbortError, 
-  NetworkError, 
-  TimeoutError,
+import {
+  AdvancedClientFetchError,
+  AdvancedClientFetchAbortError,
+  NetworkError,
   ClientError,
   ServerError,
   BaseHttpError
@@ -37,53 +36,41 @@ export function createClient(options: ClientOptions = {}): Client {
     signal,
     paramsSerializer = defaultParamsSerializer,
     validateStatus = defaultValidateStatus,
-    maxRedirects = 5,
     withCredentials = false,
-    interceptors = {},
-    cookies = false,
+    interceptors = {}
   } = options;
 
-  // Use provided plugins
   const allMiddleware = [...plugins];
-
   const run = compose(allMiddleware);
 
   async function request<T = any>(requestOptions: RequestOptions): Promise<T> {
-    // Build URL
     const url = buildURL(baseURL, requestOptions.url, requestOptions.query, paramsSerializer);
-    
-    // Merge headers
     const headers = mergeHeaders(defaultHeaders, requestOptions.headers);
-    
-    // Normalize body
     const body = normalizeBody(requestOptions.body, headers);
-    
-    // Combine timeout and signal
+
     const { signal: combinedSignal, cleanup } = combineTimeoutAndSignal(
-      requestOptions.signal || signal, 
+      requestOptions.signal || signal,
       requestOptions.timeout || timeout
     );
-    
-    // Generate request ID
+
     const requestId = generateRequestId();
-    
+    const useCredentials = requestOptions.withCredentials ?? withCredentials;
+
+    let req = new Request(url, {
+      method: requestOptions.method || 'GET',
+      headers,
+      body,
+      signal: combinedSignal,
+      ...(useCredentials ? { credentials: 'include' as RequestCredentials } : {})
+    });
+
     try {
-      // Create request
-      let req = new Request(url, {
-        method: requestOptions.method || 'GET',
-        headers,
-        body,
-        signal: combinedSignal,
-      });
-      
-      // Apply request interceptors
       if (interceptors.request) {
         for (const interceptor of interceptors.request) {
-          req = interceptor(req);
+          req = await interceptor(req);
         }
       }
-      
-      // Create context
+
       const startTime = performance.now();
       const context: Context = {
         request: req,
@@ -93,64 +80,79 @@ export function createClient(options: ClientOptions = {}): Client {
         startTime,
         metadata: {
           requestId,
-          ...requestOptions.meta,
+          ...requestOptions.meta
         },
-        // Legacy properties
         req,
         res: undefined,
         signal: combinedSignal,
         meta: {
           requestId,
-          startTime: performance.now(),
-          ...requestOptions.meta,
+          startTime,
+          ...requestOptions.meta
         },
-        state: {},
+        state: {}
       };
-      
-      // Run middleware pipeline
+
       await run(context, async () => {
         try {
-          context.response = await transport(context.request);
-          context.res = context.response;
+          let activeReq = context.req !== req ? context.req : context.request;
+          if (context.signal && activeReq.signal !== context.signal) {
+            activeReq = new Request(activeReq, { signal: context.signal });
+          }
+          context.req = activeReq;
+          context.request = activeReq;
+
+          const res = await transport(activeReq);
+          context.res = res;
+          context.response = res;
         } catch (error) {
           context.error = error as Error;
           throw error;
         }
       });
-      
-      if (!context.res) {
+
+      const finalResponse = context.res ?? context.response;
+      if (!finalResponse) {
         throw new Error('No response from transport');
       }
-      
-      // Validate status
-      if (!validateStatus(context.res.status)) {
-        const status = context.res.status;
+      context.res = finalResponse;
+      context.response = finalResponse;
+
+      const finalRequest = context.req !== req ? context.req : context.request;
+      context.req = finalRequest;
+      context.request = finalRequest;
+
+      if (!validateStatus(finalResponse.status)) {
+        const status = finalResponse.status;
         const message = `Request failed with status ${status}`;
-        
+
         if (status >= 400 && status < 500) {
-          throw new ClientError(message, status, context.req, context.res, undefined, requestId);
+          throw new ClientError(message, status, finalRequest, finalResponse, undefined, requestId);
         } else if (status >= 500) {
-          throw new ServerError(message, status, context.req, context.res, undefined, requestId);
+          throw new ServerError(message, status, finalRequest, finalResponse, undefined, requestId);
         } else {
-          throw new AdvancedClientFetchError(message, status, context.req, context.res, undefined, requestId);
+          throw new AdvancedClientFetchError(
+            message,
+            status,
+            finalRequest,
+            finalResponse,
+            undefined,
+            requestId
+          );
         }
       }
-      
-      // Handle response based on responseType
-      const data = await handleResponse<T>(context.res, context.req, requestOptions.responseType);
-      
-      // Calculate duration
+
+      const data = await handleResponse<T>(finalResponse, finalRequest, requestOptions.responseType);
       const endTime = performance.now();
       const duration = endTime - startTime;
-      
-      // Create response object
-      let response = {
+
+      let response: any = {
         data,
-        status: context.res.status,
-        statusText: context.res.statusText,
-        headers: Object.fromEntries(context.res.headers.entries()),
-        config: context.req,
-        request: context.req,
+        status: finalResponse.status,
+        statusText: finalResponse.statusText,
+        headers: Object.fromEntries(finalResponse.headers.entries()),
+        config: finalRequest,
+        request: finalRequest,
         meta: {
           ...context.meta,
           duration,
@@ -158,37 +160,41 @@ export function createClient(options: ClientOptions = {}): Client {
           endTime
         }
       };
-      
-      // Apply response interceptors
+
       if (interceptors.response) {
         for (const interceptor of interceptors.response) {
-          response = interceptor(response);
+          response = await interceptor(response);
         }
       }
-      
+
       return response as T;
-      
     } catch (error) {
-      throw transformError(error as Error, requestId);
+      throw transformError(error as Error, req, requestId);
     } finally {
       cleanup?.();
     }
   }
 
-  // HTTP method shortcuts
-  // Fast path for simple GET requests
   const createMethod = (method: HttpMethod) => {
-    return <T = any>(url: string, options: Omit<RequestOptions, 'url' | 'method'> = {}): Promise<T> => {
-      // Fast path for simple requests
-      if (method === 'GET' && Object.keys(options).length === 0) {
-        return request<T>({ url, method });
-      }
+    return <T = any>(
+      url: string,
+      options: Omit<RequestOptions, 'url' | 'method'> = {}
+    ): Promise<T> => {
       return request<T>({ ...options, url, method });
     };
   };
 
   const createMethodWithBody = (method: HttpMethod) => {
-    return <T = unknown, D extends BodyInit | string | number | boolean | object | null = BodyInit | string | number | boolean | object | null>(
+    return <
+      T = unknown,
+      D extends BodyInit | string | number | boolean | object | null =
+        | BodyInit
+        | string
+        | number
+        | boolean
+        | object
+        | null
+    >(
       url: string,
       data?: D,
       options: Omit<RequestOptions, 'url' | 'method' | 'body'> = {}
@@ -197,7 +203,6 @@ export function createClient(options: ClientOptions = {}): Client {
     };
   };
 
-  // Response type helpers
   const createResponseHelper = (responseType: ResponseType) => {
     return <T = any>(url: string, options: Omit<RequestOptions, 'url'> = {}): Promise<T> => {
       return request<T>({ ...options, url, responseType });
@@ -217,7 +222,7 @@ export function createClient(options: ClientOptions = {}): Client {
     text: createResponseHelper('text'),
     blob: createResponseHelper('blob'),
     arrayBuffer: createResponseHelper('arrayBuffer'),
-    stream: createResponseHelper('stream'),
+    stream: createResponseHelper('stream')
   });
 }
 
@@ -228,8 +233,24 @@ const defaultTransport: Transport = async (request: Request): Promise<Response> 
   try {
     return await fetch(request);
   } catch (error) {
+    const err = error as Error;
+    if (err?.name === 'AbortError' || request.signal?.aborted) {
+      const reason = request.signal?.reason;
+      const reasonMsg =
+        reason instanceof Error
+          ? reason.message
+          : typeof reason === 'string'
+            ? reason
+            : err?.message || 'Request aborted';
+      const isTimeout = reasonMsg.toLowerCase().includes('timeout');
+      throw new AdvancedClientFetchAbortError(
+        reasonMsg,
+        isTimeout ? 'timeout' : 'aborted',
+        request.signal
+      );
+    }
     throw new NetworkError(
-      `Network error: ${(error as Error).message}`,
+      `Network error: ${err?.message || 'Unknown network error'}`,
       request
     );
   }
@@ -240,17 +261,17 @@ const defaultTransport: Transport = async (request: Request): Promise<Response> 
  */
 const defaultParamsSerializer = (params: Record<string, any>): string => {
   const searchParams = new URLSearchParams();
-  
+
   Object.entries(params).forEach(([key, value]) => {
     if (value !== null && value !== undefined) {
       if (Array.isArray(value)) {
-        value.forEach(v => searchParams.append(key, String(v)));
+        value.forEach((v) => searchParams.append(key, String(v)));
       } else {
         searchParams.set(key, String(value));
       }
     }
   });
-  
+
   return searchParams.toString();
 };
 
@@ -264,33 +285,42 @@ const defaultValidateStatus = (status: number): boolean => {
 /**
  * Handle response based on response type
  */
-async function handleResponse<T>(response: Response, request: Request, responseType?: ResponseType): Promise<T> {
-  // Handle different response types
+async function handleResponse<T>(
+  response: Response,
+  request: Request,
+  responseType?: ResponseType
+): Promise<T> {
+  if (response.status === 204 || response.status === 205 || response.status === 304) {
+    return undefined as T;
+  }
+
   try {
     switch (responseType) {
-      case 'json':
-        return await response.json() as T;
+      case 'json': {
+        const text = await response.text();
+        return (text ? JSON.parse(text) : undefined) as T;
+      }
       case 'text':
-        return await response.text() as T;
+        return (await response.text()) as T;
       case 'blob':
-        return await response.blob() as T;
+        return (await response.blob()) as T;
       case 'arrayBuffer':
-        return await response.arrayBuffer() as T;
+        return (await response.arrayBuffer()) as T;
       case 'stream':
         return response.body as T;
       case 'document':
-        // For document type, return the response as-is
         return response as T;
-      default:
-        // Auto-detect based on content type
+      default: {
         const contentType = response.headers.get('content-type');
         if (contentType?.includes('application/json')) {
-          return await response.json() as T;
+          const text = await response.text();
+          return (text ? JSON.parse(text) : undefined) as T;
         }
         if (contentType?.includes('text/')) {
-          return await response.text() as T;
+          return (await response.text()) as T;
         }
         return response as T;
+      }
     }
   } catch (error) {
     throw new AdvancedClientFetchError(
@@ -306,31 +336,34 @@ async function handleResponse<T>(response: Response, request: Request, responseT
 /**
  * Transform error to appropriate type
  */
-function transformError(error: Error, requestId?: string): Error {
-  // Already transformed
-  if (error instanceof BaseHttpError || error instanceof AdvancedClientFetchAbortError || error instanceof NetworkError) {
+function transformError(error: Error, request: Request, requestId?: string): Error {
+  if (
+    error instanceof BaseHttpError ||
+    error instanceof AdvancedClientFetchAbortError ||
+    error instanceof NetworkError
+  ) {
     return error;
   }
-  
-  // AbortError
+
   if (error.name === 'AbortError') {
-    return new AdvancedClientFetchAbortError(error.message, 'aborted');
+    return new AdvancedClientFetchAbortError(error.message, 'aborted', request.signal);
   }
-  
-  // Network errors
-  if (error.message.includes('fetch') || error.message.includes('network') || error.message.includes('connection')) {
-    return new NetworkError(
-      `Network error: ${error.message}`,
-      new Request('')
-    );
-  }
-  
-  // Timeout errors
+
   if (error.message.includes('timeout') || error.message.includes('timed out')) {
-    return new AdvancedClientFetchAbortError(error.message, 'timeout');
+    return new AdvancedClientFetchAbortError(error.message, 'timeout', request.signal);
   }
-  
-  // Generic error with request ID
+
+  if (
+    error.message.includes('fetch') ||
+    error.message.includes('network') ||
+    error.message.includes('connection') ||
+    error.message.includes('ECONN') ||
+    error.message.includes('ENOTFOUND') ||
+    error.message.includes('ETIMEDOUT')
+  ) {
+    return new NetworkError(`Network error: ${error.message}`, request);
+  }
+
   const genericError = new Error(`Request failed: ${error.message}`);
   if (requestId) {
     (genericError as any).requestId = requestId;
@@ -344,20 +377,22 @@ function transformError(error: Error, requestId?: string): Error {
 export function createDefaultClient(): Client {
   return createClient({
     headers: {
-      'User-Agent': 'advanced-client-fetch/1.0.0',
-    },
+      'User-Agent': 'advanced-client-fetch/1.2.0'
+    }
   });
 }
 
 /**
  * Create a client for a specific base URL
  */
-export function createClientFor(baseURL: string, options: Omit<ClientOptions, 'baseURL'> = {}): Client {
+export function createClientFor(
+  baseURL: string,
+  options: Omit<ClientOptions, 'baseURL'> = {}
+): Client {
   return createClient({
     ...options,
-    baseURL,
+    baseURL
   });
 }
 
-// Re-export types for convenience
 export type { Client, ClientOptions } from './types';

@@ -1,98 +1,24 @@
 # Changelog
 
-All notable changes to this project will be documented in this file.
+## 1.2.0 / axios-adapter 1.1.0 - 2026-12-05
 
-The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
-and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+### Fixes (`advanced-client-fetch`)
+- **Build & Type Definitions:** Root `pnpm build` now builds both workspace packages and root `dist/` (`index.{js,cjs,d.ts}`, `all.{js,cjs,d.ts}`) with safe minification flags and `platform: 'neutral'`.
+- **Core Client (`@advanced-client-fetch/core`):**
+  - Forwarded `withCredentials` as `credentials: 'include'` on Fetch `Request`.
+  - Awaited async request and response interceptors.
+  - Preserved `AbortError` / `TimeoutError` in `defaultTransport` instead of wrapping as `NetworkError`, and passed real `Request` to `transformError` (eliminating `new Request('')` failures).
+  - Synced `ctx.req`/`ctx.request` and `ctx.res`/`ctx.response` across middleware.
+  - Handled `204`/`205`/`304` and empty JSON bodies gracefully.
+- **SSRF & Security:** Fixed IPv6 bracket normalization, `::ffff:127.0.0.1` IPv4-mapped loopback, CGNAT/ULA checks, strict exact/subdomain `allowedHosts`/`blockedHosts` matching, and `allowPrivateIPs` / `allowedProtocols` enforcement.
+- **Plugins (`@advanced-client-fetch/plugins`):**
+  - `retry`: Retries retryable HTTP status responses (`408, 429, 500, 502, 503, 504`) in addition to network errors, honors `Retry-After`, updates `ctx.retryCount`, aborts retry sleep on `AbortSignal`, and never retries `AbortError`.
+  - `cache`: Clones cached `Response` on hits (`Response.clone()`), uses Unicode-safe cache keys (no `btoa()` crash), and uses lazy `.unref()` cleanup intervals.
+  - `dedupe`: Clones `Response` for every concurrent/cached caller and uses lazy `.unref()` cleanup intervals.
+  - `timeout`: Clears timer in `finally`, honors custom `message`, and aborts underlying request signal on timeout.
 
-## [0.1.0] - 2024-01-XX
-
-### Added
-- 🚀 **Core HTTP Client** (`@advanced-client-fetch/core`)
-  - Fetch-first architecture with modern web standards
-  - Plugin/middleware system for extensibility
-  - AbortController & timeout management
-  - Cookie management with automatic parsing
-  - SSRF protection and security utilities
-  - TypeScript support with full type definitions
-  - Platform-agnostic design (Node, Edge, Deno, Bun, Browser)
-
-- 🔌 **Plugin Collection** (`@advanced-client-fetch/plugins`)
-  - **Retry Plugin**: Smart retry with exponential backoff and jitter
-  - **Cache Plugin**: HTTP caching with SWR (Stale While Revalidate) support
-  - **Rate Limit Plugin**: Request rate limiting with custom key generation
-  - **Circuit Breaker Plugin**: Fault tolerance with adaptive thresholds
-  - **Deduplication Plugin**: Request deduplication to prevent redundant calls
-  - **Metrics Plugin**: Performance monitoring and analytics
-  - **Timeout Plugin**: Request timeout management
-
-- 🔄 **Axios Adapter** (`@advanced-client-fetch/axios-adapter`)
-  - Drop-in replacement for Axios
-  - Solves CORS and cookie issues
-  - Works in Edge runtimes
-  - Request/response transformers
-  - Interceptors support
-  - Zero dependencies
-
-- 🌍 **Platform Presets** (`@advanced-client-fetch/presets`)
-  - **Node.js Preset**: Optimized for Node.js environments
-  - **Edge Preset**: Optimized for Edge runtimes (Vercel, Cloudflare)
-  - **Browser Preset**: Optimized for browser environments
-  - **Deno Preset**: Optimized for Deno runtime
-  - **Bun Preset**: Optimized for Bun runtime
-
-### Features
-- **Platform Independence**: Works across all modern JavaScript runtimes
-- **Modern Architecture**: Built on Fetch API with plugin system
-- **Security First**: Built-in SSRF protection and header sanitization
-- **Performance Optimized**: Minimal bundle size (~13KB core)
-- **TypeScript Ready**: Full type definitions and IntelliSense support
-- **Tree Shaking**: ESM-first design for optimal bundle sizes
-- **Production Ready**: Comprehensive error handling and resilience features
-
-### Performance
-- **Bundle Size**: 13KB core (vs 15KB Axios)
-- **Request Speed**: 15,000 req/s (vs 12,000 req/s Axios)
-- **Memory Usage**: 2.5MB (vs 3.2MB Axios)
-- **Tree Shaking**: 100% tree-shakable plugins
-
-### Security
-- **SSRF Protection**: Blocks private IP and localhost requests
-- **Header Sanitization**: Removes dangerous headers automatically
-- **Request Validation**: URL and method validation
-- **CORS Support**: Proper CORS handling for cross-origin requests
-
-### Developer Experience
-- **Axios Migration**: Easy migration from Axios with compatibility layer
-- **Plugin System**: Extensible architecture for custom functionality
-- **Comprehensive Testing**: 95% test coverage across all packages
-- **Rich Documentation**: Complete API documentation and examples
-- **TypeScript Support**: Full type definitions and IntelliSense
-
-### Breaking Changes
-- None (initial release)
-
-### Migration
-- See [Migration Guide](./docs/migration.md) for migrating from Axios
-
----
-
-## [Unreleased]
-
-### Added
-- Nothing yet
-
-### Changed
-- Nothing yet
-
-### Deprecated
-- Nothing yet
-
-### Removed
-- Nothing yet
-
-### Fixed
-- Nothing yet
-
-### Security
-- Nothing yet
+### Fixes (`advanced-client-fetch-axios-adapter`)
+- Fixed external dependency import to target published `advanced-client-fetch` instead of internal `@advanced-client-fetch/core`.
+- Fixed `CancelToken.source()` to abort via real `AbortController`.
+- Applied interceptor-modified `url` / `data`, `transformRequest` / `transformResponse`, and preserved HTTP status/response in `AxiosError`.
+- Added real Vitest test suites across `core`, `plugins`, `presets`, and `axios-adapter`.

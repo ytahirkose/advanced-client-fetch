@@ -1,21 +1,22 @@
 /**
  * Cache plugin for Advanced Client Fetch
- * Implements RFC 9111 compliant HTTP caching
+ * Implements RFC 9111 style HTTP caching with safe Response cloning
  */
 
-import type { Middleware, CacheOptions, CacheStorage } from '@advanced-client-fetch/core';
-// @ts-ignore
-declare const Request: any;
-// @ts-ignore
-declare const Response: any;
-// @ts-ignore
-import { isJSONResponse, getContentType, defaultKeyGenerator } from '@advanced-client-fetch/core';
+import {
+  getContentType,
+  type Middleware,
+  type CacheOptions,
+  type CacheStorage
+} from '@advanced-client-fetch/core';
 
 export interface CachePluginOptions extends CacheOptions {
   /** Enable cache plugin */
   enabled?: boolean;
   /** Cache only GET requests by default */
   cacheOnlyGET?: boolean;
+  /** Serve stale response while revalidating in background */
+  staleWhileRevalidate?: boolean;
   /** Cache key generator */
   keyGenerator?: (request: Request) => string;
   /** Cache validation */
@@ -23,25 +24,27 @@ export interface CachePluginOptions extends CacheOptions {
 }
 
 /**
- * In-memory cache storage implementation
+ * In-memory cache storage implementation with lazy unref'd cleanup
  */
 export class MemoryCacheStorage implements CacheStorage {
   private cache = new Map<string, { response: Response; expires: number }>();
-  private cleanupInterval: NodeJS.Timeout | null = null;
-  private maxSize = 1000; // Prevent memory leaks
-  
+  private cleanupInterval: ReturnType<typeof setInterval> | null = null;
+  private maxSize: number;
+
   constructor(maxSize: number = 1000) {
     this.maxSize = maxSize;
-    this.startCleanup();
   }
-  
-  private startCleanup(): void {
-    // Clean up expired entries every 5 minutes
+
+  private ensureCleanup(): void {
+    if (this.cleanupInterval !== null) return;
     this.cleanupInterval = setInterval(() => {
       this.cleanup();
     }, 5 * 60 * 1000);
+    if (typeof (this.cleanupInterval as any).unref === 'function') {
+      (this.cleanupInterval as any).unref();
+    }
   }
-  
+
   private cleanup(): void {
     const now = performance.now();
     for (const [key, entry] of this.cache.entries()) {
@@ -49,8 +52,7 @@ export class MemoryCacheStorage implements CacheStorage {
         this.cache.delete(key);
       }
     }
-    
-    // If cache is too large, remove oldest entries
+
     if (this.cache.size > this.maxSize) {
       const entries = Array.from(this.cache.entries());
       entries.sort((a, b) => a[1].expires - b[1].expires);
@@ -58,37 +60,41 @@ export class MemoryCacheStorage implements CacheStorage {
       toRemove.forEach(([key]) => this.cache.delete(key));
     }
   }
-  
+
   async get(key: string): Promise<Response | undefined> {
     const entry = this.cache.get(key);
     if (!entry) return undefined;
-    
+
     if (performance.now() > entry.expires) {
       this.cache.delete(key);
       return undefined;
     }
-    
+
     return entry.response;
   }
-  
+
   async set(key: string, response: Response, ttl: number = 300000): Promise<void> {
+    this.ensureCleanup();
     const expires = performance.now() + ttl;
     this.cache.set(key, { response, expires });
-    
-    // Trigger cleanup if cache is getting large
+
     if (this.cache.size > this.maxSize * 0.8) {
       this.cleanup();
     }
   }
-  
+
   async delete(key: string): Promise<void> {
     this.cache.delete(key);
   }
-  
+
   async clear(): Promise<void> {
     this.cache.clear();
   }
-  
+
+  async has(key: string): Promise<boolean> {
+    return (await this.get(key)) !== undefined;
+  }
+
   destroy(): void {
     if (this.cleanupInterval) {
       clearInterval(this.cleanupInterval);
@@ -96,127 +102,44 @@ export class MemoryCacheStorage implements CacheStorage {
     }
     this.cache.clear();
   }
-  
+
   size(): number {
     return this.cache.size;
   }
 }
 
 /**
- * Create cache middleware
- */
-export function cache(options: CachePluginOptions = {}): Middleware {
-  const {
-    enabled = true,
-    ttl = 300000, // 5 minutes
-    storage = new MemoryCacheStorage(),
-    cacheOnlyGET = true,
-    keyGenerator = createCacheKeyGenerator(),
-    validateResponse = defaultValidateResponse,
-  } = options as any;
-  
-  if (!enabled) {
-    return async (_ctx: any, next: any) => next();
-  }
-
-  return async (ctx: any, next: any) => {
-    const request = ctx.req;
-    
-    // Only cache GET requests by default
-    if (cacheOnlyGET && request.method !== 'GET') {
-      return next();
-    }
-    
-    // Generate cache key
-    const cacheKey = keyGenerator(request);
-    
-    // Check cache first
-    const cachedResponse = await storage.get(cacheKey);
-    if (cachedResponse) {
-      ctx.res = cachedResponse;
-      ctx.meta.cacheHit = true;
-      return;
-    }
-    
-    // Set cache miss
-    ctx.meta.cacheHit = false;
-    
-    // Add cache headers for validation
-    addCacheHeaders(request);
-    
-    // Make request
-    await next();
-    
-    if (!ctx.res) return;
-    
-    // Validate response
-    if (!validateResponse(ctx.res)) {
-      return;
-    }
-    
-    // Calculate TTL from response headers
-    const responseTTL = calculateTTL(ctx.res, ttl);
-    
-    // Store in cache
-    if (responseTTL > 0) {
-      // Clone response to avoid body consumption issues
-      const clonedResponse = ctx.res.clone();
-      await storage.set(cacheKey, clonedResponse, responseTTL);
-    }
-    
-    ctx.meta.cacheHit = false;
-  };
-}
-
-/**
- * Cache key generator with optimization and memory management
+ * Unicode-safe cache key generator with LRU bound
  */
 class KeyCacheManager {
   private cache = new Map<string, string>();
   private maxSize = 1000;
-  private accessOrder: string[] = [];
 
   generateKey(request: Request): string {
-    // Normalize URL to handle trailing slashes consistently
-    const url = new URL(request.url);
-    const normalizedUrl = url.toString();
-    const method = request.method;
-    
-    // Use a simple hash for better performance
-    const key = `${method}:${normalizedUrl}`;
-    
+    const normalizedUrl = new URL(request.url).toString();
+    const key = `${request.method}:${normalizedUrl}`;
+
     if (this.cache.has(key)) {
-      // Move to end (most recently used)
-      this.moveToEnd(key);
-      return this.cache.get(key)!;
+      const existing = this.cache.get(key)!;
+      this.cache.delete(key);
+      this.cache.set(key, existing);
+      return existing;
     }
-    
-    const hashedKey = btoa(key);
-    this.cache.set(key, hashedKey);
-    this.accessOrder.push(key);
-    
-    // LRU eviction if cache is too large
+
+    // Direct normalized string avoids Latin1-only btoa() crashes on Unicode URLs
+    this.cache.set(key, key);
     if (this.cache.size > this.maxSize) {
-      const lruKey = this.accessOrder.shift();
-      if (lruKey) {
-        this.cache.delete(lruKey);
+      const oldest = this.cache.keys().next().value;
+      if (oldest !== undefined) {
+        this.cache.delete(oldest);
       }
     }
-    
-    return hashedKey;
-  }
 
-  private moveToEnd(key: string): void {
-    const index = this.accessOrder.indexOf(key);
-    if (index > -1) {
-      this.accessOrder.splice(index, 1);
-      this.accessOrder.push(key);
-    }
+    return key;
   }
 
   clear(): void {
     this.cache.clear();
-    this.accessOrder = [];
   }
 
   size(): number {
@@ -227,74 +150,101 @@ class KeyCacheManager {
 const keyCacheManager = new KeyCacheManager();
 
 function createCacheKeyGenerator(): (request: Request) => string {
-  return (request: Request): string => {
-    return keyCacheManager.generateKey(request);
+  return (request: Request): string => keyCacheManager.generateKey(request);
+}
+
+/**
+ * Create cache middleware
+ */
+export function cache(options: CachePluginOptions = {}): Middleware {
+  const {
+    enabled = true,
+    ttl = 300000,
+    storage = new MemoryCacheStorage(),
+    cacheOnlyGET = true,
+    keyGenerator = createCacheKeyGenerator(),
+    validateResponse = defaultValidateResponse
+  } = options as any;
+
+  if (!enabled) {
+    return async (_ctx, next) => next();
+  }
+
+  return async (ctx, next) => {
+    const request = ctx.req;
+
+    if (cacheOnlyGET && request.method !== 'GET') {
+      return next();
+    }
+
+    const cacheKey = keyGenerator(request);
+    const cachedResponse = await storage.get(cacheKey);
+    if (cachedResponse) {
+      const cloned = cachedResponse.clone();
+      ctx.res = cloned;
+      ctx.response = cloned;
+      ctx.meta.cacheHit = true;
+      return;
+    }
+
+    ctx.meta.cacheHit = false;
+    addCacheHeaders(request);
+
+    await next();
+
+    const res = ctx.res ?? ctx.response;
+    if (!res) return;
+
+    if (!validateResponse(res)) {
+      return;
+    }
+
+    const responseTTL = calculateTTL(res, ttl);
+    if (responseTTL > 0) {
+      await storage.set(cacheKey, res.clone(), responseTTL);
+    }
+
+    ctx.meta.cacheHit = false;
   };
 }
 
-/**
- * Default response validator
- */
 function defaultValidateResponse(response: Response): boolean {
-  // Only cache successful responses
   if (!response.ok) return false;
-  
-  // Don't cache responses with no-store
   const cacheControl = response.headers.get('cache-control');
   if (cacheControl?.includes('no-store')) return false;
-  
-  // Don't cache responses with private
   if (cacheControl?.includes('private')) return false;
-  
   return true;
 }
 
-/**
- * Add cache headers to request
- */
 function addCacheHeaders(request: Request): void {
-  // Add If-None-Match if we have ETag
   const etag = request.headers.get('if-none-match');
   if (etag) {
     request.headers.set('if-none-match', etag);
   }
-  
-  // Add If-Modified-Since if we have Last-Modified
   const lastModified = request.headers.get('if-modified-since');
   if (lastModified) {
     request.headers.set('if-modified-since', lastModified);
   }
 }
 
-/**
- * Calculate TTL from response headers
- */
 function calculateTTL(response: Response, defaultTTL: number): number {
   const cacheControl = response.headers.get('cache-control');
   if (!cacheControl) return defaultTTL;
-  
-  // Parse max-age
+
   const maxAgeMatch = cacheControl.match(/max-age=(\d+)/);
   if (maxAgeMatch) {
     return parseInt(maxAgeMatch[1], 10) * 1000;
   }
-  
-  // Parse s-maxage
+
   const sMaxAgeMatch = cacheControl.match(/s-maxage=(\d+)/);
   if (sMaxAgeMatch) {
     return parseInt(sMaxAgeMatch[1], 10) * 1000;
   }
-  
-  // Check for no-cache
-  if (cacheControl.includes('no-cache')) {
+
+  if (cacheControl.includes('no-cache') || cacheControl.includes('no-store')) {
     return 0;
   }
-  
-  // Check for no-store
-  if (cacheControl.includes('no-store')) {
-    return 0;
-  }
-  
+
   return defaultTTL;
 }
 
@@ -306,77 +256,78 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
     enabled = true,
     ttl = 300000,
     storage = new MemoryCacheStorage(),
-    staleWhileRevalidate = true,
+    staleWhileRevalidate = true
   } = options as any;
-  
+
   if (!enabled) {
-    return async (_ctx: any, next: any) => next();
+    return async (_ctx, next) => next();
   }
 
-  return async (ctx: any, next: any) => {
+  const keyGen = createCacheKeyGenerator();
+
+  return async (ctx, next) => {
     const request = ctx.req;
-    
+
     if (request.method !== 'GET') {
       return next();
     }
-    
-    const cacheKey = createCacheKeyGenerator()(request);
+
+    const cacheKey = keyGen(request);
     const cachedResponse = await storage.get(cacheKey);
-    
+
     if (cachedResponse) {
-      // Check if response is stale
-      const age = Date.now() - (cachedResponse.headers.get('x-cache-timestamp') ? 
-        parseInt(cachedResponse.headers.get('x-cache-timestamp')!, 10) : 0);
-      
+      const tsHeader = cachedResponse.headers.get('x-cache-timestamp');
+      const age = tsHeader ? Date.now() - parseInt(tsHeader, 10) : 0;
+
       if (age < ttl) {
-        // Fresh response
-        ctx.res = cachedResponse;
+        const cloned = cachedResponse.clone();
+        ctx.res = cloned;
+        ctx.response = cloned;
         ctx.meta.cacheHit = true;
         return;
       } else if (staleWhileRevalidate) {
-        // Stale response - serve it but revalidate in background
-        ctx.res = cachedResponse;
+        const cloned = cachedResponse.clone();
+        ctx.res = cloned;
+        ctx.response = cloned;
         ctx.meta.cacheHit = true;
         ctx.meta.staleWhileRevalidate = true;
-        
-        // Revalidate in background
+
         Promise.resolve().then(async () => {
           try {
-            const newRequest = new (Request as any)(request);
-            const newResponse = await fetch(newRequest);
+            const newResponse = await fetch(new Request(request));
             if (newResponse.ok) {
-              await storage.set(cacheKey, newResponse, ttl);
+              await storage.set(cacheKey, newResponse.clone(), ttl);
             }
-          } catch (error) {
+          } catch {
             // Ignore background revalidation errors
           }
         });
-        
+
         return;
       }
     }
-    
-    // No cache or stale without SWR - make request
+
     ctx.meta.cacheHit = false;
     await next();
-    
-    if (!ctx.res) return;
-    
-    if (ctx.res.ok) {
-      // Add timestamp header
-      const responseWithTimestamp = new (Response as any)(ctx.res.body, {
-        status: ctx.res.status,
-        statusText: ctx.res.statusText,
+
+    const res = ctx.res ?? ctx.response;
+    if (!res) return;
+
+    if (res.ok) {
+      const responseWithTimestamp = new Response(res.clone().body, {
+        status: res.status,
+        statusText: res.statusText,
         headers: {
-          ...Object.fromEntries(ctx.res.headers.entries()),
-          'x-cache-timestamp': Date.now().toString(),
-        },
+          ...Object.fromEntries(res.headers.entries()),
+          'x-cache-timestamp': Date.now().toString()
+        }
       });
-      
-      await storage.set(cacheKey, responseWithTimestamp, ttl);
+
+      await storage.set(cacheKey, responseWithTimestamp.clone(), ttl);
       ctx.res = responseWithTimestamp;
+      ctx.response = responseWithTimestamp;
     }
-    
+
     ctx.meta.cacheHit = false;
   };
 }
@@ -388,32 +339,28 @@ export function cacheByContentType(
   contentTypes: string[],
   options: CachePluginOptions = {}
 ): Middleware {
-  return async (ctx: any, next: any) => {
-    const request = ctx.req;
-    
-    if (request.method !== 'GET') {
+  const mw = cache({
+    ...options,
+    validateResponse: (response: Response) => {
+      const defaultValidator = options.validateResponse || defaultValidateResponse;
+      if (!defaultValidator(response)) {
+        return false;
+      }
+
+      const contentType = getContentType(response);
+      if (!contentType || !contentTypes.some((type) => contentType.includes(type))) {
+        return false;
+      }
+
+      return true;
+    }
+  });
+
+  return async (ctx, next) => {
+    if (ctx.req.method !== 'GET') {
       return next();
     }
-    
-    // Use regular cache middleware which will handle content type after response
-    return cache({
-      ...options,
-      validateResponse: (response: Response) => {
-        // First check default validation
-        const defaultValidator = options.validateResponse || defaultValidateResponse;
-        if (!defaultValidator(response)) {
-          return false;
-        }
-        
-        // Check content type
-        const contentType = getContentType(response);
-        if (!contentType || !contentTypes.some(type => contentType.includes(type))) {
-          return false;
-        }
-        
-        return true;
-      }
-    })(ctx, next);
+    return mw(ctx, next);
   };
 }
 
@@ -424,33 +371,39 @@ export function cacheWithCustomTTL(
   ttlCalculator: (response: Response) => number,
   options: Omit<CachePluginOptions, 'ttl'> = {}
 ): Middleware {
-  return async (ctx: any, next: any) => {
+  const storage = (options as any).storage ?? new MemoryCacheStorage();
+  const keyGen = createCacheKeyGenerator();
+
+  return async (ctx, next) => {
     const request = ctx.req;
-    
+
     if (request.method !== 'GET') {
       return next();
     }
-    
-    const cacheKey = createCacheKeyGenerator()(request);
-    const cachedResponse = await (options as any).storage?.get(cacheKey);
-    
+
+    const cacheKey = keyGen(request);
+    const cachedResponse = await storage.get(cacheKey);
+
     if (cachedResponse) {
-      ctx.res = cachedResponse;
+      const cloned = cachedResponse.clone();
+      ctx.res = cloned;
+      ctx.response = cloned;
       ctx.meta.cacheHit = true;
       return;
     }
-    
+
     await next();
-    
-    if (!ctx.res) return;
-    
-    if (ctx.res.ok) {
-      const ttl = ttlCalculator(ctx.res);
-      if (ttl > 0) {
-        await (options as any).storage?.set(cacheKey, ctx.res, ttl);
+
+    const res = ctx.res ?? ctx.response;
+    if (!res) return;
+
+    if (res.ok) {
+      const customTtl = ttlCalculator(res);
+      if (customTtl > 0) {
+        await storage.set(cacheKey, res.clone(), customTtl);
       }
     }
-    
+
     ctx.meta.cacheHit = false;
   };
 }
