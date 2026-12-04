@@ -96,11 +96,12 @@ export function progress(options: ProgressPluginOptions = {}): Middleware {
       const reader = res.body?.getReader();
 
       if (total > 0 && reader) {
+        const activeReader = reader;
         let loaded = 0;
         const progressStream = new ReadableStream({
           start(controller) {
             function pump(): Promise<void> {
-              return reader.read().then(({ done, value }) => {
+              return activeReader.read().then(({ done, value }) => {
                 if (done) {
                   controller.close();
                   return;

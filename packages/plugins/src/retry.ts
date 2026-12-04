@@ -93,7 +93,7 @@ export function retry(options: RetryPluginOptions = {}): Middleware {
         ctx.response = undefined;
         await next();
 
-        const res = ctx.res ?? ctx.response;
+        const res = (ctx.res ?? ctx.response) as Response | undefined;
         if (
           res &&
           config.retryStatusCodes.includes(res.status) &&
