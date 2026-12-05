@@ -5,6 +5,7 @@ import {
   ServerError,
   NetworkError,
   AdvancedClientFetchAbortError,
+  isSafeUrl,
   validateUrlForSSRF,
   isPrivateIP,
   isLocalhost,
@@ -133,6 +134,9 @@ describe('@advanced-client-fetch/core', () => {
     expect(isLocalhost('[::1]')).toBe(true);
 
     expect(validateUrlForSSRF('https://api.example.com/data')).toBe(true);
+    expect(isSafeUrl('https://api.example.com/data')).toBe(true);
+    expect(isSafeUrl('http://[::ffff:127.0.0.1]/admin')).toBe(false);
+    expect(isSafeUrl('http://[::ffff:169.254.169.254]/latest/meta-data/')).toBe(false);
     expect(validateUrlForSSRF('http://[::1]:8080/admin')).toBe(false);
     expect(validateUrlForSSRF('http://127.0.0.1/admin', { allowLocalhost: true, allowPrivateIPs: true })).toBe(true);
 

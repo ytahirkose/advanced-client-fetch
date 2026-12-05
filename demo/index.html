@@ -1,0 +1,704 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>advanced-client-fetch v1.3.0 — 5-Scenario Interactive Playground</title>
+  <style>
+    :root {
+      --bg: #0b1020;
+      --surface: #121933;
+      --surface-2: #182244;
+      --border: #26335e;
+      --text: #e8eeff;
+      --muted: #98a8d8;
+      --accent: #38bdf8;
+      --green: #34d399;
+      --amber: #fbbf24;
+      --red: #fb7185;
+      --purple: #a78bfa;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      background: radial-gradient(circle at top right, #172347 0%, var(--bg) 55%);
+      color: var(--text);
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+    .container {
+      max-width: 1160px;
+      margin: 0 auto;
+      padding: 28px 20px 56px;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: space-between;
+      align-items: flex-start;
+      gap: 16px;
+      margin-bottom: 22px;
+    }
+    h1 { margin: 0 0 6px; font-size: 1.85rem; letter-spacing: -0.02em; }
+    .subtitle { margin: 0; color: var(--muted); font-size: 0.96rem; }
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; }
+    .badge {
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--accent);
+      text-decoration: none;
+    }
+    .badge.ok { color: var(--green); border-color: rgba(52, 211, 153, 0.35); }
+    .scenarios {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .card h2 {
+      margin: 0 0 4px;
+      font-size: 1.04rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .pill {
+      font-family: var(--mono);
+      font-size: 0.74rem;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: #0d142a;
+      border: 1px solid var(--border);
+      color: var(--muted);
+    }
+    .card p {
+      margin: 0;
+      font-size: 0.87rem;
+      color: var(--muted);
+    }
+    .btn-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    button {
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      padding: 8px 13px;
+      border-radius: 9px;
+      font-weight: 600;
+      font-size: 0.85rem;
+      transition: background 0.14s ease, border-color 0.14s ease, transform 0.08s ease;
+    }
+    button:hover { border-color: var(--accent); background: #21305f; }
+    button:active { transform: translateY(1px); }
+    button.primary {
+      background: linear-gradient(135deg, #0284c7, #4f46e5);
+      border-color: transparent;
+    }
+    button.danger { border-color: rgba(251, 113, 133, 0.45); color: #fecdd3; }
+    .ssrf-card {
+      grid-column: 1 / -1;
+      border-top: 3px solid var(--amber);
+    }
+    .ssrf-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      align-items: center;
+    }
+    input[type="text"] {
+      flex: 1;
+      min-width: 260px;
+      padding: 9px 12px;
+      background: #0b1124;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 0.86rem;
+    }
+    .preset-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .chip {
+      font-family: var(--mono);
+      font-size: 0.78rem;
+      padding: 5px 10px;
+      border-radius: 8px;
+      background: #0e162f;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .chip:hover { color: var(--text); border-color: var(--accent); }
+    .ssrf-results {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+    }
+    .ssrf-row {
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-family: var(--mono);
+      font-size: 0.8rem;
+    }
+    .ssrf-row.safe { border-color: rgba(52, 211, 153, 0.5); }
+    .ssrf-row.blocked { border-color: rgba(251, 113, 133, 0.5); }
+    .console-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-top: 3px solid var(--accent);
+      border-radius: 16px;
+      padding: 18px;
+    }
+    .console-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .log {
+      background: #090e1d;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 14px;
+      font-family: var(--mono);
+      font-size: 0.81rem;
+      min-height: 220px;
+      max-height: 320px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+    }
+    .ok { color: var(--green); }
+    .warn { color: var(--amber); }
+    .err { color: var(--red); }
+    .info { color: var(--accent); }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>advanced-client-fetch v1.3.0</h1>
+        <p class="subtitle">Zero-server interactive playground powered by custom mock <code>transport</code> + real middleware plugins</p>
+      </div>
+      <div class="badges">
+        <span id="runtime-badge" class="badge">Loading module…</span>
+        <a class="badge" href="https://github.com/ytahirkose/advanced-client-fetch/blob/main/docs/GUIDE.md" target="_blank" rel="noreferrer">Docs &amp; Guide ↗</a>
+        <a class="badge" href="https://github.com/ytahirkose/advanced-client-fetch" target="_blank" rel="noreferrer">GitHub ↗</a>
+      </div>
+    </header>
+
+    <div class="scenarios">
+      <section class="card">
+        <div>
+          <h2>1. Retry + Backoff <span class="pill">503 → 503 → 200</span></h2>
+          <p>Simulates two upstream 503 failures followed by 200 OK using <code>retry({ retries: 3, minDelay: 120, jitter: false })</code>.</p>
+        </div>
+        <div class="btn-row">
+          <button id="btn-retry" class="primary">Run Retry Scenario</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div>
+          <h2>2. Request Deduplication <span class="pill">5× → 1 call</span></h2>
+          <p>Fires 5 concurrent <code>client.get('/feed')</code> calls simultaneously with <code>dedupe()</code> — underlying transport fires only 1 time.</p>
+        </div>
+        <div class="btn-row">
+          <button id="btn-dedupe" class="primary">Fire 5 Concurrent GETs</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div>
+          <h2>3. In-Memory Cache <span class="pill">Miss → 0ms Hit</span></h2>
+          <p>Runs an initial cold request (140ms simulated latency) followed immediately by a cached request returning in ~0ms.</p>
+        </div>
+        <div class="btn-row">
+          <button id="btn-cache" class="primary">Run Miss → Hit Benchmark</button>
+          <button id="btn-cache-hit">Hit Cache Only</button>
+          <button id="btn-cache-clear" class="danger">Clear Cache</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div>
+          <h2>4. Timeout / Abort Control <span class="pill">2000ms vs 300ms</span></h2>
+          <p>Targets a slow 2000ms endpoint guarded by <code>timeout({ timeout: 300 })</code> and verifies clean AbortSignal cancellation.</p>
+        </div>
+        <div class="btn-row">
+          <button id="btn-timeout" class="primary">Trigger 300ms Timeout</button>
+        </div>
+      </section>
+
+      <section class="card ssrf-card">
+        <div>
+          <h2>5. SSRF Security Guard (<code>isSafeUrl</code>) <span class="pill">IPv4 + IPv6 + Metadata</span></h2>
+          <p>Tests URLs live against <code>isSafeUrl()</code>, <code>isPrivateIP()</code>, and <code>isLocalhost()</code> including IPv6 loopback and cloud metadata endpoints.</p>
+        </div>
+        <div class="ssrf-controls">
+          <input id="ssrf-input" type="text" value="https://127.0.0.1/admin" placeholder="Enter URL to test..." />
+          <label class="pill" style="cursor:pointer;"><input id="opt-localhost" type="checkbox" /> allowLocalhost</label>
+          <label class="pill" style="cursor:pointer;"><input id="opt-private" type="checkbox" /> allowPrivateIPs</label>
+          <button id="btn-ssrf-test" class="primary">Evaluate URL</button>
+          <button id="btn-ssrf-suite">Run All Presets</button>
+        </div>
+        <div class="preset-chips">
+          <span class="chip" data-url="https://127.0.0.1/admin">https://127.0.0.1/admin</span>
+          <span class="chip" data-url="http://[::1]/">http://[::1]/</span>
+          <span class="chip" data-url="http://169.254.169.254/latest/meta-data/">http://169.254.169.254/latest/meta-data/</span>
+          <span class="chip" data-url="http://[::ffff:127.0.0.1]/admin">http://[::ffff:127.0.0.1]/admin</span>
+          <span class="chip" data-url="https://api.example.com/users">https://api.example.com/users</span>
+        </div>
+        <div class="ssrf-results" id="ssrf-results"></div>
+      </section>
+    </div>
+
+    <section class="console-card">
+      <div class="console-header">
+        <h2 style="margin:0; font-size:1.05rem;">Live Execution &amp; Timing Telemetry</h2>
+        <button id="btn-clear-log">Clear Log</button>
+      </div>
+      <div class="log" id="output-log">Click any scenario above to run it live in your browser.</div>
+    </section>
+  </div>
+
+  <script type="module">
+    const badgeEl = document.getElementById('runtime-badge');
+    const logEl = document.getElementById('output-log');
+
+    function appendLog(text, cls = '') {
+      const line = document.createElement('div');
+      if (cls) line.className = cls;
+      line.textContent = `[${new Date().toLocaleTimeString()}] ${text}`;
+      logEl.prepend(line);
+    }
+
+    async function loadLibrary() {
+      const candidates = [
+        { label: './dist/all.js', path: './dist/all.js' },
+        { label: '../dist/all.js', path: '../dist/all.js' },
+        { label: './dist/index.js', path: './dist/index.js' },
+        { label: '../dist/index.js', path: '../dist/index.js' },
+        { label: 'esm.sh/advanced-client-fetch@1.3.0/all', path: 'https://esm.sh/advanced-client-fetch@1.3.0/all' },
+        { label: 'esm.sh/advanced-client-fetch@1.3.0', path: 'https://esm.sh/advanced-client-fetch@1.3.0' }
+      ];
+
+      for (const c of candidates) {
+        try {
+          const mod = await import(c.path);
+          if (typeof mod.createClient === 'function') {
+            return { source: c.label, mod };
+          }
+        } catch {
+          // Try next candidate
+        }
+      }
+
+      // Inline minimal fallback if offline without dist/
+      function fallbackCreateClient({ baseURL = '', transport, plugins = [] } = {}) {
+        const compose = (mws) => async (ctx, finalFn) => {
+          const run = async (i) => (i < mws.length ? mws[i](ctx, () => run(i + 1)) : finalFn());
+          return run(0);
+        };
+        const exec = compose(plugins);
+        const request = async (opts) => {
+          const url = opts.url.startsWith('http') ? opts.url : `${baseURL}${opts.url}`;
+          const req = new Request(url, { method: opts.method || 'GET', signal: opts.signal });
+          const start = performance.now();
+          const ctx = { req, request: req, res: undefined, response: undefined, signal: opts.signal, meta: {} };
+          await exec(ctx, async () => {
+            ctx.res = await transport(ctx.req);
+            ctx.response = ctx.res;
+          });
+          const data = await ctx.res.json().catch(() => undefined);
+          return { data, status: ctx.res.status, meta: { ...ctx.meta, duration: performance.now() - start } };
+        };
+        return { request, get: (url, opts = {}) => request({ ...opts, url, method: 'GET' }) };
+      }
+
+      const fallbackIsSafeUrl = (url, opts = {}) => {
+        try {
+          const u = new URL(url);
+          if (!['http:', 'https:'].includes(u.protocol)) return false;
+          let h = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+          if (h.startsWith('::ffff:')) {
+            const m = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(h);
+            if (m) {
+              const hi = parseInt(m[1], 16), lo = parseInt(m[2], 16);
+              h = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+            } else {
+              h = h.slice(7);
+            }
+          }
+          const priv = /^(10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|0\.|::1$|::$|fe[89ab]|f[cd])/.test(h);
+          const local = h === 'localhost' || h.endsWith('.localhost') || h === '127.0.0.1' || h === '::1' || h === '0.0.0.0';
+          if (!opts.allowPrivateIPs && priv) return false;
+          if (!opts.allowLocalhost && local) return false;
+          return true;
+        } catch { return false; }
+      };
+
+      return {
+        source: 'inline fallback',
+        mod: { createClient: fallbackCreateClient, isSafeUrl: fallbackIsSafeUrl, validateUrlForSSRF: fallbackIsSafeUrl }
+      };
+    }
+
+    const { source, mod } = await loadLibrary();
+    badgeEl.textContent = `Loaded: ${source}`;
+    badgeEl.classList.add('ok');
+
+    // Provide lightweight plugin shims only if a core-only bundle loaded
+    const createClient = mod.createClient;
+    const isSafeUrl = mod.isSafeUrl || mod.validateUrlForSSRF;
+    const isPrivateIP = mod.isPrivateIP || ((ip) => !isSafeUrl(`http://${ip}/`));
+    const isLocalhost = mod.isLocalhost || ((ip) => ['localhost', '127.0.0.1', '::1'].includes(ip.replace(/^\[|\]$/g, '')));
+
+    const retry = mod.retry || (({ retries = 3, minDelay = 120, factor = 2, onRetry } = {}) => async (ctx, next) => {
+      for (let attempt = 1; attempt <= retries + 1; attempt++) {
+        ctx.res = undefined;
+        await next();
+        if (ctx.res && ctx.res.status >= 500 && attempt <= retries) {
+          const delay = minDelay * Math.pow(factor, attempt - 1);
+          onRetry?.({ attempt, delay, error: new Error(`HTTP ${ctx.res.status}`), totalAttempts: retries + 1 });
+          await new Promise((r) => setTimeout(r, delay));
+          continue;
+        }
+        return;
+      }
+    });
+
+    const dedupe = mod.dedupe || (({ onDedupe } = {}) => {
+      const inflight = new Map();
+      return async (ctx, next) => {
+        const key = `${ctx.req.method}:${ctx.req.url}`;
+        if (inflight.has(key)) {
+          onDedupe?.(key);
+          const res = await inflight.get(key);
+          ctx.res = ctx.response = res.clone();
+          return;
+        }
+        const p = (async () => { await next(); return ctx.res; })();
+        inflight.set(key, p);
+        try {
+          const res = await p;
+          ctx.res = ctx.response = res.clone();
+        } finally {
+          inflight.delete(key);
+        }
+      };
+    });
+
+    const MemoryCacheStorage = mod.MemoryCacheStorage || class {
+      constructor() { this.m = new Map(); }
+      async get(k) { return this.m.get(k); }
+      async set(k, v) { this.m.set(k, v); }
+      async clear() { this.m.clear(); }
+    };
+
+    const cache = mod.cache || (({ storage = new MemoryCacheStorage() } = {}) => async (ctx, next) => {
+      const k = `${ctx.req.method}:${ctx.req.url}`;
+      const hit = await storage.get(k);
+      if (hit) { ctx.res = ctx.response = hit.clone(); ctx.meta.cacheHit = true; return; }
+      ctx.meta.cacheHit = false;
+      await next();
+      if (ctx.res?.ok) await storage.set(k, ctx.res.clone());
+    });
+
+    const timeout = mod.timeout || (({ timeout: ms = 300, message } = {}) => async (ctx, next) => {
+      const ac = new AbortController();
+      ctx.signal = ac.signal;
+      ctx.req = new Request(ctx.req, { signal: ac.signal });
+      let t;
+      try {
+        await Promise.race([
+          next(),
+          new Promise((_, rej) => {
+            t = setTimeout(() => {
+              const err = new Error(message || `Request timeout after ${ms}ms`);
+              ac.abort(err);
+              rej(err);
+            }, ms);
+          })
+        ]);
+      } finally {
+        clearTimeout(t);
+      }
+    });
+
+    // Scenario 1: Retry + Backoff
+    document.getElementById('btn-retry').addEventListener('click', async () => {
+      appendLog('--- Scenario 1: Retry + Backoff (503 → 503 → 200 OK) ---', 'info');
+      let attemptCount = 0;
+      const t0 = performance.now();
+
+      const client = createClient({
+        baseURL: 'https://api.mock.local',
+        plugins: [
+          retry({
+            retries: 3,
+            minDelay: 120,
+            maxDelay: 1000,
+            factor: 2,
+            jitter: false,
+            onRetry: ({ attempt, delay, error }) => {
+              appendLog(
+                `  ↻ Attempt #${attempt} failed (${error.message}) @ +${(performance.now() - t0).toFixed(0)}ms — backing off ${delay}ms`,
+                'warn'
+              );
+            }
+          })
+        ],
+        transport: async () => {
+          attemptCount++;
+          if (attemptCount < 3) {
+            return new Response(JSON.stringify({ error: 'Service Unavailable' }), {
+              status: 503,
+              headers: { 'content-type': 'application/json' }
+            });
+          }
+          return new Response(JSON.stringify({ ok: true, attempts: attemptCount }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' }
+          });
+        }
+      });
+
+      const res = await client.get('/orders');
+      appendLog(
+        `  ✓ Final response HTTP ${res.status} after ${attemptCount} attempts in ${(performance.now() - t0).toFixed(1)}ms: ${JSON.stringify(res.data)}`,
+        'ok'
+      );
+    });
+
+    // Scenario 2: Request Deduplication
+    document.getElementById('btn-dedupe').addEventListener('click', async () => {
+      appendLog('--- Scenario 2: Request Deduplication (5 Concurrent Calls) ---', 'info');
+      let networkCalls = 0;
+      let dedupedHits = 0;
+      const t0 = performance.now();
+
+      const client = createClient({
+        baseURL: 'https://api.mock.local',
+        plugins: [
+          dedupe({
+            maxAge: 500,
+            onDedupe: (key) => {
+              dedupedHits++;
+              appendLog(`  ⚡ Coalesced duplicate in-flight call for ${key}`, 'warn');
+            }
+          })
+        ],
+        transport: async () => {
+          networkCalls++;
+          await new Promise((r) => setTimeout(r, 140));
+          return new Response(JSON.stringify({ feed: ['a', 'b', 'c'], transportCallNumber: networkCalls }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' }
+          });
+        }
+      });
+
+      const results = await Promise.all([
+        client.get('/feed'),
+        client.get('/feed'),
+        client.get('/feed'),
+        client.get('/feed'),
+        client.get('/feed')
+      ]);
+
+      appendLog(
+        `  ✓ Fired 5 concurrent GETs in ${(performance.now() - t0).toFixed(1)}ms → mock transport executed ${networkCalls} time (${dedupedHits} deduplicated, all 5 bodies parsed cleanly)`,
+        'ok'
+      );
+      appendLog(`  ↳ Caller #5 payload: ${JSON.stringify(results[4].data)}`);
+    });
+
+    // Scenario 3: In-Memory Cache
+    const cacheStorage = new MemoryCacheStorage();
+    let cacheTransportCalls = 0;
+    const cacheClient = createClient({
+      baseURL: 'https://api.mock.local',
+      plugins: [cache({ ttl: 30000, storage: cacheStorage })],
+      transport: async () => {
+        cacheTransportCalls++;
+        await new Promise((r) => setTimeout(r, 140));
+        return new Response(JSON.stringify({ catalog: 42, originFetch: cacheTransportCalls }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        });
+      }
+    });
+
+    async function runCachedGet(label) {
+      const t0 = performance.now();
+      const res = await cacheClient.get('/catalog');
+      const ms = (performance.now() - t0).toFixed(2);
+      const hit = Boolean(res.meta?.cacheHit);
+      appendLog(
+        `  ${hit ? '✓ [CACHE HIT]' : '○ [CACHE MISS]'} ${label}: ${ms}ms · cacheHit=${hit} · transportCalls=${cacheTransportCalls} · data=${JSON.stringify(res.data)}`,
+        hit ? 'ok' : 'warn'
+      );
+    }
+
+    document.getElementById('btn-cache').addEventListener('click', async () => {
+      await cacheStorage.clear();
+      cacheTransportCalls = 0;
+      appendLog('--- Scenario 3: In-Memory Cache (Cold Miss → 0ms Hit) ---', 'info');
+      await runCachedGet('Call #1 (cold)');
+      await runCachedGet('Call #2 (warm)');
+    });
+
+    document.getElementById('btn-cache-hit').addEventListener('click', () => runCachedGet('Manual query'));
+
+    document.getElementById('btn-cache-clear').addEventListener('click', async () => {
+      await cacheStorage.clear();
+      cacheTransportCalls = 0;
+      appendLog('Cleared MemoryCacheStorage.', 'warn');
+    });
+
+    // Scenario 4: Timeout / Abort Control
+    document.getElementById('btn-timeout').addEventListener('click', async () => {
+      appendLog('--- Scenario 4: Timeout / Abort Control (2000ms endpoint vs 300ms timeout) ---', 'info');
+      const t0 = performance.now();
+      let transportAborted = false;
+
+      const client = createClient({
+        baseURL: 'https://api.mock.local',
+        plugins: [timeout({ timeout: 300, message: 'Request timed out after 300ms' })],
+        transport: (req) =>
+          new Promise((resolve, reject) => {
+            const slowTimer = setTimeout(() => resolve(new Response('too late', { status: 200 })), 2000);
+            req.signal?.addEventListener('abort', () => {
+              clearTimeout(slowTimer);
+              transportAborted = true;
+              const err = new Error('The operation was aborted');
+              err.name = 'AbortError';
+              reject(err);
+            });
+          })
+      });
+
+      try {
+        await client.get('/slow-report');
+      } catch (err) {
+        appendLog(
+          `  ✓ Caught ${err.name}: "${err.message}" in ${(performance.now() - t0).toFixed(1)}ms (transport AbortSignal fired=${transportAborted})`,
+          'err'
+        );
+      }
+    });
+
+    // Scenario 5: SSRF Security Guard
+    function renderSSRFCard(container, rawUrl, safe, host) {
+      const card = document.createElement('div');
+      card.className = `ssrf-row ${safe ? 'safe' : 'blocked'}`;
+
+      const statusDiv = document.createElement('div');
+      statusDiv.style.fontWeight = '700';
+      statusDiv.style.color = safe ? 'var(--green)' : 'var(--red)';
+      statusDiv.textContent = safe ? '✓ ALLOWED' : '✕ BLOCKED (SSRF)';
+
+      const urlDiv = document.createElement('div');
+      urlDiv.style.wordBreak = 'break-all';
+      urlDiv.style.margin = '4px 0';
+      urlDiv.textContent = rawUrl;
+
+      const metaDiv = document.createElement('div');
+      metaDiv.style.color = 'var(--muted)';
+      metaDiv.textContent = `host=${host} · private=${isPrivateIP(host)} · localhost=${isLocalhost(host)}`;
+
+      card.append(statusDiv, urlDiv, metaDiv);
+      container.appendChild(card);
+    }
+
+    function evaluateSSRF(urls) {
+      const allowLocalhost = document.getElementById('opt-localhost').checked;
+      const allowPrivateIPs = document.getElementById('opt-private').checked;
+      const container = document.getElementById('ssrf-results');
+      container.innerHTML = '';
+
+      for (const rawUrl of urls) {
+        const safe = isSafeUrl(rawUrl, { allowLocalhost, allowPrivateIPs });
+        let host = 'invalid-url';
+        try { host = new URL(rawUrl).hostname; } catch {}
+
+        renderSSRFCard(container, rawUrl, safe, host);
+
+        appendLog(
+          `  SSRF check "${rawUrl}" → ${safe ? 'ALLOWED' : 'BLOCKED'} (privateIP=${isPrivateIP(host)}, localhost=${isLocalhost(host)})`,
+          safe ? 'ok' : 'err'
+        );
+      }
+    }
+
+    const PRESET_URLS = [
+      'https://127.0.0.1/admin',
+      'http://[::1]/',
+      'http://169.254.169.254/latest/meta-data/',
+      'http://[::ffff:127.0.0.1]/admin',
+      'https://api.example.com/users'
+    ];
+
+    document.getElementById('btn-ssrf-test').addEventListener('click', () => {
+      const val = document.getElementById('ssrf-input').value.trim();
+      if (val) evaluateSSRF([val]);
+    });
+
+    document.getElementById('btn-ssrf-suite').addEventListener('click', () => {
+      appendLog('--- Scenario 5: SSRF Security Guard Suite (isSafeUrl) ---', 'info');
+      evaluateSSRF(PRESET_URLS);
+    });
+
+    document.querySelectorAll('.chip').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const u = chip.getAttribute('data-url');
+        document.getElementById('ssrf-input').value = u;
+        evaluateSSRF([u]);
+      });
+    });
+
+    document.getElementById('btn-clear-log').addEventListener('click', () => {
+      logEl.innerHTML = '';
+    });
+
+    // Run initial SSRF preset display cleanly without cluttering log
+    (function initSSRFGrid() {
+      const container = document.getElementById('ssrf-results');
+      for (const rawUrl of PRESET_URLS) {
+        const safe = isSafeUrl(rawUrl);
+        let host = 'invalid-url';
+        try { host = new URL(rawUrl).hostname; } catch {}
+        renderSSRFCard(container, rawUrl, safe, host);
+      }
+    })();
+  </script>
+</body>
+</html>

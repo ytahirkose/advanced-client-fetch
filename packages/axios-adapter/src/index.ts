@@ -281,7 +281,7 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
     isAxiosError: (payload: unknown): payload is AxiosError =>
       Boolean((payload as any)?.isAxiosError),
 
-    VERSION: '1.1.0'
+    VERSION: '1.2.0'
   } as any;
 
   return adapter;

@@ -41,7 +41,21 @@ export interface SecurityViolation {
 
 function normalizeHostname(hostname: string): string {
   const lower = hostname.trim().toLowerCase();
-  return lower.startsWith('[') && lower.endsWith(']') ? lower.slice(1, -1) : lower;
+  const unbracketed = lower.startsWith('[') && lower.endsWith(']') ? lower.slice(1, -1) : lower;
+
+  // Normalize IPv4-mapped IPv6 (both dotted ::ffff:127.0.0.1 and WHATWG hex ::ffff:7f00:1)
+  if (unbracketed.startsWith('::ffff:')) {
+    const mapped = unbracketed.slice('::ffff:'.length);
+    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(mapped);
+    if (hexMatch) {
+      const hi = parseInt(hexMatch[1], 16);
+      const lo = parseInt(hexMatch[2], 16);
+      return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+    }
+    return mapped;
+  }
+
+  return unbracketed;
 }
 
 function matchesHostPattern(hostname: string, pattern: string): boolean {
@@ -57,12 +71,7 @@ function matchesHostPattern(hostname: string, pattern: string): boolean {
  * Check if an IP address is private or reserved
  */
 export function isPrivateIP(ip: string): boolean {
-  let clean = normalizeHostname(ip);
-
-  // Strip IPv4-mapped IPv6 prefix (::ffff:127.0.0.1)
-  if (clean.startsWith('::ffff:')) {
-    clean = clean.slice('::ffff:'.length);
-  }
+  const clean = normalizeHostname(ip);
 
   const privateRanges = [
     /^10\./, // 10.0.0.0/8
@@ -91,7 +100,6 @@ export function isLocalhost(ip: string): boolean {
     clean.endsWith('.localhost') ||
     clean === '127.0.0.1' ||
     clean === '::1' ||
-    clean === '::ffff:127.0.0.1' ||
     clean === '0.0.0.0'
   );
 }
@@ -134,6 +142,11 @@ export function validateUrlForSSRF(url: string, options: SecurityOptions = {}): 
     return false;
   }
 }
+
+/**
+ * Convenience alias for validateUrlForSSRF
+ */
+export const isSafeUrl = validateUrlForSSRF;
 
 /**
  * Clean hop-by-hop headers

@@ -1,6 +1,6 @@
 {
   "name": "advanced-client-fetch",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "🚀 Modern HTTP client with fetch-first design, plugin architecture, and security features. Works across all platforms with automatic cookie management and SSRF protection.",
   "type": "module",
   "private": false,
@@ -81,12 +81,12 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/ytahirkose/advanced-client-fetch.git"
+    "url": "git+https://github.com/ytahirkose/advanced-client-fetch.git"
   },
   "bugs": {
     "url": "https://github.com/ytahirkose/advanced-client-fetch/issues"
   },
-  "homepage": "https://github.com/ytahirkose/advanced-client-fetch#readme",
+  "homepage": "https://ytahirkose.github.io/advanced-client-fetch/",
   "engines": {
     "node": ">=18.0.0",
     "pnpm": ">=8.0.0"

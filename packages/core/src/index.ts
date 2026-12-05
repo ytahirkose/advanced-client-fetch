@@ -203,6 +203,7 @@ export {
 export {
   isPrivateIP,
   isLocalhost,
+  isSafeUrl,
   validateUrlForSSRF,
   cleanHopByHopHeaders,
   blockDangerousHeaders,

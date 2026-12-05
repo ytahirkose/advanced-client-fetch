@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.3.0 / axios-adapter 1.2.0 - 2026-12-05
+
+### Security & Features (`advanced-client-fetch`)
+- **SSRF IPv4-Mapped IPv6 Normalization Fix:** Fixed `normalizeHostname()` in `@advanced-client-fetch/core` so WHATWG URL hex-normalized IPv4-mapped IPv6 addresses (e.g. `http://[::ffff:127.0.0.1]/` → `[::ffff:7f00:1]` and `http://[::ffff:169.254.169.254]/` → `[::ffff:a9fe:a9fe]`) are decoded back to dotted IPv4 and blocked reliably.
+- **Exported `isSafeUrl`:** Added `isSafeUrl` as a first-class exported SSRF validation guard alongside `validateUrlForSSRF`.
+- **Default User-Agent:** Updated `createDefaultClient()` header to `advanced-client-fetch/1.3.0`.
+- **Interactive Demo & Docs:** Added 5-scenario browser playground (`demo/index.html`) deployed to GitHub Pages, slimmed root & `axios-adapter` `README.md`s, and published unified `docs/GUIDE.md`.
+
+### Updates (`advanced-client-fetch-axios-adapter`)
+- Bumped package and adapter `VERSION` constant to `1.2.0` and updated homepage/repository links.
+
 ## 1.2.0 / axios-adapter 1.1.0 - 2026-12-05
 
 ### Fixes (`advanced-client-fetch`)
