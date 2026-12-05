@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>advanced-client-fetch v1.3.0 — 5-Scenario Interactive Playground</title>
+  <title>advanced-client-fetch v1.4.0 — SSRF-Safe Client &amp; Plugin Playground</title>
   <style>
     :root {
       --bg: #0b1020;
@@ -198,14 +198,40 @@
     .warn { color: var(--amber); }
     .err { color: var(--red); }
     .info { color: var(--accent); }
+    .matrix-card {
+      grid-column: 1 / -1;
+      border-top: 3px solid var(--purple);
+    }
+    .matrix-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.84rem;
+    }
+    .matrix-table th, .matrix-table td {
+      text-align: left;
+      padding: 8px 10px;
+      border-bottom: 1px solid rgba(38, 51, 94, 0.7);
+    }
+    .matrix-table th {
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 0.76rem;
+      text-transform: uppercase;
+    }
+    .hop-trace {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 10px;
+      margin-top: 4px;
+    }
   </style>
 </head>
 <body>
   <div class="container">
     <header>
       <div>
-        <h1>advanced-client-fetch v1.3.0</h1>
-        <p class="subtitle">Zero-server interactive playground powered by custom mock <code>transport</code> + real middleware plugins</p>
+        <h1>advanced-client-fetch v1.4.0</h1>
+        <p class="subtitle">SSRF-safe HTTP client for AI Agents &amp; Webhooks — powered by custom mock <code>transport</code> + real middleware plugins</p>
       </div>
       <div class="badges">
         <span id="runtime-badge" class="badge">Loading module…</span>
@@ -259,8 +285,8 @@
 
       <section class="card ssrf-card">
         <div>
-          <h2>5. SSRF Security Guard (<code>isSafeUrl</code>) <span class="pill">IPv4 + IPv6 + Metadata</span></h2>
-          <p>Tests URLs live against <code>isSafeUrl()</code>, <code>isPrivateIP()</code>, and <code>isLocalhost()</code> including IPv6 loopback and cloud metadata endpoints.</p>
+          <h2>5. SSRF Security Guard &amp; Redirect-Chain Protection (<code>createSafeClient</code>) <span class="pill">Hop-by-Hop + Metadata</span></h2>
+          <p>Tests direct URLs against <code>isSafeUrl()</code> AND simulates multi-hop <code>302</code> redirect-chain SSRF attacks caught by <code>createSafeClient()</code> before contacting internal IPs.</p>
         </div>
         <div class="ssrf-controls">
           <input id="ssrf-input" type="text" value="https://127.0.0.1/admin" placeholder="Enter URL to test..." />
@@ -268,6 +294,8 @@
           <label class="pill" style="cursor:pointer;"><input id="opt-private" type="checkbox" /> allowPrivateIPs</label>
           <button id="btn-ssrf-test" class="primary">Evaluate URL</button>
           <button id="btn-ssrf-suite">Run All Presets</button>
+          <button id="btn-ssrf-redirect" class="danger">Redirect-Chain SSRF Attack Simulator</button>
+          <button id="btn-ssrf-safe-redirect">Safe Cross-Origin 302 (Strips Auth)</button>
         </div>
         <div class="preset-chips">
           <span class="chip" data-url="https://127.0.0.1/admin">https://127.0.0.1/admin</span>
@@ -277,6 +305,27 @@
           <span class="chip" data-url="https://api.example.com/users">https://api.example.com/users</span>
         </div>
         <div class="ssrf-results" id="ssrf-results"></div>
+        <div class="hop-trace" id="redirect-trace"></div>
+      </section>
+
+      <section class="card matrix-card">
+        <div>
+          <h2>6. Axios Adapter Compatibility Matrix (<code>advanced-client-fetch-axios-adapter@1.3.0</code>) <span class="pill">~3 KB gzipped</span></h2>
+          <p>Drop-in Axios replacement backed by Web Fetch + <code>advanced-client-fetch</code> plugins &amp; SSRF protection across Node 18+, Browsers, Edge, Deno, and Bun.</p>
+        </div>
+        <table class="matrix-table">
+          <thead>
+            <tr><th>Capability</th><th>Axios Adapter</th><th>Notes</th></tr>
+          </thead>
+          <tbody>
+            <tr><td><code>get / post / put / patch / delete / head / options / request</code></td><td class="ok">Supported</td><td>Full method helpers + <code>.create(defaults)</code> isolated child instances</td></tr>
+            <tr><td><code>interceptors.request</code> &amp; <code>interceptors.response</code></td><td class="ok">Supported</td><td>Async <code>.use()</code>, <code>.eject()</code>, <code>.clear()</code> + URL/data mutations</td></tr>
+            <tr><td><code>transformRequest</code> / <code>transformResponse</code> / <code>params</code></td><td class="ok">Supported</td><td>Compatible request/response transform pipelines</td></tr>
+            <tr><td><code>CancelToken.source()</code> &amp; <code>AbortSignal</code></td><td class="ok">Supported</td><td>Real <code>AbortController</code> cancellation + <code>isCancel()</code></td></tr>
+            <tr><td><code>AxiosError</code> &amp; <code>isAxiosError()</code></td><td class="ok">Supported</td><td>Preserves HTTP <code>status</code>, <code>response</code>, and error codes</td></tr>
+            <tr><td><code>plugins: [createSSRFProtection(), retry(), cache()]</code></td><td class="ok">Built-in</td><td>Pass any <code>advanced-client-fetch</code> security or resilience plugin</td></tr>
+          </tbody>
+        </table>
       </section>
     </div>
 
@@ -306,14 +355,14 @@
         { label: '../dist/all.js', path: '../dist/all.js' },
         { label: './dist/index.js', path: './dist/index.js' },
         { label: '../dist/index.js', path: '../dist/index.js' },
-        { label: 'esm.sh/advanced-client-fetch@1.3.0/all', path: 'https://esm.sh/advanced-client-fetch@1.3.0/all' },
-        { label: 'esm.sh/advanced-client-fetch@1.3.0', path: 'https://esm.sh/advanced-client-fetch@1.3.0' }
+        { label: 'esm.sh/advanced-client-fetch@1.4.0/all', path: 'https://esm.sh/advanced-client-fetch@1.4.0/all' },
+        { label: 'esm.sh/advanced-client-fetch@1.4.0', path: 'https://esm.sh/advanced-client-fetch@1.4.0' }
       ];
 
       for (const c of candidates) {
         try {
           const mod = await import(c.path);
-          if (typeof mod.createClient === 'function') {
+          if (typeof mod.createClient === 'function' && typeof mod.createSafeClient === 'function') {
             return { source: c.label, mod };
           }
         } catch {
@@ -365,9 +414,56 @@
         } catch { return false; }
       };
 
+      const fallbackCreateSSRFProtection = (opts = {}) => {
+        const validateRedirects = opts.validateRedirects !== false;
+        const maxRedirects = opts.maxRedirects ?? 5;
+        return async (ctx, next) => {
+          if (!fallbackIsSafeUrl(ctx.req.url, opts)) {
+            opts.onSecurityViolation?.({ type: 'ssrf', message: `SSRF protection: URL ${ctx.req.url} is not allowed`, url: ctx.req.url, timestamp: Date.now() });
+            throw new Error(`SSRF protection: URL ${ctx.req.url} is not allowed`);
+          }
+          if (!validateRedirects) { await next(); return; }
+          ctx.req = new Request(ctx.req, { redirect: 'manual' });
+          ctx.request = ctx.req;
+          let count = 0;
+          while (true) {
+            await next();
+            const res = ctx.res;
+            if (!res || ![301, 302, 303, 307, 308].includes(res.status)) return;
+            const loc = res.headers.get('location');
+            if (!loc) return;
+            if (count >= maxRedirects) throw new Error(`Maximum redirects (${maxRedirects}) exceeded`);
+            const nextUrl = new URL(loc, ctx.req.url).toString();
+            if (!fallbackIsSafeUrl(nextUrl, opts)) {
+              opts.onSecurityViolation?.({ type: 'ssrf', message: `SSRF protection: redirect URL ${nextUrl} is not allowed`, url: nextUrl, timestamp: Date.now() });
+              throw new Error(`SSRF protection: redirect URL ${nextUrl} is not allowed`);
+            }
+            count++;
+            const headers = new Headers(ctx.req.headers);
+            if (new URL(ctx.req.url).origin !== new URL(nextUrl).origin) {
+              headers.delete('authorization');
+              headers.delete('cookie');
+              headers.delete('proxy-authorization');
+            }
+            ctx.req = new Request(nextUrl, { method: res.status === 303 ? 'GET' : ctx.req.method, headers, redirect: 'manual' });
+            ctx.request = ctx.req;
+            ctx.res = ctx.response = undefined;
+          }
+        };
+      };
+
+      const fallbackCreateSafeClient = (opts = {}) =>
+        fallbackCreateClient({ ...opts, plugins: [fallbackCreateSSRFProtection(opts), ...(opts.plugins || [])] });
+
       return {
         source: 'inline fallback',
-        mod: { createClient: fallbackCreateClient, isSafeUrl: fallbackIsSafeUrl, validateUrlForSSRF: fallbackIsSafeUrl }
+        mod: {
+          createClient: fallbackCreateClient,
+          createSafeClient: fallbackCreateSafeClient,
+          createSSRFProtection: fallbackCreateSSRFProtection,
+          isSafeUrl: fallbackIsSafeUrl,
+          validateUrlForSSRF: fallbackIsSafeUrl
+        }
       };
     }
 
@@ -377,6 +473,7 @@
 
     // Provide lightweight plugin shims only if a core-only bundle loaded
     const createClient = mod.createClient;
+    const createSafeClient = mod.createSafeClient;
     const isSafeUrl = mod.isSafeUrl || mod.validateUrlForSSRF;
     const isPrivateIP = mod.isPrivateIP || ((ip) => !isSafeUrl(`http://${ip}/`));
     const isLocalhost = mod.isLocalhost || ((ip) => ['localhost', '127.0.0.1', '::1'].includes(ip.replace(/^\[|\]$/g, '')));
@@ -675,6 +772,86 @@
     document.getElementById('btn-ssrf-suite').addEventListener('click', () => {
       appendLog('--- Scenario 5: SSRF Security Guard Suite (isSafeUrl) ---', 'info');
       evaluateSSRF(PRESET_URLS);
+    });
+
+    function renderHopCard(container, title, url, statusLabel, ok) {
+      const card = document.createElement('div');
+      card.className = `ssrf-row ${ok ? 'safe' : 'blocked'}`;
+      const h = document.createElement('div');
+      h.style.fontWeight = '700';
+      h.style.color = ok ? 'var(--green)' : 'var(--red)';
+      h.textContent = `${title} · ${statusLabel}`;
+      const u = document.createElement('div');
+      u.style.wordBreak = 'break-all';
+      u.style.marginTop = '4px';
+      u.textContent = url;
+      card.append(h, u);
+      container.appendChild(card);
+    }
+
+    document.getElementById('btn-ssrf-redirect').addEventListener('click', async () => {
+      const traceEl = document.getElementById('redirect-trace');
+      traceEl.innerHTML = '';
+      appendLog('--- Scenario 5b: Redirect-Chain SSRF Attack Simulator ---', 'info');
+
+      const violations = [];
+      let transportCalls = 0;
+      const client = createSafeClient({
+        onSecurityViolation: (v) => violations.push(v),
+        transport: async (req) => {
+          transportCalls++;
+          appendLog(`  → Hop 0 transport called: ${req.method} ${req.url} (redirect=${req.redirect})`, 'warn');
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'http://169.254.169.254/latest/meta-data/' }
+          });
+        }
+      });
+
+      renderHopCard(traceEl, 'Hop 0 (Initial)', 'https://api.example.com/webhook', '302 Redirect -> Metadata IP', true);
+
+      try {
+        await client.get('https://api.example.com/webhook');
+      } catch (err) {
+        renderHopCard(
+          traceEl,
+          'Hop 1 (Validated Pre-Fetch)',
+          'http://169.254.169.254/latest/meta-data/',
+          'BLOCKED on Hop 1!',
+          false
+        );
+        appendLog(
+          `  ✓ BLOCKED on Hop 1! ${err.message} (transportCalls=${transportCalls}, metadata IP never contacted, violation=${violations[0]?.type})`,
+          'err'
+        );
+      }
+    });
+
+    document.getElementById('btn-ssrf-safe-redirect').addEventListener('click', async () => {
+      const traceEl = document.getElementById('redirect-trace');
+      traceEl.innerHTML = '';
+      appendLog('--- Scenario 5c: Safe Cross-Origin 302 Redirect (Strips Authorization) ---', 'info');
+
+      const seenAuth = [];
+      const client = createSafeClient({
+        transport: async (req) => {
+          seenAuth.push({ url: req.url, auth: req.headers.get('authorization') });
+          if (req.url === 'https://api.example.com/a') {
+            return new Response(null, { status: 302, headers: { location: 'https://cdn.example.com/b' } });
+          }
+          return new Response(JSON.stringify({ ok: true, from: req.url }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' }
+          });
+        }
+      });
+
+      const res = await client.get('https://api.example.com/a', {
+        headers: { authorization: 'Bearer super-secret-key' }
+      });
+      renderHopCard(traceEl, 'Hop 0 (api.example.com)', 'https://api.example.com/a', `302 · Auth=${seenAuth[0].auth}`, true);
+      renderHopCard(traceEl, 'Hop 1 (cdn.example.com)', 'https://cdn.example.com/b', `200 OK · Auth=${String(seenAuth[1].auth)} (stripped!)`, true);
+      appendLog(`  ✓ Redirect followed safely to ${res.data.from}; cross-origin Authorization header stripped (${String(seenAuth[1].auth)})`, 'ok');
     });
 
     document.querySelectorAll('.chip').forEach((chip) => {

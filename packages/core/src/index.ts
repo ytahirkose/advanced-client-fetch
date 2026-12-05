@@ -44,6 +44,7 @@ export type {
   Interceptor,
   Metrics,
   SecurityOptions,
+  SafeClientOptions,
   Cookie,
   CookieOptions,
   CookieJar,
@@ -207,7 +208,12 @@ export {
   validateUrlForSSRF,
   cleanHopByHopHeaders,
   blockDangerousHeaders,
+  createSSRFProtection,
+  createRedirectSecurity,
   createSecurityMiddleware,
+  createComprehensiveSecurity,
+  createEnhancedSecurity,
+  createSafeClient,
   type SecurityViolation,
 } from './security';
 

@@ -160,29 +160,56 @@ const logger: Middleware = async (ctx, next) => {
 
 ---
 
-## Security & SSRF Protection
+## Security & SSRF Protection (`createSafeClient` & `createSSRFProtection`)
 
-Built-in protection against Server-Side Request Forgery, including IPv4 private/loopback/CGNAT/metadata (`169.254.169.254`), IPv6 (`[::1]`, `fe80::`, `fc00::/7`), and WHATWG hex-normalized IPv4-mapped IPv6 (`http://[::ffff:127.0.0.1]/` → `[::ffff:7f00:1]`):
+Built-in protection against Server-Side Request Forgery, including IPv4 private/loopback/CGNAT/metadata (`169.254.169.254`), IPv6 (`[::1]`, `fe80::`, `fc00::/7`), WHATWG hex-normalized IPv4-mapped IPv6 (`http://[::ffff:127.0.0.1]/` → `[::ffff:7f00:1]`), **and per-hop HTTP redirect validation**:
+
+### `createSafeClient(options?)` — AI Agent `fetch_url` & Webhook Presets
+
+`createSafeClient` wraps `createClient` with `createSSRFProtection({ validateRedirects: true, maxRedirects: 5, ...options })` enabled out of the box:
+
+- Validates the initial URL before any request executes.
+- Forces `redirect: 'manual'` and intercepts `301`, `302`, `303`, `307`, and `308` responses with a `Location` header.
+- Resolves each `Location` relative to the hop URL and re-runs `validateUrlForSSRF()` **before** issuing the next hop request (blocking `https://api.example.com/go` → `302 http://169.254.169.254/latest/meta-data/` before connecting).
+- Strips `authorization`, `cookie`, and `proxy-authorization` headers automatically on cross-origin redirects.
+- Preserves HTTP method semantics (`303` → `GET`, `301`/`302` `POST` → `GET`, `307`/`308` → preserves method and body) and enforces `maxRedirects` (firing `onSecurityViolation` with `type: 'redirect'`).
 
 ```typescript
-import {
-  isSafeUrl,
-  validateUrlForSSRF,
-  isPrivateIP,
-  isLocalhost,
-  createSecurityMiddleware,
-  createClient
-} from 'advanced-client-fetch';
+import { createSafeClient, isSafeUrl, createSSRFProtection } from 'advanced-client-fetch';
+import { retry, timeout } from 'advanced-client-fetch/all';
 
+// AI Agent fetch_url tool or webhook dispatcher
+const safeClient = createSafeClient({
+  timeout: 5000,
+  maxRedirects: 5,
+  validateRedirects: true,
+  allowedProtocols: ['https:'],
+  onSecurityViolation: (violation) => {
+    console.warn(`[SSRF blocked] ${violation.type}: ${violation.url}`);
+  },
+  plugins: [retry({ retries: 2 })]
+});
+
+// Safe external URL succeeds (and strips Auth header if redirected cross-origin)
+const res = await safeClient.get('https://api.example.com/article');
+
+// Or compose createSSRFProtection manually on an existing client:
+const customClient = createClient({
+  plugins: [
+    createSSRFProtection({
+      allowedHosts: ['api.example.com', 'cdn.example.com'],
+      validateRedirects: true,
+      maxRedirects: 3
+    }),
+    timeout({ timeout: 4000 })
+  ]
+});
+
+// Standalone URL helpers:
 isSafeUrl('https://api.example.com/users');                 // true
 isSafeUrl('https://127.0.0.1/admin');                       // false
-isSafeUrl('http://[::1]/');                                 // false
+isSafeUrl('http://[::ffff:7f00:1]/');                       // false
 isSafeUrl('http://169.254.169.254/latest/meta-data/');      // false
-isSafeUrl('https://sub.example.com/ok', { allowedHosts: ['example.com'] }); // true
-
-const secureClient = createClient({
-  plugins: [createSecurityMiddleware({ allowedHosts: ['api.example.com'] })]
-});
 ```
 
 ---

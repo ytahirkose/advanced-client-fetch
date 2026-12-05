@@ -377,7 +377,7 @@ function transformError(error: Error, request: Request, requestId?: string): Err
 export function createDefaultClient(): Client {
   return createClient({
     headers: {
-      'User-Agent': 'advanced-client-fetch/1.3.0'
+      'User-Agent': 'advanced-client-fetch/1.4.0'
     }
   });
 }

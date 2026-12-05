@@ -312,12 +312,38 @@ export interface Metrics {
 }
 
 // Security types
+export interface SecurityViolation {
+  type: 'ssrf' | 'redirect' | 'header' | 'size' | 'rate_limit';
+  message: string;
+  url?: string;
+  headers?: Record<string, string>;
+  size?: number;
+  maxSize?: number;
+  timestamp: number;
+}
+
 export interface SecurityOptions {
   allowedHosts?: string[];
   blockedHosts?: string[];
+  allowedProtocols?: string[];
+  blockedHeaders?: string[];
+  validateRedirects?: boolean;
   maxRedirects?: number;
   maxRequestSize?: number;
   maxResponseSize?: number;
+  maxBodySize?: number;
+  allowPrivateIPs?: boolean;
+  allowLocalhost?: boolean;
+  enableRateLimiting?: boolean;
+  rateLimitWindow?: number;
+  rateLimitMax?: number;
+  onSecurityViolation?: (violation: SecurityViolation) => void;
+  customValidators?: Array<(ctx: Context) => Promise<boolean>>;
+}
+
+export interface SafeClientOptions extends ClientOptions, SecurityOptions {
+  /** Optional nested security configuration merged over top-level SecurityOptions */
+  security?: SecurityOptions;
 }
 
 // Cookie types

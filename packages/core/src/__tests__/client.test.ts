@@ -9,7 +9,10 @@ import {
   validateUrlForSSRF,
   isPrivateIP,
   isLocalhost,
-  createSecurityMiddleware
+  createSecurityMiddleware,
+  createSSRFProtection,
+  createSafeClient,
+  type SecurityViolation
 } from '../index';
 
 describe('@advanced-client-fetch/core', () => {
@@ -159,5 +162,159 @@ describe('@advanced-client-fetch/core', () => {
     });
     await expect(secureClient.get('https://evil.org/x')).rejects.toThrow();
     expect(transport).not.toHaveBeenCalled();
+  });
+
+  it('createSafeClient blocks direct SSRF targets and redirect-chain metadata SSRF attacks', async () => {
+    const violations: SecurityViolation[] = [];
+    const transport = vi.fn(async (req: Request) => {
+      if (req.url === 'https://api.example.com/go') {
+        return new Response(null, {
+          status: 302,
+          headers: { location: 'http://169.254.169.254/latest/meta-data/' }
+        });
+      }
+      return new Response('should not reach metadata', { status: 200 });
+    });
+
+    const safeClient = createSafeClient({
+      onSecurityViolation: (v) => violations.push(v),
+      transport
+    });
+
+    await expect(safeClient.get('http://127.0.0.1/admin')).rejects.toThrow(/SSRF/i);
+    await expect(safeClient.get('http://169.254.169.254/latest/meta-data/')).rejects.toThrow(/SSRF/i);
+    await expect(safeClient.get('http://[::ffff:7f00:1]/admin')).rejects.toThrow(/SSRF/i);
+    expect(transport).not.toHaveBeenCalled();
+
+    // Redirect-chain attack: initial URL is public, hop 1 redirects to cloud metadata IP
+    await expect(safeClient.get('https://api.example.com/go')).rejects.toThrow(/SSRF/i);
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(transport.mock.calls[0][0].url).toBe('https://api.example.com/go');
+    expect(transport.mock.calls[0][0].redirect).toBe('manual');
+    expect(violations.some((v) => v.type === 'ssrf' && v.url === 'http://169.254.169.254/latest/meta-data/')).toBe(true);
+  });
+
+  it('createSafeClient follows safe redirects, strips cross-origin credentials, and preserves method semantics', async () => {
+    const seen: Array<{ url: string; method: string; auth: string | null; cookie: string | null; proxyAuth: string | null; body: string }> = [];
+
+    const safeClient = createSafeClient({
+      transport: async (req: Request) => {
+        const body = req.body ? await req.text() : '';
+        seen.push({
+          url: req.url,
+          method: req.method,
+          auth: req.headers.get('authorization'),
+          cookie: req.headers.get('cookie'),
+          proxyAuth: req.headers.get('proxy-authorization'),
+          body
+        });
+
+        if (req.url === 'https://api.example.com/a') {
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'https://cdn.example.com/b' }
+          });
+        }
+        if (req.url === 'https://api.example.com/same-origin') {
+          return new Response(null, {
+            status: 302,
+            headers: { location: '/final' }
+          });
+        }
+        if (req.url === 'https://api.example.com/post-302') {
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'https://api.example.com/get-target' }
+          });
+        }
+        if (req.url === 'https://api.example.com/post-307') {
+          return new Response(null, {
+            status: 307,
+            headers: { location: 'https://cdn.example.com/webhook-v2' }
+          });
+        }
+
+        return new Response(JSON.stringify({ ok: true, url: req.url }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        });
+      }
+    });
+
+    // Cross-origin 302 must strip authorization, cookie, and proxy-authorization
+    const crossOriginRes = await safeClient.get<any>('https://api.example.com/a', {
+      headers: {
+        authorization: 'Bearer secret-token',
+        cookie: 'session=abc',
+        'proxy-authorization': 'Basic xyz',
+        'x-trace-id': '123'
+      }
+    });
+    expect(crossOriginRes.status).toBe(200);
+    expect(crossOriginRes.data.url).toBe('https://cdn.example.com/b');
+    expect(seen[0].auth).toBe('Bearer secret-token');
+    expect(seen[1].auth).toBeNull();
+    expect(seen[1].cookie).toBeNull();
+    expect(seen[1].proxyAuth).toBeNull();
+
+    // Same-origin relative redirect keeps Authorization
+    seen.length = 0;
+    await safeClient.get('https://api.example.com/same-origin', {
+      headers: { authorization: 'Bearer keep-me' }
+    });
+    expect(seen[1].url).toBe('https://api.example.com/final');
+    expect(seen[1].auth).toBe('Bearer keep-me');
+
+    // 302 POST switches to GET without body
+    seen.length = 0;
+    await safeClient.post('https://api.example.com/post-302', { hello: 'world' });
+    expect(seen[0].method).toBe('POST');
+    expect(seen[1].method).toBe('GET');
+    expect(seen[1].body).toBe('');
+
+    // 307 POST preserves method & body while stripping cross-origin Authorization
+    seen.length = 0;
+    await safeClient.post(
+      'https://api.example.com/post-307',
+      { event: 'paid' },
+      { headers: { authorization: 'Bearer secret' } }
+    );
+    expect(seen[0].method).toBe('POST');
+    expect(seen[1].method).toBe('POST');
+    expect(seen[1].body).toBe(JSON.stringify({ event: 'paid' }));
+    expect(seen[1].auth).toBeNull();
+  });
+
+  it('enforces maxRedirects and fires redirect SecurityViolation when exceeded', async () => {
+    const violations: SecurityViolation[] = [];
+    let hops = 0;
+
+    const safeClient = createSafeClient({
+      maxRedirects: 2,
+      onSecurityViolation: (v) => violations.push(v),
+      transport: async (req) => {
+        hops++;
+        return new Response(null, {
+          status: 302,
+          headers: { location: `https://api.example.com/step-${hops}` }
+        });
+      }
+    });
+
+    await expect(safeClient.get('https://api.example.com/start')).rejects.toThrow(/Maximum redirects/i);
+    expect(hops).toBe(3); // initial + 2 redirects -> 3rd redirect exceeds maxRedirects: 2
+    expect(violations).toHaveLength(1);
+    expect(violations[0].type).toBe('redirect');
+
+    // validateRedirects: false checks only initial URL without chasing hops
+    const noRedirectClient = createSafeClient({
+      validateRedirects: false,
+      validateStatus: () => true,
+      transport: async () =>
+        new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/inner' } })
+    });
+    const raw302 = await noRedirectClient.get<any>('https://api.example.com/start');
+    expect(raw302.status).toBe(302);
+    expect(typeof createSSRFProtection).toBe('function');
   });
 });

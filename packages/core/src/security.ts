@@ -3,41 +3,17 @@
  * Provides SSRF protection, header sanitization, and request validation
  */
 
-import type { Middleware, Context } from './types';
+import type {
+  Middleware,
+  Context,
+  Client,
+  SecurityOptions,
+  SecurityViolation,
+  SafeClientOptions
+} from './types';
+import { createClient } from './client';
 
-/**
- * Security options interface
- */
-export interface SecurityOptions {
-  allowedHosts?: string[];
-  blockedHosts?: string[];
-  allowedProtocols?: string[];
-  blockedHeaders?: string[];
-  maxRedirects?: number;
-  maxRequestSize?: number;
-  maxResponseSize?: number;
-  maxBodySize?: number;
-  allowPrivateIPs?: boolean;
-  allowLocalhost?: boolean;
-  enableRateLimiting?: boolean;
-  rateLimitWindow?: number;
-  rateLimitMax?: number;
-  onSecurityViolation?: (violation: SecurityViolation) => void;
-  customValidators?: Array<(ctx: Context) => Promise<boolean>>;
-}
-
-/**
- * Security violation interface
- */
-export interface SecurityViolation {
-  type: 'ssrf' | 'redirect' | 'header' | 'size' | 'rate_limit';
-  message: string;
-  url?: string;
-  headers?: Record<string, string>;
-  size?: number;
-  maxSize?: number;
-  timestamp: number;
-}
+export type { SecurityOptions, SecurityViolation, SafeClientOptions };
 
 function normalizeHostname(hostname: string): string {
   const lower = hostname.trim().toLowerCase();
@@ -203,25 +179,206 @@ export function blockDangerousHeaders(headers: Headers): Headers {
   return cleaned;
 }
 
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const CROSS_ORIGIN_STRIP_HEADERS = ['authorization', 'cookie', 'proxy-authorization'];
+
 /**
- * Create SSRF protection middleware
+ * Create SSRF protection middleware with per-hop redirect validation
  */
 export function createSSRFProtection(options: SecurityOptions = {}): Middleware {
-  return async (ctx: Context, next: () => Promise<void>) => {
-    const url = ctx.req.url;
+  const validateRedirects = options.validateRedirects !== false;
+  const rawMax = options.maxRedirects;
+  const maxRedirects =
+    rawMax !== undefined && Number.isFinite(rawMax) ? Math.max(0, Math.floor(rawMax)) : 5;
 
-    if (!validateUrlForSSRF(url, options)) {
+  return async (ctx: Context, next: () => Promise<void>) => {
+    const initialReq = ctx.req;
+    const initialUrl = initialReq.url;
+
+    if (!validateUrlForSSRF(initialUrl, options)) {
       options.onSecurityViolation?.({
         type: 'ssrf',
-        message: `SSRF protection: URL ${url} is not allowed`,
-        url,
+        message: `SSRF protection: URL ${initialUrl} is not allowed`,
+        url: initialUrl,
         timestamp: Date.now()
       });
-      throw new Error(`SSRF protection: URL ${url} is not allowed`);
+      throw new Error(`SSRF protection: URL ${initialUrl} is not allowed`);
     }
 
-    await next();
+    if (!validateRedirects) {
+      await next();
+      return;
+    }
+
+    let currentReq = initialReq;
+    const replaySource = currentReq.body !== null ? currentReq.clone() : undefined;
+    let cachedBodyBuffer: ArrayBuffer | undefined;
+
+    if (currentReq.redirect !== 'manual') {
+      currentReq = new Request(currentReq, { redirect: 'manual' });
+      ctx.req = currentReq;
+      ctx.request = currentReq;
+    }
+
+    let redirectCount = 0;
+
+    while (true) {
+      await next();
+
+      const res = ctx.res ?? ctx.response;
+      if (!res || !REDIRECT_STATUSES.has(res.status)) {
+        return;
+      }
+
+      const location = res.headers.get('location');
+      if (!location) {
+        return;
+      }
+
+      if (redirectCount >= maxRedirects) {
+        options.onSecurityViolation?.({
+          type: 'redirect',
+          message: `SSRF protection: exceeded maximum redirects (${maxRedirects})`,
+          url: currentReq.url,
+          timestamp: Date.now()
+        });
+        throw new Error(`Maximum redirects (${maxRedirects}) exceeded`);
+      }
+
+      let nextUrl: string;
+      try {
+        nextUrl = new URL(location, currentReq.url).toString();
+      } catch {
+        options.onSecurityViolation?.({
+          type: 'redirect',
+          message: `Invalid redirect location: ${location}`,
+          url: currentReq.url,
+          timestamp: Date.now()
+        });
+        throw new Error(`Invalid redirect location: ${location}`);
+      }
+
+      if (!validateUrlForSSRF(nextUrl, options)) {
+        options.onSecurityViolation?.({
+          type: 'ssrf',
+          message: `SSRF protection: redirect URL ${nextUrl} is not allowed`,
+          url: nextUrl,
+          timestamp: Date.now()
+        });
+        throw new Error(`SSRF protection: redirect URL ${nextUrl} is not allowed`);
+      }
+
+      redirectCount++;
+
+      const currentMethod = currentReq.method.toUpperCase();
+      const shouldSwitchToGet =
+        res.status === 303 || ((res.status === 301 || res.status === 302) && currentMethod === 'POST');
+      const nextMethod =
+        res.status === 303 && currentMethod === 'HEAD'
+          ? 'HEAD'
+          : shouldSwitchToGet
+            ? 'GET'
+            : currentMethod;
+      const preserveBody = !shouldSwitchToGet && nextMethod !== 'GET' && nextMethod !== 'HEAD';
+
+      const nextHeaders = new Headers(currentReq.headers);
+      if (new URL(currentReq.url).origin !== new URL(nextUrl).origin) {
+        for (const headerName of CROSS_ORIGIN_STRIP_HEADERS) {
+          nextHeaders.delete(headerName);
+        }
+      }
+      if (!preserveBody) {
+        nextHeaders.delete('content-length');
+        nextHeaders.delete('content-type');
+      }
+
+      let nextBody: BodyInit | undefined;
+      if (preserveBody && replaySource) {
+        if (cachedBodyBuffer === undefined) {
+          cachedBodyBuffer = await replaySource.arrayBuffer();
+        }
+        nextBody = cachedBodyBuffer;
+      }
+
+      const isCrossOrigin = new URL(currentReq.url).origin !== new URL(nextUrl).origin;
+      const nextCredentials: RequestCredentials | undefined =
+        currentReq.credentials === 'include' && isCrossOrigin
+          ? 'omit'
+          : currentReq.credentials;
+
+      const hopReq = new Request(nextUrl, {
+        method: nextMethod,
+        headers: nextHeaders,
+        ...(nextBody !== undefined ? { body: nextBody } : {}),
+        redirect: 'manual',
+        signal: ctx.signal ?? currentReq.signal,
+        ...(nextCredentials ? { credentials: nextCredentials } : {})
+      });
+
+      currentReq = hopReq;
+      ctx.req = hopReq;
+      ctx.request = hopReq;
+      ctx.res = undefined;
+      ctx.response = undefined;
+      ctx.error = undefined;
+    }
   };
+}
+
+/**
+ * Create an SSRF-safe HTTP client with redirect-hop validation enabled out of the box.
+ * Ideal for AI agent `fetch_url` tools, webhook dispatchers, and server-side fetchers.
+ */
+export function createSafeClient(options: SafeClientOptions = {}): Client {
+  const {
+    allowedHosts,
+    blockedHosts,
+    allowedProtocols,
+    blockedHeaders,
+    validateRedirects,
+    maxRedirects,
+    maxRequestSize,
+    maxResponseSize,
+    maxBodySize,
+    allowPrivateIPs,
+    allowLocalhost,
+    enableRateLimiting,
+    rateLimitWindow,
+    rateLimitMax,
+    onSecurityViolation,
+    customValidators,
+    security,
+    plugins = [],
+    ...clientOptions
+  } = options;
+
+  const securityOptions: SecurityOptions = {
+    validateRedirects: true,
+    maxRedirects: 5,
+    ...(allowedHosts !== undefined ? { allowedHosts } : {}),
+    ...(blockedHosts !== undefined ? { blockedHosts } : {}),
+    ...(allowedProtocols !== undefined ? { allowedProtocols } : {}),
+    ...(blockedHeaders !== undefined ? { blockedHeaders } : {}),
+    ...(validateRedirects !== undefined ? { validateRedirects } : {}),
+    ...(maxRedirects !== undefined ? { maxRedirects } : {}),
+    ...(maxRequestSize !== undefined ? { maxRequestSize } : {}),
+    ...(maxResponseSize !== undefined ? { maxResponseSize } : {}),
+    ...(maxBodySize !== undefined ? { maxBodySize } : {}),
+    ...(allowPrivateIPs !== undefined ? { allowPrivateIPs } : {}),
+    ...(allowLocalhost !== undefined ? { allowLocalhost } : {}),
+    ...(enableRateLimiting !== undefined ? { enableRateLimiting } : {}),
+    ...(rateLimitWindow !== undefined ? { rateLimitWindow } : {}),
+    ...(rateLimitMax !== undefined ? { rateLimitMax } : {}),
+    ...(onSecurityViolation !== undefined ? { onSecurityViolation } : {}),
+    ...(customValidators !== undefined ? { customValidators } : {}),
+    ...security
+  };
+
+  return createClient({
+    ...clientOptions,
+    maxRedirects: securityOptions.maxRedirects,
+    plugins: [createSSRFProtection(securityOptions), ...plugins]
+  });
 }
 
 /**

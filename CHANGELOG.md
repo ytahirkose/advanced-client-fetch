@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.4.0 / axios-adapter 1.3.0 - 2026-12-05
+
+### Security & Features (`advanced-client-fetch`)
+- **Redirect-Hop SSRF Protection (`createSSRFProtection`):** Enhanced `SecurityOptions` with `validateRedirects?: boolean` (default `true`) and `maxRedirects?: number` (default `5`). `createSSRFProtection` now forces `redirect: 'manual'`, resolves and validates every `301/302/303/307/308` redirect hop via `validateUrlForSSRF()` before issuing the hop request, strips `authorization`, `cookie`, and `proxy-authorization` headers on cross-origin redirects, enforces `maxRedirects` with `type: 'redirect'` violation events, and preserves HTTP method semantics (`303` → `GET`, `301`/`302` `POST` → `GET`, `307`/`308` preserve method & body).
+- **SSRF-Safe Client Preset (`createSafeClient`):** Added `createSafeClient(options?: SafeClientOptions)` wrapping `createClient` with `createSSRFProtection({ validateRedirects: true, maxRedirects: 5, ...options })` enabled out of the box for AI Agent `fetch_url` tools, webhook dispatchers, and server-side fetchers.
+- **Full Security Exports:** Exported `createSSRFProtection`, `createRedirectSecurity`, `createComprehensiveSecurity`, `createEnhancedSecurity`, `createSafeClient`, `SafeClientOptions`, and unified `SecurityOptions` across `@advanced-client-fetch/core`, `advanced-client-fetch`, and `advanced-client-fetch/all`.
+- **Interactive Demo & Docs:** Added the Redirect-Chain SSRF Attack Simulator and Axios Adapter Compatibility Matrix to `demo/index.html`, repositioned root `README.md` for AI Agents & Webhooks, and expanded `docs/GUIDE.md`.
+- **Default User-Agent:** Updated `createDefaultClient()` header to `advanced-client-fetch/1.4.0`.
+
+### Updates (`advanced-client-fetch-axios-adapter`)
+- Bumped package and adapter `VERSION` constant to `1.3.0` and added compatibility matrix documentation in `packages/axios-adapter/README.md`.
+
 ## 1.3.0 / axios-adapter 1.2.0 - 2026-12-05
 
 ### Security & Features (`advanced-client-fetch`)

@@ -1,7 +1,7 @@
 {
   "name": "advanced-client-fetch",
-  "version": "1.3.0",
-  "description": "🚀 Modern HTTP client with fetch-first design, plugin architecture, and security features. Works across all platforms with automatic cookie management and SSRF protection.",
+  "version": "1.4.0",
+  "description": "SSRF-safe universal HTTP client for AI agents, webhooks, and modern apps with redirect-hop validation, retry/dedupe/cache plugins, and zero runtime dependencies.",
   "type": "module",
   "private": false,
   "main": "./dist/index.cjs",
