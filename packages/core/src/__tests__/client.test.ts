@@ -317,4 +317,158 @@ describe('@advanced-client-fetch/core', () => {
     expect(raw302.status).toBe(302);
     expect(typeof createSSRFProtection).toBe('function');
   });
+
+  it('blocks file://, gopher://, CGNAT, IPv6 link-local/unique-local, and .localhost subdomains against SSRF', async () => {
+    expect(isPrivateIP('100.64.0.1')).toBe(true);
+    expect(isPrivateIP('100.127.255.254')).toBe(true);
+    expect(isPrivateIP('100.128.0.1')).toBe(false);
+    expect(isPrivateIP('[fe80::1]')).toBe(true);
+    expect(isPrivateIP('[fc00::1]')).toBe(true);
+    expect(isPrivateIP('[fd12:3456::1]')).toBe(true);
+    expect(isLocalhost('admin.localhost')).toBe(true);
+
+    const blockedTargets = [
+      'file:///etc/passwd',
+      'gopher://example.com:70/1',
+      'http://100.64.0.1/internal',
+      'http://[fe80::1]/status',
+      'http://[fc00::1]/metrics',
+      'http://admin.localhost:3000/panel'
+    ];
+
+    for (const url of blockedTargets) {
+      expect(validateUrlForSSRF(url)).toBe(false);
+    }
+
+    // allowPrivateIPs alone must still block .localhost subdomains
+    expect(validateUrlForSSRF('http://admin.localhost/panel', { allowPrivateIPs: true })).toBe(false);
+
+    const violations: SecurityViolation[] = [];
+    const transport = vi.fn(async (req: Request) => {
+      const hopMap: Record<string, string> = {
+        'https://api.example.com/hop-file': 'file:///etc/passwd',
+        'https://api.example.com/hop-gopher': 'gopher://example.com:70/1',
+        'https://api.example.com/hop-cgnat': 'http://100.64.0.1/internal',
+        'https://api.example.com/hop-fe80': 'http://[fe80::1]/status',
+        'https://api.example.com/hop-fc00': 'http://[fc00::1]/metrics',
+        'https://api.example.com/hop-localhost': 'http://admin.localhost/panel'
+      };
+      const redirectLocation = hopMap[req.url];
+      if (redirectLocation) {
+        return new Response(null, { status: 302, headers: { location: redirectLocation } });
+      }
+      return new Response('should not reach target', { status: 200 });
+    });
+
+    const safeClient = createSafeClient({
+      onSecurityViolation: (v) => violations.push(v),
+      transport
+    });
+
+    // Direct requests must be rejected before touching transport
+    for (const url of blockedTargets) {
+      await expect(safeClient.get(url)).rejects.toThrow(/SSRF/i);
+    }
+    expect(transport).not.toHaveBeenCalled();
+
+    // Redirect-hop requests to any of these targets must also be blocked
+    const hopPaths = [
+      'https://api.example.com/hop-file',
+      'https://api.example.com/hop-gopher',
+      'https://api.example.com/hop-cgnat',
+      'https://api.example.com/hop-fe80',
+      'https://api.example.com/hop-fc00',
+      'https://api.example.com/hop-localhost'
+    ];
+    for (const url of hopPaths) {
+      await expect(safeClient.get(url)).rejects.toThrow(/SSRF/i);
+    }
+    expect(transport).toHaveBeenCalledTimes(hopPaths.length);
+    expect(violations.filter((v) => v.type === 'ssrf')).toHaveLength(
+      blockedTargets.length + hopPaths.length
+    );
+  });
+
+  it('resolves same-origin relative redirects (/v2/data) while preserving Authorization, unlike cross-origin redirects', async () => {
+    const violations: SecurityViolation[] = [];
+    const seen: Array<{
+      url: string;
+      auth: string | null;
+      cookie: string | null;
+      custom: string | null;
+    }> = [];
+
+    const safeClient = createSafeClient({
+      onSecurityViolation: (v) => violations.push(v),
+      transport: async (req: Request) => {
+        seen.push({
+          url: req.url,
+          auth: req.headers.get('authorization'),
+          cookie: req.headers.get('cookie'),
+          custom: req.headers.get('x-custom')
+        });
+
+        if (req.url === 'https://api.example.com/v1/data?filter=active') {
+          return new Response(null, {
+            status: 302,
+            headers: { location: '/v2/data' }
+          });
+        }
+        if (req.url === 'https://api.example.com/v1/handoff') {
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'https://cdn.other-domain.com/v2/data' }
+          });
+        }
+        return new Response(JSON.stringify({ url: req.url }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        });
+      }
+    });
+
+    // Same-origin relative redirect resolves cleanly and preserves Authorization + Cookie
+    const sameOriginRes = await safeClient.get<{ url: string }>(
+      'https://api.example.com/v1/data?filter=active',
+      {
+        headers: {
+          authorization: 'Bearer same-origin-token',
+          cookie: 'sid=abc',
+          'x-custom': 'trace-1'
+        }
+      }
+    );
+    expect(sameOriginRes.status).toBe(200);
+    expect(sameOriginRes.data.url).toBe('https://api.example.com/v2/data');
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toEqual({
+      url: 'https://api.example.com/v2/data',
+      auth: 'Bearer same-origin-token',
+      cookie: 'sid=abc',
+      custom: 'trace-1'
+    });
+
+    // Cross-origin redirect strips Authorization + Cookie while keeping non-credential headers
+    seen.length = 0;
+    const crossOriginRes = await safeClient.get<{ url: string }>(
+      'https://api.example.com/v1/handoff',
+      {
+        headers: {
+          authorization: 'Bearer same-origin-token',
+          cookie: 'sid=abc',
+          'x-custom': 'trace-2'
+        }
+      }
+    );
+    expect(crossOriginRes.status).toBe(200);
+    expect(crossOriginRes.data.url).toBe('https://cdn.other-domain.com/v2/data');
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toEqual({
+      url: 'https://cdn.other-domain.com/v2/data',
+      auth: null,
+      cookie: null,
+      custom: 'trace-2'
+    });
+    expect(violations).toEqual([]);
+  });
 });
