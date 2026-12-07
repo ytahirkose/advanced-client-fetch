@@ -42,11 +42,11 @@ const { data, status } = await safeFetch.get('https://api.example.com/public-fee
 | Feature | Entry Point | Description |
 |---------|-------------|-------------|
 | `createSafeClient(opts?)` | `advanced-client-fetch` | SSRF-safe client with per-hop redirect validation & credential stripping |
-| `createSSRFProtection(opts?)` | `advanced-client-fetch` | Middleware blocking IPv4/IPv6/metadata SSRF & unsafe redirect hops |
+| `createSSRFProtection(opts?)` | `advanced-client-fetch` | Middleware blocking IPv4/IPv6/FQDN/multicast/metadata SSRF & unsafe redirect hops |
 | `isSafeUrl` / `validateUrlForSSRF` | `advanced-client-fetch` | Fast URL & hostname SSRF validators |
 | `createClient` / `createDefaultClient` | `advanced-client-fetch` | Zero-dep fetch-first client with async interceptors & custom `transport` |
-| `retry` / `timeout` / `dedupe` / `cache` | `advanced-client-fetch/all` | Exponential backoff (`Retry-After`), `AbortController` timeouts, coalescing & caching |
-| `rateLimit` / `circuitBreaker` / `metrics` | `advanced-client-fetch/all` | Resilience, fault tolerance, and timing telemetry |
+| `retry` / `timeout` / `dedupe` / `cache` / `cacheWithSWR` | `advanced-client-fetch/all` | Exponential backoff (`Retry-After`), `AbortController` timeouts, coalescing & SWR caching |
+| `rateLimit` / `circuitBreaker` / `metrics` | `advanced-client-fetch/all` | Isolated sliding-window circuit breaker, rate limiter, and timing telemetry |
 | `createNodeClient` / `Edge` / `Browser` / `Deno` / `Bun` | `advanced-client-fetch/all` | Runtime-tuned client presets |
 | `createAxiosAdapter` | `advanced-client-fetch-axios-adapter` | Drop-in Axios compatibility layer (~3 KB gzipped) |
 

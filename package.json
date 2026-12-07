@@ -1,6 +1,6 @@
 {
   "name": "advanced-client-fetch",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "SSRF-safe universal HTTP client for AI agents, webhooks, and modern apps with redirect-hop validation, retry/dedupe/cache plugins, and zero runtime dependencies.",
   "type": "module",
   "private": false,

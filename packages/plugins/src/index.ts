@@ -48,6 +48,7 @@ export {
 // Circuit breaker plugin
 export {
   circuitBreaker,
+  type CircuitBreakerEntry,
   type CircuitBreakerPluginOptions,
 } from './circuit-breaker.js';
 

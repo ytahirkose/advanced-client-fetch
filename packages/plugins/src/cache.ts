@@ -17,6 +17,10 @@ export interface CachePluginOptions extends CacheOptions {
   cacheOnlyGET?: boolean;
   /** Serve stale response while revalidating in background */
   staleWhileRevalidate?: boolean;
+  /** Additional stale window (ms) after ttl during which stale entries are served while revalidating (default: equals ttl) */
+  staleTtl?: number;
+  /** Custom revalidation fetcher used in background by cacheWithSWR */
+  revalidate?: (request: Request) => Promise<Response>;
   /** Cache key generator */
   keyGenerator?: (request: Request) => string;
   /** Cache validation */
@@ -248,6 +252,16 @@ function calculateTTL(response: Response, defaultTTL: number): number {
   return defaultTTL;
 }
 
+function stampResponseWithTimestamp(res: Response, timestamp: number = Date.now()): Response {
+  const headers = new Headers(res.headers);
+  headers.set('x-cache-timestamp', timestamp.toString());
+  return new Response(res.clone().body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers
+  });
+}
+
 /**
  * Create cache middleware with stale-while-revalidate
  */
@@ -255,15 +269,22 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
   const {
     enabled = true,
     ttl = 300000,
+    staleTtl = ttl,
     storage = new MemoryCacheStorage(),
-    staleWhileRevalidate = true
-  } = options as any;
+    staleWhileRevalidate = true,
+    revalidate,
+    keyGenerator,
+    validateResponse
+  } = options;
 
   if (!enabled) {
     return async (_ctx, next) => next();
   }
 
-  const keyGen = createCacheKeyGenerator();
+  const keyGen = keyGenerator ?? createCacheKeyGenerator();
+  const inFlightRevalidations = new Map<string, Promise<void>>();
+  const totalTtl = ttl + staleTtl;
+  const isCacheable = validateResponse ?? ((response: Response) => response.ok);
 
   return async (ctx, next) => {
     const request = ctx.req;
@@ -285,23 +306,32 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
         ctx.response = cloned;
         ctx.meta.cacheHit = true;
         return;
-      } else if (staleWhileRevalidate) {
+      } else if (age < totalTtl && staleWhileRevalidate) {
         const cloned = cachedResponse.clone();
         ctx.res = cloned;
         ctx.response = cloned;
         ctx.meta.cacheHit = true;
         ctx.meta.staleWhileRevalidate = true;
 
-        Promise.resolve().then(async () => {
-          try {
-            const newResponse = await fetch(new Request(request));
-            if (newResponse.ok) {
-              await storage.set(cacheKey, newResponse.clone(), ttl);
+        if (!inFlightRevalidations.has(cacheKey)) {
+          const revalidationPromise = (async () => {
+            try {
+              const reqCopy = new Request(request);
+              const newResponse = revalidate
+                ? await revalidate(reqCopy)
+                : await fetch(reqCopy);
+              if (isCacheable(newResponse)) {
+                const stamped = stampResponseWithTimestamp(newResponse);
+                await storage.set(cacheKey, stamped.clone(), totalTtl);
+              }
+            } catch {
+              // Ignore background revalidation errors
+            } finally {
+              inFlightRevalidations.delete(cacheKey);
             }
-          } catch {
-            // Ignore background revalidation errors
-          }
-        });
+          })();
+          inFlightRevalidations.set(cacheKey, revalidationPromise);
+        }
 
         return;
       }
@@ -313,17 +343,9 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
     const res = ctx.res ?? ctx.response;
     if (!res) return;
 
-    if (res.ok) {
-      const responseWithTimestamp = new Response(res.clone().body, {
-        status: res.status,
-        statusText: res.statusText,
-        headers: {
-          ...Object.fromEntries(res.headers.entries()),
-          'x-cache-timestamp': Date.now().toString()
-        }
-      });
-
-      await storage.set(cacheKey, responseWithTimestamp.clone(), ttl);
+    if (isCacheable(res)) {
+      const responseWithTimestamp = stampResponseWithTimestamp(res);
+      await storage.set(cacheKey, responseWithTimestamp.clone(), totalTtl);
       ctx.res = responseWithTimestamp;
       ctx.response = responseWithTimestamp;
     }

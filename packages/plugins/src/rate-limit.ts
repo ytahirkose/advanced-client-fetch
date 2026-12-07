@@ -13,12 +13,11 @@ export interface RateLimitPluginOptions {
   keyGenerator?: (req: Request) => string;
   /** Callback when limit is reached */
   onLimitReached?: (key: string, limit: number) => void;
+  /** Maximum entries before opportunistic expired-entry pruning (default: 1000) */
+  maxEntries?: number;
   /** Enable rate limiting */
   enabled?: boolean;
 }
-
-// Simple in-memory storage for rate limiting
-const rateLimitStorage = new Map<string, { count: number; resetTime: number }>();
 
 /**
  * Create rate limit middleware
@@ -29,20 +28,30 @@ export function rateLimit(options: RateLimitPluginOptions): Middleware {
     window,
     keyGenerator = (req: Request) => req.url,
     onLimitReached,
+    maxEntries = 1000,
     enabled = true,
-  } = options as any;
+  } = options;
 
   if (!enabled) {
-    return async (_ctx: any, next: any) => next();
+    return async (_ctx, next) => next();
   }
 
-  return async (ctx: any, next: any) => {
+  const storage = new Map<string, { count: number; resetTime: number }>();
+
+  return async (ctx, next) => {
     const key = keyGenerator(ctx.req);
     const now = Date.now();
-    
-    // Get current rate limit info
-    let info = rateLimitStorage.get(key);
-    
+
+    if (storage.size > maxEntries) {
+      for (const [entryKey, entry] of storage.entries()) {
+        if (now >= entry.resetTime) {
+          storage.delete(entryKey);
+        }
+      }
+    }
+
+    let info = storage.get(key);
+
     // Reset if window has passed
     if (!info || now >= info.resetTime) {
       info = {
@@ -50,7 +59,7 @@ export function rateLimit(options: RateLimitPluginOptions): Middleware {
         resetTime: now + window
       };
     }
-    
+
     // Check if limit exceeded
     if (info.count >= requests) {
       if (onLimitReached) {
@@ -58,11 +67,11 @@ export function rateLimit(options: RateLimitPluginOptions): Middleware {
       }
       throw new Error(`Rate limit exceeded: ${requests} requests per ${window}ms`);
     }
-    
+
     // Increment counter
     info.count++;
-    rateLimitStorage.set(key, info);
-    
+    storage.set(key, info);
+
     // Continue with request
     await next();
   };
