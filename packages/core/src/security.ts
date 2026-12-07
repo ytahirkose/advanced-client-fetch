@@ -15,20 +15,83 @@ import { createClient } from './client';
 
 export type { SecurityOptions, SecurityViolation, SafeClientOptions };
 
+function parseIPv6Groups(addr: string): number[] | null {
+  const zoneIdx = addr.indexOf('%');
+  const raw = zoneIdx >= 0 ? addr.slice(0, zoneIdx) : addr;
+  if (!raw.includes(':')) return null;
+
+  const doubleColonParts = raw.split('::');
+  if (doubleColonParts.length > 2) return null;
+
+  const parseSide = (side: string, isTail: boolean): number[] | null => {
+    if (!side) return [];
+    const parts = side.split(':');
+    const groups: number[] = [];
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      if (!part) return null;
+      if (i === parts.length - 1 && isTail && part.includes('.')) {
+        const octets = part.split('.');
+        if (octets.length !== 4) return null;
+        const nums = octets.map((o) => (/^\d{1,3}$/.test(o) ? Number(o) : NaN));
+        if (nums.some((n) => Number.isNaN(n) || n < 0 || n > 255)) return null;
+        groups.push((nums[0] << 8) | nums[1], (nums[2] << 8) | nums[3]);
+      } else {
+        if (!/^[0-9a-f]{1,4}$/i.test(part)) return null;
+        groups.push(parseInt(part, 16));
+      }
+    }
+    return groups;
+  };
+
+  if (doubleColonParts.length === 2) {
+    const head = parseSide(doubleColonParts[0], false);
+    const tail = parseSide(doubleColonParts[1], true);
+    if (!head || !tail) return null;
+    const missing = 8 - head.length - tail.length;
+    if (missing < 1) return null;
+    return [...head, ...new Array<number>(missing).fill(0), ...tail];
+  }
+
+  const all = parseSide(raw, true);
+  if (!all || all.length !== 8) return null;
+  return all;
+}
+
+function groupsToIPv4(hi: number, lo: number): string {
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
 function normalizeHostname(hostname: string): string {
   const lower = hostname.trim().toLowerCase();
-  const unbracketed = lower.startsWith('[') && lower.endsWith(']') ? lower.slice(1, -1) : lower;
+  const withoutBrackets =
+    lower.startsWith('[') && lower.endsWith(']') ? lower.slice(1, -1) : lower;
+  const unbracketed = withoutBrackets.replace(/\.+$/, '');
 
-  // Normalize IPv4-mapped IPv6 (both dotted ::ffff:127.0.0.1 and WHATWG hex ::ffff:7f00:1)
-  if (unbracketed.startsWith('::ffff:')) {
-    const mapped = unbracketed.slice('::ffff:'.length);
-    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(mapped);
-    if (hexMatch) {
-      const hi = parseInt(hexMatch[1], 16);
-      const lo = parseInt(hexMatch[2], 16);
-      return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  const groups = parseIPv6Groups(unbracketed);
+  if (groups) {
+    const prefixZero =
+      groups[0] === 0 &&
+      groups[1] === 0 &&
+      groups[2] === 0 &&
+      groups[3] === 0 &&
+      groups[4] === 0;
+
+    // Normalize IPv4-mapped IPv6 (::ffff:..., 0:0:0:0:0:ffff:...)
+    if (prefixZero && groups[5] === 0xffff) {
+      return groupsToIPv4(groups[6], groups[7]);
     }
-    return mapped;
+
+    // Normalize IPv6 unspecified, loopback, and IPv4-compatible IPv6 (::127.0.0.1, ::10.0.0.1)
+    if (prefixZero && groups[5] === 0) {
+      if (groups[6] === 0 && groups[7] === 0) {
+        return '::';
+      }
+      if (groups[6] === 0 && groups[7] === 1) {
+        return '::1';
+      }
+      return groupsToIPv4(groups[6], groups[7]);
+    }
   }
 
   return unbracketed;
@@ -57,10 +120,13 @@ export function isPrivateIP(ip: string): boolean {
     /^169\.254\./, // 169.254.0.0/16 (link-local / cloud metadata)
     /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./, // 100.64.0.0/10 (CGNAT)
     /^0\./, // 0.0.0.0/8
+    /^2(2[4-9]|3[0-9])\./, // 224.0.0.0/4 (IPv4 multicast)
+    /^2(4[0-9]|5[0-5])\./, // 240.0.0.0/4 (IPv4 reserved)
     /^::1$/, // IPv6 loopback
     /^::$/, // IPv6 unspecified
     /^fe[89ab][0-9a-f]:/i, // IPv6 link-local fe80::/10
-    /^f[cd][0-9a-f]{2}:/i // IPv6 unique local fc00::/7
+    /^f[cd][0-9a-f]{2}:/i, // IPv6 unique local fc00::/7
+    /^ff[0-9a-f]{2}:/i // IPv6 multicast ff00::/8
   ];
 
   return privateRanges.some((range) => range.test(clean));
@@ -74,8 +140,9 @@ export function isLocalhost(ip: string): boolean {
   return (
     clean === 'localhost' ||
     clean.endsWith('.localhost') ||
-    clean === '127.0.0.1' ||
+    /^127\./.test(clean) ||
     clean === '::1' ||
+    clean === '::' ||
     clean === '0.0.0.0'
   );
 }
@@ -545,23 +612,36 @@ export function createEnhancedSecurity(options: SecurityOptions = {}): Middlewar
     ...securityOptions
   } = options;
 
-  return async (ctx: Context, next: () => Promise<void>) => {
-    await createComprehensiveSecurity(securityOptions)(ctx, next);
+  const rateLimitStore = new Map<string, number[]>();
+  const comprehensiveSecurity = createComprehensiveSecurity(securityOptions);
 
-    if (enableRateLimiting && typeof globalThis !== 'undefined') {
+  return async (ctx: Context, next: () => Promise<void>) => {
+    if (enableRateLimiting) {
       const clientId = ctx.req.headers.get('x-forwarded-for') || 'unknown';
       const now = Date.now();
-      const rateLimitStore = (globalThis as any).__rateLimitStore || new Map();
-      (globalThis as any).__rateLimitStore = rateLimitStore;
+
+      for (const [entryKey, timestamps] of rateLimitStore.entries()) {
+        if (timestamps.length === 0 || now - timestamps[timestamps.length - 1] >= rateLimitWindow) {
+          rateLimitStore.delete(entryKey);
+        }
+      }
 
       const key = `rate_limit:${clientId}`;
       const requests = rateLimitStore.get(key) || [];
-      const validRequests = requests.filter((time: number) => now - time < rateLimitWindow);
+      const validRequests = requests.filter((time) => now - time < rateLimitWindow);
+
+      if (validRequests.length === 0) {
+        rateLimitStore.delete(key);
+      }
 
       if (validRequests.length >= rateLimitMax) {
+        if (validRequests.length > 0) {
+          rateLimitStore.set(key, validRequests);
+        }
         const violation: SecurityViolation = {
           type: 'rate_limit',
           message: `Rate limit exceeded: ${validRequests.length}/${rateLimitMax} requests in ${rateLimitWindow}ms`,
+          url: ctx.req.url,
           timestamp: now
         };
 
@@ -572,5 +652,7 @@ export function createEnhancedSecurity(options: SecurityOptions = {}): Middlewar
       validRequests.push(now);
       rateLimitStore.set(key, validRequests);
     }
+
+    await comprehensiveSecurity(ctx, next);
   };
 }

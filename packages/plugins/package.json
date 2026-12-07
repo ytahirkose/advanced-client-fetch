@@ -1,6 +1,6 @@
 {
   "name": "@advanced-client-fetch/plugins",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "🔌 Powerful HTTP plugins for Advanced Client Fetch. Retry, cache, rate limiting, circuit breaker, deduplication, metrics, and more. Production-ready resilience features.",
   "type": "module",
   "private": false,

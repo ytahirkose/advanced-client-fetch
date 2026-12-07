@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.5.0 / @advanced-client-fetch/core 1.5.0 / @advanced-client-fetch/plugins 1.1.0 - 2026-12-07
+
+### Security Fixes (`@advanced-client-fetch/core`)
+- **FQDN & IPv6 Normalization (`normalizeHostname`):** Stripped trailing FQDN dots after unbracketing so `http://localhost./`, `http://127.0.0.1./`, and `http://evil.com./` cannot bypass `isLocalhost`, `isPrivateIP`, `blockedHosts`, or `allowedHosts`. Added normalization for full-form IPv4-mapped IPv6 (`0:0:0:0:0:ffff:...`) and IPv4-compatible IPv6 (`::127.0.0.1`, `::10.0.0.1`).
+- **Expanded `isLocalhost` & `isPrivateIP`:** `isLocalhost` now matches all of `127.0.0.0/8`, `::1`, `::`, `0.0.0.0`, `localhost`, and `*.localhost`. `isPrivateIP` now also blocks IPv4 multicast (`224.0.0.0/4`), IPv4 reserved (`240.0.0.0/4`), and IPv6 multicast (`ff00::/8`).
+- **`createEnhancedSecurity` Ordering & Isolation:** Fixed inverted middleware ordering so rate-limiting is enforced *before* executing `createComprehensiveSecurity` and network transport. Replaced `globalThis.__rateLimitStore` with an isolated per-middleware `Map` that prunes expired keys.
+- **Default User-Agent:** Updated `createDefaultClient()` header to `advanced-client-fetch/1.5.0`.
+
+### Plugin Fixes & Enhancements (`@advanced-client-fetch/plugins`)
+- **`circuitBreaker`:** Moved storage to a per-middleware `Map` (with optional `storage` override), fixed failure persistence below `failureThreshold`, implemented real `window` sliding-window failure tracking (`failureTimestamps`), added `isFailure` (default `res.status >= 500`) and `halfOpenMaxAttempts` (default `1`), and fixed `'half-open'` transition behavior on success and failure.
+- **`cacheWithSWR`:** Added `staleTtl` (default `ttl`) and `revalidate` options, stored entries for `ttl + staleTtl` so stale entries are actually retained for SWR, deduplicated concurrent background revalidations per `cacheKey`, and stamped refreshed entries with `'x-cache-timestamp'`.
+- **`rateLimit`:** Moved storage to a per-middleware `Map` and added opportunistic pruning of expired entries above `maxEntries` (default `1000`).
+
 ## 1.4.0 / axios-adapter 1.3.0 - 2026-12-05
 
 ### Security & Features (`advanced-client-fetch`)
