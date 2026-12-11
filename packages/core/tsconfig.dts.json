@@ -52,18 +52,9 @@
     "src/object-pool.ts",
     "src/string-intern.ts",
     "src/lazy-loading.ts",
-    "src/build-utils.ts",
     "src/cookie-manager.ts",
-    "src/node-agent.ts",
-    "src/performance.ts",
-    "src/plugin-factory.ts",
-    "src/preset-factory.ts",
     "src/security.ts",
-    "src/signal-utils.ts",
-    "src/storage.ts",
-    "src/stream-utils.ts",
-    "src/presets/edge.ts",
-    "src/presets/node.ts"
+    "src/version.ts"
   ],
   "exclude": ["node_modules", "dist", "**/*.test.ts", "**/*.spec.ts", "**/__tests__/**/*"]
 }

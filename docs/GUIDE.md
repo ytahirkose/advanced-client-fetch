@@ -1,6 +1,6 @@
 # Advanced Client Fetch — Full Guide
 
-> Fetch-first universal HTTP client for Node.js, Browsers, Edge, Deno, and Bun with composable middleware plugins, RFC 9111 caching, request deduplication, SSRF protection, and an Axios-compatible adapter.
+> Fetch-first universal HTTP client for Node.js, Browsers, Edge, Deno, and Bun with composable middleware plugins, in-memory response caching, in-flight request deduplication, SSRF hardening, and an Axios-compatible adapter.
 
 - **[Live Interactive Demo →](https://ytahirkose.github.io/advanced-client-fetch/)**
 - **[Root README →](https://github.com/ytahirkose/advanced-client-fetch/blob/main/README.md)**
@@ -46,9 +46,26 @@ const client = createClient({
   }
 });
 
-const users = await client.get('/users', { query: { page: 1, tag: ['a', 'b'] } });
-const created = await client.post('/users', { name: 'Ada' });
+// Every method resolves to a ClientResponse<T> envelope
+const { data: users, status, headers } = await client.get<User[]>('/users', {
+  query: { page: 1, tag: ['a', 'b'] }
+});
+const created = await client.post<User>('/users', { name: 'Ada' }); // created.data: User
 ```
+
+`ClientResponse<T>` = `{ data: T; status; statusText; headers: Record<string,string>; request; config; meta }`.
+
+Request bodies: plain objects/arrays are JSON-encoded; strings, `Blob`, `FormData`, `URLSearchParams`,
+`ArrayBuffer`, typed arrays / `Buffer` / `DataView` are sent as-is, and `ReadableStream` bodies are
+streamed (`duplex: 'half'` is set automatically).
+
+Useful per-request options: `timeout`, `signal`, `responseType`, `maxContentLength`, `maxBodyLength`,
+`maxRedirects: 0` (do not follow redirects), `onResponse`, `onError`, and plugin overrides
+`retry: false | {...}`, `cache: false`, `onUploadProgress` / `onDownloadProgress` (with the `progress()`
+plugin). Options such as `proxy`, `httpAgent`, `decompress`, `maxRate` are accepted for typing
+compatibility only and have no effect (they are marked `@deprecated`); use a custom `transport` instead.
+
+Set `cookies: true` (or pass a `CookieJar`) to enable an automatic server-side cookie jar.
 
 ### Custom Transport (Testing / Mock Server / Service Workers)
 
@@ -71,7 +88,7 @@ const api = createClient({
 
 ### Retry (`retry`, `retryIdempotent`, `retryAll`)
 
-Retries network errors and retryable HTTP status codes (`408`, `429`, `500`, `502`, `503`, `504`), respects `Retry-After` headers, updates `ctx.retryCount`, and never retries `AbortError`:
+Retries network errors, per-attempt timeouts and retryable HTTP status codes (`408`, `429`, `500`, `502`, `503`, `504`) using exponential backoff with full jitter, respects `Retry-After` (capped by `retryAfterCap`, default `maxDelay`), supports `timeoutPerAttempt` / `totalTimeout`, updates `ctx.retryCount`, and never retries user aborts. Each attempt sends a fresh clone of the request, so `retryAll()` can replay `POST` bodies. Only `GET`/`HEAD`/`OPTIONS` are retried by default:
 
 ```typescript
 import { createClient, retry } from 'advanced-client-fetch/all';
@@ -95,21 +112,27 @@ const client = createClient({
 
 ### Request Deduplication (`dedupe`)
 
-Coalesces identical concurrent in-flight requests into a single transport call and safely calls `Response.clone()` for every caller:
+Coalesces identical concurrent **in-flight** `GET`/`HEAD`/`OPTIONS` requests into a single transport call and calls `Response.clone()` for every caller. Nothing is remembered after the request completes unless you opt in with `maxAge` (applies to safe methods and 2xx responses only). `POST`/`PUT`/`PATCH`/`DELETE` are never deduplicated by default.
 
 ```typescript
-import { createClient, dedupe } from 'advanced-client-fetch/all';
+import { createClient, dedupe, MemoryDedupeStorage, getDedupeStats } from 'advanced-client-fetch/all';
 
+const storage = new MemoryDedupeStorage();
 const client = createClient({
   plugins: [
     dedupe({
-      maxAge: 30000,
-      maxPending: 10,
+      storage,
+      // methods: ['GET', 'HEAD', 'OPTIONS'], // default
+      // maxAge: 1000,                        // opt-in: reuse completed GET responses for 1s
       onDedupe: (key) => console.log('Deduplicated:', key)
     })
   ]
 });
+
+await getDedupeStats(storage); // { totalEntries, pendingRequests, cacheHits }
 ```
+
+`dedupeWithBody()` additionally includes the request body in the key (string / URLSearchParams / binary bodies; streams and FormData are never shared).
 
 ### In-Memory Caching (`cache`, `cacheWithSWR`, `MemoryCacheStorage`)
 
@@ -123,7 +146,14 @@ const client = createClient({
 
 const r1 = await client.get('/feed'); // r1.meta.cacheHit === false
 const r2 = await client.get('/feed'); // r2.meta.cacheHit === true (0ms)
+const r3 = await client.get('/feed', { cache: false }); // bypass for one request
 ```
+
+Only `GET` is cached. Requests carrying `Authorization` or `Cookie` are not cached unless
+`cacheAuthenticated: true`; `Cache-Control: no-store | no-cache | private` and `Vary: *` responses are
+never stored, and other `Vary` headers create per-variant entries. `cacheWithSWR` revalidates stale
+entries in the background through the remaining middleware chain and your `transport` (or a custom
+`revalidate` function), never via the global `fetch`.
 
 ### Timeout (`timeout`, `timeoutWithMessage`, `timeoutByMethod`)
 
@@ -139,12 +169,12 @@ const client = createClient({
 
 ### Additional Built-in Plugins
 
-- `rateLimit({ requests, window })` — token-bucket / sliding-window throttling
-- `circuitBreaker({ failureThreshold, window, resetTimeout })` — trips open on repeated failures
-- `metrics({ onMetrics, sampling })` — request latency & status telemetry
-- `progress()` — upload/download progress events
-- `xsrf()` — XSRF cookie/header protection
-- `proxy()` / `httpAgents()` — Node.js proxy and keep-alive agent helpers
+- `rateLimit({ requests, window, algorithm })` — client-side limiter; `algorithm: 'fixed-window'` (default) or `'sliding-window'`. Requests over the limit are rejected (not queued) with a `RateLimitError` (`retryAfter` in ms).
+- `circuitBreaker({ failureThreshold, window, resetTimeout })` — trips open on repeated failures within a sliding window; open-circuit calls reject with `CircuitBreakerError`.
+- `metrics({ onMetrics, sampling })` — latency, status, retry count and size telemetry
+- `progress()` — upload/download progress; per-request callbacks come from `onUploadProgress` / `onDownloadProgress` request options
+- `xsrf()` — reads the XSRF token cookie (`document.cookie` in browsers, the request `Cookie` header elsewhere) and sends it as `X-XSRF-TOKEN` on same-origin unsafe requests. It never generates tokens or sets cookies.
+- `proxy()` / `httpAgents()` — **deprecated, informational only**: they store a proxy/agent on `ctx.state` but do not change how requests are sent. Use a custom `transport` (e.g. undici `ProxyAgent`/`Agent` via `dispatcher`).
 
 ### Writing a Custom Middleware
 
@@ -162,11 +192,20 @@ const logger: Middleware = async (ctx, next) => {
 
 ## Security & SSRF Protection (`createSafeClient` & `createSSRFProtection`)
 
-Built-in protection against Server-Side Request Forgery, including IPv4 private/loopback/CGNAT/metadata (`169.254.169.254`), IPv6 (`[::1]`, `fe80::`, `fc00::/7`), WHATWG hex-normalized IPv4-mapped IPv6 (`http://[::ffff:127.0.0.1]/` → `[::ffff:7f00:1]`), **and per-hop HTTP redirect validation**:
+Built-in hardening against Server-Side Request Forgery: IPv4 private/loopback/CGNAT/link-local/metadata (`169.254.169.254`), documentation and benchmark nets (`192.0.0.0/24`, `192.0.2.0/24`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`), multicast/reserved/broadcast, IPv6 (`::1`, `fe80::/10`, `fec0::/10`, `fc00::/7`, `ff00::/8`, Teredo `2001::/32`, `2001:db8::/32`), IPv4 embedded in IPv4-mapped, NAT64 (`64:ff9b::/96`) and 6to4 (`2002::/16`) addresses, **and per-hop HTTP redirect validation**.
+
+> **DNS:** the checks above apply to IP-literal hosts. Hostnames are only resolved when you pass
+> `resolveHost: (hostname) => Promise<string[]>`; then every resolved address must pass. Without it
+> there is **no DNS-rebinding protection**. Even with it, fetch resolves the name again, so pin the
+> address in a custom transport if you need a strict guarantee.
+>
+> **Browsers:** `redirect: 'manual'` yields an opaque response whose target cannot be read, so
+> `createSSRFProtection` rejects it with a `SecurityError`; pass `validateRedirects: false` in browsers
+> if redirects must be followed.
 
 ### `createSafeClient(options?)` — AI Agent `fetch_url` & Webhook Presets
 
-`createSafeClient` wraps `createClient` with `createSSRFProtection({ validateRedirects: true, maxRedirects: 5, ...options })` enabled out of the box:
+`createSafeClient` wraps `createClient` with `createSSRFProtection({ validateRedirects: true, maxRedirects: 5, ...options })` enabled out of the box, plus request guards for `blockedHeaders` (stripped), `maxRequestSize`/`maxBodySize`, `maxResponseSize` (Content-Length and streamed byte count), `customValidators`, and an optional per-host sliding-window limit (`enableRateLimiting`, `rateLimitWindow`, `rateLimitMax`). Violations reject with `SecurityError` (or `RateLimitError`):
 
 - Validates the initial URL before any request executes.
 - Forces `redirect: 'manual'` and intercepts `301`, `302`, `303`, `307`, and `308` responses with a `Location` header.
@@ -184,6 +223,8 @@ const safeClient = createSafeClient({
   maxRedirects: 5,
   validateRedirects: true,
   allowedProtocols: ['https:'],
+  resolveHost: async (host) =>
+    (await (await import('node:dns')).promises.lookup(host, { all: true })).map((a) => a.address),
   onSecurityViolation: (violation) => {
     console.warn(`[SSRF blocked] ${violation.type}: ${violation.url}`);
   },
@@ -226,41 +267,49 @@ import {
 } from 'advanced-client-fetch/all';
 ```
 
-Each preset configures sensible defaults for timeouts, retries, caching, and connection pooling in its target runtime.
+Each preset configures defaults for timeouts, retries, caching and in-flight deduplication in its target runtime (presets never deduplicate or replay `POST`/`PUT` responses). Presets do not configure proxies, agents or cookies; pass a custom `transport` / `cookies` option instead. The browser preset sends no `User-Agent` header (it would force CORS preflights).
 
 ---
 
 ## Axios Adapter (`advanced-client-fetch-axios-adapter`)
 
-Drop-in Axios replacement backed by `advanced-client-fetch`:
+Axios-compatible API backed by `advanced-client-fetch`:
 
 ```typescript
 import { createAxiosAdapter } from 'advanced-client-fetch-axios-adapter';
 
-const api = createAxiosAdapter({
-  baseURL: 'https://api.example.com',
-  timeout: 5000,
-  transformRequest: [(data) => JSON.stringify(data)],
-  transformResponse: [(data) => (typeof data === 'string' ? JSON.parse(data) : data)]
-});
+const api = createAxiosAdapter({ baseURL: 'https://api.example.com', timeout: 5000 });
 
+api.defaults.headers = { ...api.defaults.headers, common: { 'x-app': 'web' } };
 api.interceptors.request.use((config) => {
   config.headers = { ...config.headers, Authorization: 'Bearer token' };
   return config;
 });
 
-const source = api.CancelToken.source();
-const res = await api.get('/users', { cancelToken: source.token });
+const res = await api.get('/users', { params: { page: 2 } });
+await api({ url: '/report', method: 'post', data: { a: 1 }, auth: { username: 'u', password: 'p' } });
+
+try {
+  await api.get('/missing');
+} catch (err) {
+  err.code;           // 'ERR_BAD_REQUEST' | 'ERR_BAD_RESPONSE' | 'ERR_NETWORK' | 'ECONNABORTED' | 'ERR_CANCELED'
+  err.response?.data; // parsed error body
+}
 ```
 
-Supports `.get`, `.post`, `.put`, `.patch`, `.delete`, `.head`, `.options`, `.request`, `.create()`, `interceptors.request`/`response`, `CancelToken.source()`, `isAxiosError`, `isCancel`, and `AxiosError` with HTTP response metadata.
+Supports `.get/.post/.put/.patch/.delete/.head/.options/.request`, calling the instance as `api(config)` / `api(url, config)`, `.create()`, mutable `defaults`, `interceptors` with axios ordering (request interceptors run in reverse insertion order; `onRejected` handlers can recover), per-request `baseURL`, `params`/`paramsSerializer`, `validateStatus`, basic `auth`, `CancelToken.source()`, `getUri`, `isAxiosError`, `isCancel`, and axios error codes.
 
 ---
 
 ## Error Hierarchy & Type Guards
 
-- `ClientError` (`4xx`), `ServerError` (`5xx`), `NetworkError`, `TimeoutError`, `AdvancedClientFetchAbortError`, `RetryError`, `RateLimitError`, `CircuitBreakerError`, `ValidationError`
-- Type guards: `isHttpError`, `isNetworkError`, `isTimeoutError`, `isAbortError`, `isRetryError`, `isRateLimitError`, `isCircuitBreakerError`
+- `ClientError` (`4xx`), `ServerError` (`5xx`) — carry `status`, `response` (still readable) and `data` (parsed error body)
+- `NetworkError` (transport failure), `AdvancedClientFetchAbortError` (`reason: 'aborted' | 'timeout'`), `TimeoutError`
+- `SecurityError` (`type: 'ssrf' | 'redirect' | 'header' | 'size' | 'validator'`), `RateLimitError`, `CircuitBreakerError`, `ValidationError` (bad URL, `maxContentLength`/`maxBodyLength`)
+- Library errors are never re-wrapped; other errors thrown by your middleware are passed through unchanged.
+- Type guards: `isHttpError`, `isNetworkError`, `isTimeoutError` (true for client timeouts too), `isAbortError`, `isSecurityError`, `isRetryError`, `isRateLimitError`, `isCircuitBreakerError`
+
+Key generators: `hashKey`/`createKeyGenerator` accept `'fnv' | 'md5' | 'sha256' | 'base64' | 'none'`; `'md5'` and `'sha256'` are legacy names for the same non-cryptographic FNV-1a hash.
 
 ---
 

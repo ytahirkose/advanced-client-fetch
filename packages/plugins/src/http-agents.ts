@@ -14,7 +14,11 @@ export interface HTTPAgentsPluginOptions {
 }
 
 /**
- * HTTP Agents support middleware
+ * HTTP agents "support" middleware.
+ *
+ * @deprecated This plugin does NOT change how connections are made. It only selects an agent and
+ * stores it on `ctx.state.agent` for later middleware; fetch ignores Node `http.Agent`s. Use a
+ * custom `transport` (e.g. undici `Agent` via `dispatcher`) for connection pooling / TLS options.
  */
 export function httpAgents(options: HTTPAgentsPluginOptions = {}): Middleware {
   const {
@@ -45,7 +49,8 @@ export function httpAgents(options: HTTPAgentsPluginOptions = {}): Middleware {
 }
 
 /**
- * Create HTTP agent config with common options
+ * Create a plain HTTP agent *options object* (not an `http.Agent` instance).
+ * @deprecated Informational only; see `httpAgents()`.
  */
 export function createHTTPAgent(options: {
   keepAlive?: boolean;
@@ -66,7 +71,8 @@ export function createHTTPAgent(options: {
 }
 
 /**
- * Create HTTPS agent config with common options
+ * Create a plain HTTPS agent *options object* (not an `https.Agent` instance).
+ * @deprecated Informational only; see `httpAgents()`.
  */
 export function createHTTPSAgent(options: {
   keepAlive?: boolean;

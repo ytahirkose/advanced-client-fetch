@@ -3,7 +3,7 @@
  * Optimized for Bun runtime
  */
 
-import { createClient, type Client, type ClientOptions, type Middleware } from '@advanced-client-fetch/core';
+import { createClient, VERSION, type Client, type ClientOptions, type Middleware } from '@advanced-client-fetch/core';
 import {
   retry,
   timeout,
@@ -42,7 +42,7 @@ export function createBunClient(options: BunPresetOptions = {}): Client {
 
   // Set default headers
   const defaultHeaders = {
-    'User-Agent': 'advanced-client-fetch-bun/1.0.0',
+    'User-Agent': `advanced-client-fetch-bun/${VERSION}`,
     ...(clientOptions as any).headers,
   };
 
@@ -67,7 +67,7 @@ export function createBunClient(options: BunPresetOptions = {}): Client {
   // Add deduplication middleware
   if (dedupeOptions) {
     const dedupeConfig = typeof dedupeOptions === 'boolean'
-      ? { maxAge: 30000 }
+      ? {}
       : dedupeOptions;
     bunMiddleware.push(dedupe(dedupeConfig));
   }
@@ -124,7 +124,7 @@ export function createBunEdgeClient(options: BunPresetOptions = {}): Client {
   return createBunClient({
     ...options,
     headers: {
-      'User-Agent': 'advanced-client-fetch-bun/edge/1.0.0',
+      'User-Agent': `advanced-client-fetch-bun/edge/${VERSION}`,
       ...(options as any).headers,
     },
   } as any);
@@ -137,7 +137,7 @@ export function createBunCLIClient(options: BunPresetOptions = {}): Client {
   return createBunClient({
     ...options,
     headers: {
-      'User-Agent': 'advanced-client-fetch-bun/cli/1.0.0',
+      'User-Agent': `advanced-client-fetch-bun/cli/${VERSION}`,
       ...(options as any).headers,
     },
   } as any);
@@ -150,7 +150,7 @@ export function createBunFreshClient(options: BunPresetOptions = {}): Client {
   return createBunClient({
     ...options,
     headers: {
-      'User-Agent': 'advanced-client-fetch-bun/fresh/1.0.0',
+      'User-Agent': `advanced-client-fetch-bun/fresh/${VERSION}`,
       ...(options as any).headers,
     },
   } as any);
@@ -163,7 +163,7 @@ export function createBunHonoClient(options: BunPresetOptions = {}): Client {
   return createBunClient({
     ...options,
     headers: {
-      'User-Agent': 'advanced-client-fetch-bun/hono/1.0.0',
+      'User-Agent': `advanced-client-fetch-bun/hono/${VERSION}`,
       ...(options as any).headers,
     },
   } as any);
@@ -176,7 +176,7 @@ export function createBunElysiaClient(options: BunPresetOptions = {}): Client {
   return createBunClient({
     ...options,
     headers: {
-      'User-Agent': 'advanced-client-fetch-bun/elysia/1.0.0',
+      'User-Agent': `advanced-client-fetch-bun/elysia/${VERSION}`,
       ...(options as any).headers,
     },
   } as any);

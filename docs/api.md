@@ -1,445 +1,241 @@
 # API Reference
 
-## Core API (`@advanced-client-fetch/core`)
+Install `advanced-client-fetch` (core) — plugins and presets are exported from the
+`advanced-client-fetch/all` entry point. The Axios layer is the separate
+`advanced-client-fetch-axios-adapter` package.
+
+## Core API (`advanced-client-fetch`)
 
 ### `createClient(options)`
 
-Creates a new HTTP client instance.
-
 ```typescript
-import { createClient } from '@advanced-client-fetch/core';
+import { createClient } from 'advanced-client-fetch';
 
 const client = createClient({
   baseURL: 'https://api.example.com',
   timeout: 5000,
   plugins: [],
-  headers: {
-    'User-Agent': 'MyApp/1.0'
-  }
+  headers: { 'User-Agent': 'MyApp/1.0' }
 });
 ```
 
-#### Options
+#### Client options
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `baseURL` | `string` | - | Base URL for all requests |
-| `timeout` | `number` | `0` | Request timeout in milliseconds |
-| `plugins` | `Plugin[]` | `[]` | Array of plugins to use |
+| `baseURL` | `string` | - | Base URL for relative request URLs |
+| `timeout` | `number` | `0` (none) | Request timeout in ms |
+| `plugins` | `Middleware[]` | `[]` | Middleware chain (outermost first) |
 | `headers` | `Record<string, string>` | `{}` | Default headers |
 | `signal` | `AbortSignal` | - | Default abort signal |
-| `transport` | `Transport` | `fetch` | Transport function |
-| `paramsSerializer` | `Function` | - | Query parameter serializer |
+| `transport` | `(req: Request) => Promise<Response>` | `fetch` | Transport function |
+| `paramsSerializer` | `(params) => string` | URLSearchParams | Query serializer |
+| `validateStatus` | `(status) => boolean` | `2xx` | Which statuses resolve |
+| `withCredentials` | `boolean` | `false` | `credentials: 'include'` |
+| `interceptors` | `{ request?, response? }` | - | Request (`Request` → `Request`) / response (envelope → envelope) interceptors |
+| `cookies` | `boolean \| CookieJar` | `false` | Automatic cookie jar (server-side) |
+| `maxRedirects` | `number` | - | Only `0` is enforced by the core (don't follow redirects) |
 
-### HTTP Methods
+### HTTP methods
 
-#### `client.get(url, options?)`
+`client(options)`, `client.request(options)`, `get`, `delete`, `head`, `options` (`(url, options?)`),
+`post`, `put`, `patch` (`(url, data?, options?)`), and `json`, `text`, `blob`, `arrayBuffer`,
+`stream` (force a `responseType`).
 
-```typescript
-const response = await client.get('/users');
-const response = await client.get('/users', {
-  headers: { 'Authorization': 'Bearer token' },
-  params: { page: 1, limit: 10 }
-});
-```
-
-#### `client.post(url, data?, options?)`
-
-```typescript
-const response = await client.post('/users', {
-  name: 'John Doe',
-  email: 'john@example.com'
-});
-```
-
-#### `client.put(url, data?, options?)`
+Every method resolves to a `ClientResponse<T>`:
 
 ```typescript
-const response = await client.put('/users/1', {
-  name: 'John Updated'
-});
+interface ClientResponse<T = any> {
+  data: T;                          // parsed body
+  status: number;
+  statusText: string;
+  headers: Record<string, string>;
+  request: Request;                 // final request sent (also as `config`)
+  config: Request;
+  meta: Record<string, any>;        // requestId, timings, plugin metadata (e.g. cacheHit)
+}
+
+const { data } = await client.get<User[]>('/users', { query: { page: 1 } });
 ```
 
-#### `client.patch(url, data?, options?)`
-
-```typescript
-const response = await client.patch('/users/1', {
-  name: 'John Patched'
-});
-```
-
-#### `client.delete(url, options?)`
-
-```typescript
-const response = await client.delete('/users/1');
-```
-
-#### `client.head(url, options?)`
-
-```typescript
-const response = await client.head('/users');
-```
-
-#### `client.options(url, options?)`
-
-```typescript
-const response = await client.options('/users');
-```
-
-### Request Options
+### Request options
 
 | Option | Type | Description |
 |--------|------|-------------|
-| `headers` | `Record<string, string>` | Request headers |
-| `params` | `Record<string, any>` | Query parameters |
-| `body` | `any` | Request body |
+| `headers` | `Record<string, string> \| Headers` | Request headers |
+| `query` | `Record<string, ...>` | Query parameters |
+| `body` | `any` | Objects/arrays → JSON; strings, Blob, FormData, URLSearchParams, ArrayBuffer, typed arrays, DataView, ReadableStream sent as-is |
 | `timeout` | `number` | Request timeout |
 | `signal` | `AbortSignal` | Abort signal |
-| `plugins` | `Plugin[]` | Request-specific plugins |
+| `responseType` | `'json' \| 'text' \| 'blob' \| 'arrayBuffer' \| 'stream' \| 'document'` | Default: auto by content-type |
+| `maxContentLength` / `maxBodyLength` | `number` | Response / request byte limits (`ValidationError`) |
+| `maxRedirects` | `number` | `0` disables redirect following |
+| `onResponse` / `onError` | callbacks | Raw `Response` after success / final error before rejection |
+| `retry` / `cache` | `false \| options` | Per-request overrides read by the `retry()` / `cache()` plugins |
+| `onUploadProgress` / `onDownloadProgress` | callbacks | Used by the `progress()` plugin |
+| `xsrfCookieName` / `xsrfHeaderName` | `string` | Used by the `xsrf()` plugin |
+| `meta` | `Record<string, any>` | Custom metadata exposed as `ctx.meta` |
 
-### Response Object
+`proxy`, `httpAgent`, `httpsAgent`, `socketPath`, `family`, `lookup`, `beforeRedirect`, `decompress`,
+`transitional`, `env`, `formSerializer`, `maxRate`, `onRateLimit` are `@deprecated` and have no effect.
 
-```typescript
-interface Response {
-  data: any;
-  status: number;
-  statusText: string;
-  headers: Headers;
-  url: string;
-  ok: boolean;
-  redirected: boolean;
-  type: ResponseType;
-}
-```
-
-### Error Handling
+### Error handling
 
 ```typescript
-import { HttpError, NetworkError, TimeoutError } from '@advanced-client-fetch/core';
+import {
+  isHttpError,
+  isNetworkError,
+  isTimeoutError,
+  isSecurityError,
+  ClientError
+} from 'advanced-client-fetch';
 
 try {
-  const response = await client.get('/api/data');
+  await client.get('/api/data');
 } catch (error) {
-  if (HttpError.isHttpError(error)) {
-    console.log('HTTP Error:', error.status, error.message);
-  } else if (NetworkError.isNetworkError(error)) {
-    console.log('Network Error:', error.message);
-  } else if (TimeoutError.isTimeoutError(error)) {
-    console.log('Timeout Error:', error.message);
+  if (isHttpError(error)) {
+    console.log(error.status, error.data); // data = parsed error body
+  } else if (isTimeoutError(error)) {
+    // client timeout or TimeoutError
+  } else if (isNetworkError(error)) {
+    // transport failure (error.cause holds the original error)
+  } else if (isSecurityError(error)) {
+    console.log(error.type, error.url); // 'ssrf' | 'redirect' | 'header' | 'size' | 'validator'
   }
 }
 ```
 
-## Plugin API (`@advanced-client-fetch/plugins`)
+| Class | When |
+|-------|------|
+| `ClientError` / `ServerError` | 4xx / 5xx (with `status`, `response`, `data`) |
+| `NetworkError` | transport threw |
+| `AdvancedClientFetchAbortError` | abort (`reason: 'aborted'`) or client timeout (`reason: 'timeout'`) |
+| `TimeoutError` | `timeout()` plugin / retry `timeoutPerAttempt` |
+| `ValidationError` | invalid URL/request, `maxContentLength`, `maxBodyLength` |
+| `SecurityError` | SSRF, redirect, size, header, custom validator violations |
+| `RateLimitError` | `rateLimit()` plugin / security rate limit (`retryAfter`, `limit`) |
+| `CircuitBreakerError` | open circuit (`state`, `failureCount`, `nextAttempt`) |
 
-### Retry Plugin
+Library errors are passed through unchanged; other errors thrown by your middleware are rethrown as-is.
+
+### Security
+
+- `createSafeClient(options)` — client with SSRF guard + redirect-hop validation (see GUIDE).
+- `createSSRFProtection(options)`, `createSecurityGuards(options)`, `createSecurityMiddleware(options)`.
+- `isSafeUrl(url, options?)` / `validateUrlForSSRF(url, options?)`, `isPrivateIP(ip)`, `isLocalhost(host)`.
+- `SecurityOptions.resolveHost?: (hostname) => Promise<string[]>` enables DNS checks; without it
+  only IP-literal hosts are validated.
+- `createRedirectSecurity()` strips spoofable headers (Host, Origin, Referer, X-Forwarded-*, ...);
+  it does **not** validate redirects.
+- `cleanHopByHopHeaders`, `blockDangerousHeaders`.
+
+### Cookies
 
 ```typescript
-import { retry } from '@advanced-client-fetch/plugins';
+import { createCookieJar, createCookieMiddleware } from 'advanced-client-fetch';
 
-const retryPlugin = retry({
-  retries: 3,
-  minDelay: 1000,
-  maxDelay: 10000,
-  respectRetryAfter: true,
-  retryOn: (error) => error instanceof NetworkError,
-  onRetry: (attempt, delay, error) => {
-    console.log(`Retry attempt ${attempt} after ${delay}ms`);
-  }
-});
+const jar = createCookieJar();
+const client = createClient({ cookies: jar }); // or plugins: [createCookieMiddleware(jar)]
+const cookieHeader = await jar.get('https://example.com/'); // jar methods are async
 ```
 
-#### Options
+### Utilities
 
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `retries` | `number` | `3` | Number of retry attempts |
-| `minDelay` | `number` | `1000` | Minimum delay between retries |
-| `maxDelay` | `number` | `10000` | Maximum delay between retries |
-| `respectRetryAfter` | `boolean` | `false` | Respect Retry-After header |
-| `retryOn` | `(error: Error) => boolean` | - | Function to determine if error should be retried |
-| `onRetry` | `(attempt: number, delay: number, error: Error) => void` | - | Retry callback |
+`buildURL(baseURL, url, query?, serializer?)`, `mergeHeaders(...sources)`, `normalizeBody`,
+`getRequestSize`, `getBodySize`, `calculateBackoffDelay`, `parseRetryAfter`, `sleep`,
+`createKeyGenerator`, `hashKey(key, 'fnv' | 'md5' | 'sha256' | 'base64' | 'none')` (`'md5'` and
+`'sha256'` are legacy aliases of the same non-cryptographic FNV-1a hash), `combineSignals`,
+`combineSignalsWithCleanup`, `combineTimeoutAndSignal`, `VERSION`.
 
-### Cache Plugin
+## Plugin API (`advanced-client-fetch/all`)
 
-```typescript
-import { cache, cacheWithSWR } from '@advanced-client-fetch/plugins';
+### `retry(options)`
 
-// Simple cache
-const cachePlugin = cache({
-  ttl: 60000,
-  keyGenerator: (req) => `${req.method}:${req.url}`,
-  storage: new MemoryCacheStorage()
-});
+| Option | Default | Description |
+|--------|---------|-------------|
+| `retries` | `3` | Retry attempts |
+| `methods` | `['GET','HEAD','OPTIONS']` | Retried methods (`retryIdempotent`, `retryAll` presets) |
+| `minDelay` / `maxDelay` / `factor` | `100` / `2000` / `2` | Exponential backoff |
+| `jitter` | `true` | Full jitter (same as `calculateBackoffDelay`) |
+| `retryStatusCodes` | `[408,429,500,502,503,504]` | Responses that trigger a retry |
+| `respectRetryAfter` / `retryAfterCap` | `true` / `maxDelay` | Honour `Retry-After`, capped |
+| `timeoutPerAttempt` | - | Abort and retry slow attempts |
+| `totalTimeout` | - | Overall budget across attempts |
+| `retryOn(error)` | network/timeout/5xx | Which thrown errors are retried |
+| `onRetry(info)` | - | `{ attempt, delay, error?, response?, totalAttempts }` |
 
-// SWR cache
-const swrPlugin = cacheWithSWR({
-  ttl: 60000,
-  staleWhileRevalidate: true,
-  storage: new MemoryCacheStorage()
-});
-```
+### `cache(options)` / `cacheWithSWR(options)`
 
-#### Options
+| Option | Default | Description |
+|--------|---------|-------------|
+| `ttl` | `300000` | TTL in ms (`Cache-Control: max-age` wins) |
+| `storage` | `MemoryCacheStorage` | Storage implementation |
+| `keyGenerator` | `METHOD:url` | Cache key |
+| `cacheAuthenticated` | `false` | Cache requests with `Authorization`/`Cookie` |
+| `validateResponse` | 2xx, not `no-store`/`private` | Storability check |
+| `staleTtl` (SWR) | `ttl` | Extra stale window |
+| `revalidate` (SWR) | middleware chain | Custom background fetcher |
 
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `ttl` | `number` | `300000` | Time to live in milliseconds |
-| `keyGenerator` | `(req: Request) => string` | - | Function to generate cache key |
-| `storage` | `CacheStorage` | `MemoryCacheStorage` | Cache storage implementation |
-| `staleWhileRevalidate` | `boolean` | `false` | Enable SWR mode |
+### `rateLimit({ requests, window, algorithm?, keyGenerator?, onLimitReached? })`
 
-### Rate Limit Plugin
+`algorithm`: `'fixed-window'` (default) or `'sliding-window'`. Rejects with `RateLimitError`.
 
-```typescript
-import { rateLimit } from '@advanced-client-fetch/plugins';
+### `circuitBreaker({ failureThreshold, window, resetTimeout, isFailure?, halfOpenMaxAttempts?, onStateChange? })`
 
-const rateLimitPlugin = rateLimit({
-  requests: 100,
-  window: 60000,
-  keyGenerator: (req) => req.url,
-  onLimitReached: (key, limit) => {
-    console.log(`Rate limit reached for ${key}: ${limit}`);
-  }
-});
-```
+Rejects with `CircuitBreakerError` while open.
 
-#### Options
+### `dedupe(options)`
 
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `requests` | `number` | `100` | Number of requests allowed |
-| `window` | `number` | `60000` | Time window in milliseconds |
-| `keyGenerator` | `(req: Request) => string` | - | Function to generate rate limit key |
-| `onLimitReached` | `(key: string, limit: number) => void` | - | Callback when limit is reached |
+| Option | Default | Description |
+|--------|---------|-------------|
+| `methods` | `['GET','HEAD','OPTIONS']` | Methods whose in-flight requests are shared |
+| `maxAge` | `0` | Opt-in reuse of completed responses (safe methods, 2xx only) |
+| `maxPending` | `100` | Tracked in-flight requests |
+| `keyGenerator` | `defaultKeyGenerator` | Key (may be async) |
+| `storage` | `MemoryDedupeStorage` | Completed-response storage + stats (`getDedupeStats`) |
+| `onDedupe` | - | Called when a request is shared |
 
-### Circuit Breaker Plugin
+### `metrics({ onMetrics?, sampling?, formatter? })`
 
-```typescript
-import { circuitBreaker } from '@advanced-client-fetch/plugins';
+Reports `url`, `method`, `status`, `duration`, `retries`, `requestSize`, `responseSize`, `cacheHit`, `error`.
 
-const circuitBreakerPlugin = circuitBreaker({
-  failureThreshold: 5,
-  window: 60000,
-  resetTimeout: 30000,
-  onStateChange: (key, state, failures) => {
-    console.log(`Circuit breaker ${key} changed to ${state}`);
-  }
-});
-```
+### `progress()`, `xsrf()`, `timeout()`
 
-#### Options
+See the [Guide](./GUIDE.md). `proxy()` and `httpAgents()` are deprecated no-ops (informational only).
 
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `failureThreshold` | `number` | `5` | Number of failures before opening |
-| `window` | `number` | `60000` | Time window for failure counting |
-| `resetTimeout` | `number` | `30000` | Time before attempting reset |
-| `onStateChange` | `(key: string, state: string, failures: number) => void` | - | State change callback |
-
-### Deduplication Plugin
+## Axios Adapter API (`advanced-client-fetch-axios-adapter`)
 
 ```typescript
-import { dedupe } from '@advanced-client-fetch/plugins';
-
-const dedupePlugin = dedupe({
-  maxAge: 30000,
-  maxPending: 10,
-  keyGenerator: (req) => `${req.method}:${req.url}`,
-  onDedupe: (key) => {
-    console.log(`Request deduplicated: ${key}`);
-  }
-});
-```
-
-#### Options
-
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `maxAge` | `number` | `30000` | Maximum age for deduplication |
-| `maxPending` | `number` | `10` | Maximum pending requests |
-| `keyGenerator` | `(req: Request) => string` | - | Function to generate deduplication key |
-| `onDedupe` | `(key: string) => void` | - | Deduplication callback |
-
-### Metrics Plugin
-
-```typescript
-import { metrics } from '@advanced-client-fetch/plugins';
-
-const metricsPlugin = metrics({
-  onMetrics: (data) => {
-    console.log('Request metrics:', data);
-  },
-  sampling: 0.1,
-  formatter: (data) => JSON.stringify(data)
-});
-```
-
-#### Options
-
-| Option | Type | Default | Description |
-|--------|------|---------|-------------|
-| `onMetrics` | `(data: MetricsData) => void` | - | Metrics callback |
-| `sampling` | `number` | `1.0` | Sampling rate (0-1) |
-| `formatter` | `(data: MetricsData) => string` | - | Metrics formatter |
-
-## Axios Adapter API (`@advanced-client-fetch/axios-adapter`)
-
-### `createAxiosAdapter(options)`
-
-Creates an Axios-compatible adapter.
-
-```typescript
-import { createAxiosAdapter } from '@advanced-client-fetch/axios-adapter';
+import { createAxiosAdapter } from 'advanced-client-fetch-axios-adapter';
+import { retry } from 'advanced-client-fetch/all';
 
 const axios = createAxiosAdapter({
   baseURL: 'https://api.example.com',
   timeout: 5000,
-  plugins: [retry(), cache()]
+  plugins: [retry()]
 });
+
+const response = await axios.get('/users', { params: { page: 1 } });
+const created = await axios({ url: '/users', method: 'post', data: { name: 'John' } });
 ```
 
-### Axios Methods
+Error codes: `ERR_BAD_REQUEST` (4xx), `ERR_BAD_RESPONSE` (5xx), `ERR_NETWORK`, `ECONNABORTED`
+(timeout), `ERR_CANCELED`. `error.response.data` holds the parsed body.
 
-All standard Axios methods are supported:
-
-```typescript
-// GET request
-const response = await axios.get('/users');
-
-// POST request
-const response = await axios.post('/users', { name: 'John' });
-
-// Request with config
-const response = await axios.get('/users', {
-  params: { page: 1 },
-  headers: { 'Authorization': 'Bearer token' }
-});
-```
-
-## Presets API (`@advanced-client-fetch/presets`)
-
-### Platform Presets
+## Presets API (`advanced-client-fetch/all`)
 
 ```typescript
-import { 
+import {
   createNodeClient,
   createEdgeClient,
   createBrowserClient,
   createDenoClient,
   createBunClient
-} from '@advanced-client-fetch/presets';
+} from 'advanced-client-fetch/all';
 
-// Node.js
-const nodeClient = createNodeClient({
-  baseURL: 'https://api.example.com'
-});
-
-// Edge Runtime
-const edgeClient = createEdgeClient({
-  baseURL: 'https://api.example.com'
-});
-
-// Browser
-const browserClient = createBrowserClient({
-  baseURL: 'https://api.example.com'
-});
-
-// Deno
-const denoClient = createDenoClient({
-  baseURL: 'https://api.example.com'
-});
-
-// Bun
-const bunClient = createBunClient({
-  baseURL: 'https://api.example.com'
-});
+const nodeClient = createNodeClient({ baseURL: 'https://api.example.com' });
 ```
 
-## Error Types
-
-### HttpError
-
-```typescript
-class HttpError extends Error {
-  status: number;
-  statusText: string;
-  response?: Response;
-  
-  static isHttpError(error: any): error is HttpError;
-}
-```
-
-### NetworkError
-
-```typescript
-class NetworkError extends Error {
-  cause?: Error;
-  
-  static isNetworkError(error: any): error is NetworkError;
-}
-```
-
-### TimeoutError
-
-```typescript
-class TimeoutError extends Error {
-  timeout: number;
-  
-  static isTimeoutError(error: any): error is TimeoutError;
-}
-```
-
-### AbortError
-
-```typescript
-class AbortError extends Error {
-  reason?: any;
-  
-  static isAbortError(error: any): error is AbortError;
-}
-```
-
-## Utility Functions
-
-### URL Utilities
-
-```typescript
-import { buildURL, parseURL, mergeParams } from '@advanced-client-fetch/core';
-
-// Build URL with params
-const url = buildURL('https://api.example.com/users', { page: 1, limit: 10 });
-
-// Parse URL
-const parsed = parseURL('https://api.example.com/users?page=1');
-
-// Merge query parameters
-const merged = mergeParams({ page: 1 }, { limit: 10 });
-```
-
-### Header Utilities
-
-```typescript
-import { mergeHeaders, cleanHeaders } from '@advanced-client-fetch/core';
-
-// Merge headers
-const headers = mergeHeaders(
-  { 'Content-Type': 'application/json' },
-  { 'Authorization': 'Bearer token' }
-);
-
-// Clean dangerous headers
-const cleaned = cleanHeaders(headers);
-```
-
-### Security Utilities
-
-```typescript
-import { validateUrlForSSRF, sanitizeHeaders } from '@advanced-client-fetch/core';
-
-// Validate URL for SSRF
-const isValid = validateUrlForSSRF('https://api.example.com');
-
-// Sanitize headers
-const sanitized = sanitizeHeaders(headers);
-```
+Preset options: `retry`, `timeout`, `cache` (node), `rateLimit`, `circuitBreaker`, `dedupe`,
+`metrics` (each `boolean | options`), `middleware`, plus any `ClientOptions`. Presets do not support
+proxies or agents.

@@ -1,5 +1,5 @@
 /**
- * Proxy support plugin for Node.js environments
+ * Proxy configuration plugin (informational only — see `proxy()` docs)
  */
 
 import type { Middleware, Context, ProxyConfig } from '@advanced-client-fetch/core';
@@ -14,7 +14,12 @@ export interface ProxyPluginOptions {
 }
 
 /**
- * Proxy support middleware
+ * Proxy "support" middleware.
+ *
+ * @deprecated This plugin does NOT route traffic through a proxy. It only resolves the proxy
+ * configuration (honouring `bypass`) and stores it on `ctx.state.proxy` for later middleware.
+ * Fetch has no portable proxy option: to actually use a proxy, pass a custom `transport`
+ * (e.g. Node/undici `fetch(req, { dispatcher: new ProxyAgent(url) })`).
  */
 export function proxy(options: ProxyPluginOptions = {}): Middleware {
   const { proxy: defaultProxy, bypass = [], proxyResolver } = options;

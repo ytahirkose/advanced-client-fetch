@@ -40,9 +40,9 @@ export function createBrowserClient(options: BrowserPresetOptions = {}): Client 
     ...clientOptions
   } = options;
 
-  // Set default headers
+  // No default User-Agent in browsers: it is a non-CORS-safelisted header and would force a
+  // preflight on every cross-origin request.
   const defaultHeaders = {
-    'User-Agent': 'advanced-client-fetch-browser/1.0.0',
     ...((clientOptions as any).headers || {}),
   };
 
@@ -67,7 +67,7 @@ export function createBrowserClient(options: BrowserPresetOptions = {}): Client 
   // Add deduplication middleware
   if (dedupeOptions) {
     const dedupeConfig = typeof dedupeOptions === 'boolean'
-      ? { maxAge: 30000 }
+      ? {}
       : dedupeOptions;
     browserMiddleware.push(dedupe(dedupeConfig));
   }
@@ -276,7 +276,6 @@ export function createMobileBrowserClient(
   return createBrowserClient({
     ...options,
     headers: {
-      'User-Agent': 'advanced-client-fetch-browser/mobile/1.0.0',
       ...(options as any).headers,
     },
     retry: { retries: 2, minDelay: 200, maxDelay: 2000 },
@@ -295,7 +294,6 @@ export function createDesktopBrowserClient(
   return createBrowserClient({
     ...options,
     headers: {
-      'User-Agent': 'advanced-client-fetch-browser/desktop/1.0.0',
       ...(options as any).headers,
     },
     retry: { retries: 3, minDelay: 100, maxDelay: 2000 },
@@ -314,7 +312,6 @@ export function createWebWorkerClient(
   return createBrowserClient({
     ...options,
     headers: {
-      'User-Agent': 'advanced-client-fetch-browser/worker/1.0.0',
       ...(options as any).headers,
     },
     retry: { retries: 2, minDelay: 100, maxDelay: 1000 },
@@ -333,7 +330,6 @@ export function createServiceWorkerClient(
   return createBrowserClient({
     ...options,
     headers: {
-      'User-Agent': 'advanced-client-fetch-browser/service-worker/1.0.0',
       ...(options as any).headers,
     },
     retry: { retries: 1, minDelay: 100, maxDelay: 500 },

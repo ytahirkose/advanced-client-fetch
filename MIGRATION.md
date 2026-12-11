@@ -11,7 +11,7 @@ This guide helps you migrate from Axios to Advanced Client Fetch with minimal co
 npm uninstall axios
 
 # Install Advanced Client Fetch with Axios compatibility
-npm install @advanced-client-fetch/axios-adapter
+npm install advanced-client-fetch advanced-client-fetch-axios-adapter
 ```
 
 ### 2. Update Imports
@@ -21,7 +21,7 @@ npm install @advanced-client-fetch/axios-adapter
 import axios from 'axios';
 
 // After (Advanced Client Fetch with Axios compatibility)
-import { createAxiosInstance } from '@advanced-client-fetch/axios-adapter';
+import { createAxiosInstance } from 'advanced-client-fetch-axios-adapter';
 const axios = createAxiosInstance();
 ```
 
@@ -46,7 +46,7 @@ const api = axios.create({
 });
 
 // After
-import { createAxiosInstance } from '@advanced-client-fetch/axios-adapter';
+import { createAxiosInstance } from 'advanced-client-fetch-axios-adapter';
 
 const api = createAxiosInstance({
   baseURL: 'https://api.example.com',
@@ -162,7 +162,7 @@ const api = axios.create({
 });
 
 // After (Advanced Client Fetch native)
-import { createClient } from '@advanced-client-fetch/core';
+import { createClient } from 'advanced-client-fetch';
 
 const api = createClient({
   baseURL: 'https://api.example.com',
@@ -174,17 +174,18 @@ const api = createClient({
 
 ```typescript
 // Node.js
-import { createNodeClient } from '@advanced-client-fetch/presets/node';
+import { createNodeClient } from 'advanced-client-fetch/all';
 
 const api = createNodeClient({
   baseURL: 'https://api.example.com',
-  agent: { keepAlive: true, maxSockets: 100 },
-  proxy: 'http://proxy:8080',
-  security: { ssrfProtection: true }
+  retry: { retries: 3 },
+  cookies: true // in-memory cookie jar
 });
+// Proxies / keep-alive agents are not preset options: pass a custom `transport`, and use
+// `createSafeClient` (from 'advanced-client-fetch') for SSRF protection.
 
 // Edge Runtime
-import { createEdgeClient } from '@advanced-client-fetch/presets/edge';
+import { createEdgeClient } from 'advanced-client-fetch/all';
 
 const api = createEdgeClient({
   baseURL: 'https://api.example.com',
@@ -193,7 +194,7 @@ const api = createEdgeClient({
 });
 
 // Browser
-import { createBrowserClient } from '@advanced-client-fetch/presets/browser';
+import { createBrowserClient } from 'advanced-client-fetch/all';
 
 const api = createBrowserClient({
   baseURL: 'https://api.example.com',
@@ -206,8 +207,8 @@ const api = createBrowserClient({
 ### Step 3: Add Resilience Features
 
 ```typescript
-import { createClient } from '@advanced-client-fetch/core';
-import { retry, cache, circuitBreaker, rateLimit } from '@advanced-client-fetch/plugins';
+import { createClient } from 'advanced-client-fetch';
+import { retry, cache, circuitBreaker, rateLimit } from 'advanced-client-fetch/all';
 
 const api = createClient({
   baseURL: 'https://api.example.com',
@@ -277,7 +278,7 @@ api.interceptors.request.use((config) => {
 });
 
 // After (Advanced Client Fetch with automatic cookie management)
-import { createBrowserClient } from '@advanced-client-fetch/presets/browser';
+import { createBrowserClient } from 'advanced-client-fetch/all';
 
 const api = createBrowserClient({
   baseURL: 'https://api.example.com',
@@ -305,8 +306,8 @@ axiosRetry(api, {
 });
 
 // After (Advanced Client Fetch with built-in retry)
-import { createClient } from '@advanced-client-fetch/core';
-import { retry } from '@advanced-client-fetch/plugins';
+import { createClient } from 'advanced-client-fetch';
+import { retry } from 'advanced-client-fetch/all';
 
 const api = createClient({
   baseURL: 'https://api.example.com',
@@ -348,8 +349,8 @@ api.interceptors.response.use((response) => {
 });
 
 // After (Advanced Client Fetch with built-in caching)
-import { createClient } from '@advanced-client-fetch/core';
-import { cache } from '@advanced-client-fetch/plugins';
+import { createClient } from 'advanced-client-fetch';
+import { cache } from 'advanced-client-fetch/all';
 
 const api = createClient({
   baseURL: 'https://api.example.com',
@@ -390,7 +391,7 @@ api.interceptors.response.use(
 );
 
 // After (Advanced Client Fetch error handling)
-import { createClient } from '@advanced-client-fetch/core';
+import { createClient } from 'advanced-client-fetch';
 
 const api = createClient({
   baseURL: 'https://api.example.com',
@@ -447,7 +448,7 @@ const response = await axios.get('/users');
 expect(response.data).toEqual({ users: [] });
 
 // After (Advanced Client Fetch tests)
-import { createClient } from '@advanced-client-fetch/core';
+import { createClient } from 'advanced-client-fetch';
 
 const client = createClient();
 // Mock fetch globally
@@ -463,7 +464,7 @@ expect(response.data).toEqual({ users: [] });
 
 ```typescript
 // Test with real server
-import { createClient } from '@advanced-client-fetch/core';
+import { createClient } from 'advanced-client-fetch';
 
 const client = createClient({
   baseURL: 'https://httpbin.org'
@@ -488,7 +489,7 @@ test('POST request', async () => {
 // Problem: CORS errors in browser
 // Solution: Use browser preset with CORS support
 
-import { createBrowserClient } from '@advanced-client-fetch/presets/browser';
+import { createBrowserClient } from 'advanced-client-fetch/all';
 
 const client = createBrowserClient({
   baseURL: 'https://api.example.com',
@@ -503,7 +504,7 @@ const client = createBrowserClient({
 // Problem: Cookies not being sent
 // Solution: Enable automatic cookie management
 
-import { createBrowserClient } from '@advanced-client-fetch/presets/browser';
+import { createBrowserClient } from 'advanced-client-fetch/all';
 
 const client = createBrowserClient({
   baseURL: 'https://api.example.com',
@@ -518,7 +519,7 @@ const client = createBrowserClient({
 // Problem: Code doesn't work in Edge runtime
 // Solution: Use edge preset
 
-import { createEdgeClient } from '@advanced-client-fetch/presets/edge';
+import { createEdgeClient } from 'advanced-client-fetch/all';
 
 const client = createEdgeClient({
   baseURL: 'https://api.example.com',
@@ -534,11 +535,11 @@ const client = createEdgeClient({
 // Solution: Use tree-shaking and specific imports
 
 // Instead of importing everything
-import * as advancedClientFetch from '@advanced-client-fetch/core';
+import * as advancedClientFetch from 'advanced-client-fetch';
 
 // Import only what you need
-import { createClient } from '@advanced-client-fetch/core';
-import { retry } from '@advanced-client-fetch/plugins/retry';
+import { createClient } from 'advanced-client-fetch';
+import { retry } from 'advanced-client-fetch/all';
 ```
 
 ## 📚 Additional Resources

@@ -4,7 +4,8 @@
 
 import {
   TimeoutError,
-  combineSignals,
+  combineSignalsWithCleanup,
+  cloneRequest,
   type HttpMethod,
   type Middleware
 } from '@advanced-client-fetch/core';
@@ -30,11 +31,14 @@ export function timeout(options: TimeoutPluginOptions = {}): Middleware {
 
   return async (ctx, next) => {
     const timeoutController = new AbortController();
-    const combinedSignal = combineSignals(ctx.signal, timeoutController.signal);
+    const { signal: combinedSignal, cleanup: cleanupSignals } = combineSignalsWithCleanup(
+      ctx.signal,
+      timeoutController.signal
+    );
     const prevSignal = ctx.signal;
 
     ctx.signal = combinedSignal;
-    ctx.req = new Request(ctx.req, { signal: combinedSignal });
+    ctx.req = cloneRequest(ctx.req, { signal: combinedSignal });
     ctx.request = ctx.req;
 
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -60,6 +64,7 @@ export function timeout(options: TimeoutPluginOptions = {}): Middleware {
       if (timer !== undefined) {
         clearTimeout(timer);
       }
+      cleanupSignals();
       ctx.signal = prevSignal;
     }
   };

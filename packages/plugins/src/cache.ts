@@ -19,8 +19,16 @@ export interface CachePluginOptions extends CacheOptions {
   staleWhileRevalidate?: boolean;
   /** Additional stale window (ms) after ttl during which stale entries are served while revalidating (default: equals ttl) */
   staleTtl?: number;
-  /** Custom revalidation fetcher used in background by cacheWithSWR */
+  /**
+   * Custom revalidation fetcher used in background by cacheWithSWR. By default revalidation is
+   * sent through the rest of the middleware chain and the client's transport.
+   */
   revalidate?: (request: Request) => Promise<Response>;
+  /**
+   * Cache requests that carry `Authorization` or `Cookie` headers (default: false). Such
+   * responses are user-specific; only enable this if the cache is private to one user.
+   */
+  cacheAuthenticated?: boolean;
   /** Cache key generator */
   keyGenerator?: (request: Request) => string;
   /** Cache validation */
@@ -157,8 +165,51 @@ function createCacheKeyGenerator(): (request: Request) => string {
   return (request: Request): string => keyCacheManager.generateKey(request);
 }
 
+function isAuthenticatedRequest(request: Request): boolean {
+  return request.headers.has('authorization') || request.headers.has('cookie');
+}
+
+function isBypassed(meta: Record<string, any> | undefined): boolean {
+  return meta?.cache === false;
+}
+
 /**
- * Create cache middleware
+ * Tracks `Vary` header names per base key so that variants are stored under distinct keys.
+ */
+class VaryIndex {
+  private names = new Map<string, string[]>();
+
+  keyFor(baseKey: string, request: Request): string {
+    const names = this.names.get(baseKey);
+    if (!names || names.length === 0) return baseKey;
+    return `${baseKey}|vary:${names.map((n) => `${n}=${request.headers.get(n) ?? ''}`).join('&')}`;
+  }
+
+  /** Returns false when the response must not be cached (Vary: *) */
+  record(baseKey: string, response: Response): boolean {
+    const vary = response.headers.get('vary');
+    if (!vary) return true;
+    const names = vary
+      .split(',')
+      .map((n) => n.trim().toLowerCase())
+      .filter(Boolean);
+    if (names.includes('*')) return false;
+    this.names.set(baseKey, names.sort());
+    if (this.names.size > 5000) {
+      const oldest = this.names.keys().next().value;
+      if (oldest !== undefined) this.names.delete(oldest);
+    }
+    return true;
+  }
+}
+
+/**
+ * Create cache middleware.
+ *
+ * - Only GET is cached by default (`cacheOnlyGET`).
+ * - Requests with `Authorization`/`Cookie` headers are not cached unless `cacheAuthenticated`.
+ * - `Vary: *` responses are never stored; other `Vary` headers create per-variant entries.
+ * - `RequestOptions.cache === false` (`ctx.meta.cache`) bypasses the cache for one request.
  */
 export function cache(options: CachePluginOptions = {}): Middleware {
   const {
@@ -166,6 +217,7 @@ export function cache(options: CachePluginOptions = {}): Middleware {
     ttl = 300000,
     storage = new MemoryCacheStorage(),
     cacheOnlyGET = true,
+    cacheAuthenticated = false,
     keyGenerator = createCacheKeyGenerator(),
     validateResponse = defaultValidateResponse
   } = options as any;
@@ -174,14 +226,20 @@ export function cache(options: CachePluginOptions = {}): Middleware {
     return async (_ctx, next) => next();
   }
 
+  const varyIndex = new VaryIndex();
+
   return async (ctx, next) => {
     const request = ctx.req;
 
     if (cacheOnlyGET && request.method !== 'GET') {
       return next();
     }
+    if (isBypassed(ctx.meta) || (!cacheAuthenticated && isAuthenticatedRequest(request))) {
+      return next();
+    }
 
-    const cacheKey = keyGenerator(request);
+    const baseKey = keyGenerator(request);
+    const cacheKey = varyIndex.keyFor(baseKey, request);
     const cachedResponse = await storage.get(cacheKey);
     if (cachedResponse) {
       const cloned = cachedResponse.clone();
@@ -192,7 +250,6 @@ export function cache(options: CachePluginOptions = {}): Middleware {
     }
 
     ctx.meta.cacheHit = false;
-    addCacheHeaders(request);
 
     await next();
 
@@ -203,9 +260,13 @@ export function cache(options: CachePluginOptions = {}): Middleware {
       return;
     }
 
+    if (!varyIndex.record(baseKey, res)) {
+      return;
+    }
+
     const responseTTL = calculateTTL(res, ttl);
     if (responseTTL > 0) {
-      await storage.set(cacheKey, res.clone(), responseTTL);
+      await storage.set(varyIndex.keyFor(baseKey, request), res.clone(), responseTTL);
     }
 
     ctx.meta.cacheHit = false;
@@ -214,26 +275,20 @@ export function cache(options: CachePluginOptions = {}): Middleware {
 
 function defaultValidateResponse(response: Response): boolean {
   if (!response.ok) return false;
-  const cacheControl = response.headers.get('cache-control');
+  const cacheControl = response.headers.get('cache-control')?.toLowerCase();
   if (cacheControl?.includes('no-store')) return false;
   if (cacheControl?.includes('private')) return false;
   return true;
 }
 
-function addCacheHeaders(request: Request): void {
-  const etag = request.headers.get('if-none-match');
-  if (etag) {
-    request.headers.set('if-none-match', etag);
-  }
-  const lastModified = request.headers.get('if-modified-since');
-  if (lastModified) {
-    request.headers.set('if-modified-since', lastModified);
-  }
-}
-
 function calculateTTL(response: Response, defaultTTL: number): number {
-  const cacheControl = response.headers.get('cache-control');
+  const cacheControl = response.headers.get('cache-control')?.toLowerCase();
   if (!cacheControl) return defaultTTL;
+
+  // no-cache requires revalidation before every reuse; no-store forbids storage
+  if (cacheControl.includes('no-cache') || cacheControl.includes('no-store')) {
+    return 0;
+  }
 
   const maxAgeMatch = cacheControl.match(/max-age=(\d+)/);
   if (maxAgeMatch) {
@@ -243,10 +298,6 @@ function calculateTTL(response: Response, defaultTTL: number): number {
   const sMaxAgeMatch = cacheControl.match(/s-maxage=(\d+)/);
   if (sMaxAgeMatch) {
     return parseInt(sMaxAgeMatch[1], 10) * 1000;
-  }
-
-  if (cacheControl.includes('no-cache') || cacheControl.includes('no-store')) {
-    return 0;
   }
 
   return defaultTTL;
@@ -272,6 +323,7 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
     staleTtl = ttl,
     storage = new MemoryCacheStorage(),
     staleWhileRevalidate = true,
+    cacheAuthenticated = false,
     revalidate,
     keyGenerator,
     validateResponse
@@ -284,12 +336,18 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
   const keyGen = keyGenerator ?? createCacheKeyGenerator();
   const inFlightRevalidations = new Map<string, Promise<void>>();
   const totalTtl = ttl + staleTtl;
-  const isCacheable = validateResponse ?? ((response: Response) => response.ok);
+  const isCacheable =
+    validateResponse ??
+    ((response: Response) =>
+      response.ok && !/(no-store|private)/i.test(response.headers.get('cache-control') ?? ''));
 
   return async (ctx, next) => {
     const request = ctx.req;
 
     if (request.method !== 'GET') {
+      return next();
+    }
+    if (isBypassed(ctx.meta) || (!cacheAuthenticated && isAuthenticatedRequest(request))) {
       return next();
     }
 
@@ -314,13 +372,26 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
         ctx.meta.staleWhileRevalidate = true;
 
         if (!inFlightRevalidations.has(cacheKey)) {
+          const reqCopy = request.clone();
+          const fetchFresh = (): Promise<Response | undefined> => {
+            if (revalidate) return revalidate(reqCopy);
+            // Defer until the foreground request has finished reading the context, then send
+            // the revalidation through the remaining middleware chain + transport (so custom
+            // transports, SSRF guards and auth middleware placed after this plugin still apply).
+            return new Promise<Response | undefined>((resolve, reject) => {
+              setTimeout(() => {
+                ctx.req = reqCopy;
+                ctx.request = reqCopy;
+                ctx.res = undefined;
+                ctx.response = undefined;
+                next().then(() => resolve(ctx.res ?? ctx.response), reject);
+              }, 0);
+            });
+          };
           const revalidationPromise = (async () => {
             try {
-              const reqCopy = new Request(request);
-              const newResponse = revalidate
-                ? await revalidate(reqCopy)
-                : await fetch(reqCopy);
-              if (isCacheable(newResponse)) {
+              const newResponse = await fetchFresh();
+              if (newResponse && isCacheable(newResponse)) {
                 const stamped = stampResponseWithTimestamp(newResponse);
                 await storage.set(cacheKey, stamped.clone(), totalTtl);
               }
@@ -343,7 +414,7 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
     const res = ctx.res ?? ctx.response;
     if (!res) return;
 
-    if (isCacheable(res)) {
+    if (isCacheable(res) && res.headers.get('vary')?.trim() !== '*') {
       const responseWithTimestamp = stampResponseWithTimestamp(res);
       await storage.set(cacheKey, responseWithTimestamp.clone(), totalTtl);
       ctx.res = responseWithTimestamp;
@@ -402,6 +473,12 @@ export function cacheWithCustomTTL(
     if (request.method !== 'GET') {
       return next();
     }
+    if (
+      isBypassed(ctx.meta) ||
+      (!(options as CachePluginOptions).cacheAuthenticated && isAuthenticatedRequest(request))
+    ) {
+      return next();
+    }
 
     const cacheKey = keyGen(request);
     const cachedResponse = await storage.get(cacheKey);
@@ -419,7 +496,7 @@ export function cacheWithCustomTTL(
     const res = ctx.res ?? ctx.response;
     if (!res) return;
 
-    if (res.ok) {
+    if (res.ok && res.headers.get('vary')?.trim() !== '*') {
       const customTtl = ttlCalculator(res);
       if (customTtl > 0) {
         await storage.set(cacheKey, res.clone(), customTtl);

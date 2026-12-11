@@ -112,7 +112,10 @@ export interface RequestOptions {
   headers?: Record<string, string> | Headers;
   /** Query parameters */
   query?: Record<string, string | number | boolean | string[] | number[] | boolean[] | null | undefined>;
-  /** Request body */
+  /**
+   * Request body. Plain objects/arrays are JSON-encoded; strings, Blob, FormData,
+   * URLSearchParams, ArrayBuffer, typed arrays / Buffer / DataView and ReadableStream are sent as-is.
+   */
   body?: BodyInit | string | number | boolean | object | null;
   /** AbortSignal for request cancellation */
   signal?: AbortSignal;
@@ -122,74 +125,116 @@ export interface RequestOptions {
   responseType?: ResponseType;
   /** Custom metadata for plugins */
   meta?: Record<string, any>;
-  /** Retry configuration (overrides global retry settings) */
+  /**
+   * Per-request retry override, read by the `retry()` plugin (exposed as `ctx.meta.retry`).
+   * `false` disables retries for this request; an object overrides plugin options.
+   * Has no effect unless the retry plugin is installed.
+   */
   retry?: boolean | RetryOptions;
-  /** Cache configuration (overrides global cache settings) */
+  /**
+   * Per-request cache override, read by the `cache()` plugin (exposed as `ctx.meta.cache`).
+   * `false` bypasses the cache for this request. Has no effect unless a cache plugin is installed.
+   */
   cache?: boolean | CacheOptions;
-  /** Upload progress callback */
+  /** Upload progress callback (requires the `progress()` plugin; exposed as `ctx.meta.onUploadProgress`) */
   onUploadProgress?: (progressEvent: ProgressEvent) => void;
-  /** Download progress callback */
+  /** Download progress callback (requires the `progress()` plugin; exposed as `ctx.meta.onDownloadProgress`) */
   onDownloadProgress?: (progressEvent: ProgressEvent) => void;
-  /** XSRF cookie name */
+  /** XSRF cookie name (read by the `xsrf()` plugin) */
   xsrfCookieName?: string;
-  /** XSRF header name */
+  /** XSRF header name (read by the `xsrf()` plugin) */
   xsrfHeaderName?: string;
-  /** Proxy configuration */
+  /**
+   * @deprecated Has no effect. Fetch has no portable proxy support; configure a proxy-aware
+   * `transport` (e.g. undici `ProxyAgent` via `dispatcher`) instead.
+   */
   proxy?: ProxyConfig;
-  /** HTTP agent for Node.js */
+  /** @deprecated Has no effect. Use a custom `transport` to control connection pooling. */
   httpAgent?: any;
-  /** HTTPS agent for Node.js */
+  /** @deprecated Has no effect. Use a custom `transport` to control connection pooling. */
   httpsAgent?: any;
-  /** Socket path for Unix sockets */
+  /** @deprecated Has no effect. */
   socketPath?: string;
-  /** IP family preference */
+  /** @deprecated Has no effect. */
   family?: 4 | 6;
-  /** DNS lookup function */
+  /** @deprecated Has no effect. */
   lookup?: any;
-  /** Before redirect callback */
+  /** @deprecated Has no effect. */
   beforeRedirect?: (options: any, responseDetails: any) => void;
-  /** Max redirects */
+  /**
+   * Maximum redirects. Only `0` is honoured by the core client (redirects are not followed and the
+   * 3xx response is returned / rejected by `validateStatus`). Other values are delegated to the
+   * runtime's fetch implementation; use `createSafeClient` for an enforced per-hop limit.
+   */
   maxRedirects?: number;
-  /** Decompress response */
+  /** @deprecated Has no effect; fetch always decompresses supported encodings. */
   decompress?: boolean;
-  /** Max content length */
+  /** Maximum response body size in bytes (rejects with a `ValidationError` when exceeded) */
   maxContentLength?: number;
-  /** Max body length */
+  /** Maximum request body size in bytes, checked when the body size is known (rejects with a `ValidationError`) */
   maxBodyLength?: number;
-  /** Transitional options */
+  /** @deprecated Has no effect. */
   transitional?: TransitionalOptions;
-  /** Environment options */
+  /** @deprecated Has no effect. */
   env?: EnvironmentOptions;
-  /** Form serializer options */
+  /** @deprecated Has no effect. */
   formSerializer?: FormSerializerOptions;
-  /** Max rate for requests */
+  /** @deprecated Has no effect. Use the `rateLimit()` plugin instead. */
   maxRate?: number | [number, number];
-  /** Rate limit callback */
+  /** @deprecated Has no effect. Use the `rateLimit()` plugin instead. */
   onRateLimit?: (retryAfter: number, options: any) => void;
-  /** Response callback */
+  /** Called with the raw `Response` after a successful request */
   onResponse?: (response: Response) => void;
-  /** Error callback */
+  /** Called with the final (typed) error before the request promise rejects */
   onError?: (error: Error) => void;
   /** Include credentials (cookies) on cross-site Fetch requests */
   withCredentials?: boolean;
 }
 
+/**
+ * Response envelope resolved by every `Client` method.
+ * `data` holds the parsed body (JSON, text, Blob, ArrayBuffer, stream or raw Response).
+ */
+export interface ClientResponse<T = any> {
+  /** Parsed response body */
+  data: T;
+  /** HTTP status code */
+  status: number;
+  /** HTTP status text */
+  statusText: string;
+  /** Response headers as a plain object (lower-cased names) */
+  headers: Record<string, string>;
+  /** The final `Request` that was sent (alias of `request`, kept for axios-style access) */
+  config: Request;
+  /** The final `Request` that was sent */
+  request: Request;
+  /** Request metadata (requestId, timings, plugin meta) */
+  meta: Record<string, any>;
+}
+
+type ClientResult<T> = Promise<ClientResponse<T>>;
+
 // Client types
+/**
+ * HTTP client. Every method resolves to a {@link ClientResponse} envelope; the parsed body is in
+ * `.data`. (Up to 1.5.0 the methods were typed as `Promise<T>` although the runtime value was
+ * always the envelope.)
+ */
 export interface Client {
-  <T = any>(options: RequestOptions): Promise<T>;
-  request<T = any>(options: RequestOptions): Promise<T>;
-  get<T = any>(url: string, options?: Omit<RequestOptions, 'url' | 'method'>): Promise<T>;
-  post<T = any>(url: string, data?: unknown, options?: Omit<RequestOptions, 'url' | 'method' | 'body'>): Promise<T>;
-  put<T = any>(url: string, data?: unknown, options?: Omit<RequestOptions, 'url' | 'method' | 'body'>): Promise<T>;
-  patch<T = any>(url: string, data?: unknown, options?: Omit<RequestOptions, 'url' | 'method' | 'body'>): Promise<T>;
-  delete<T = any>(url: string, options?: Omit<RequestOptions, 'url' | 'method'>): Promise<T>;
-  head<T = any>(url: string, options?: Omit<RequestOptions, 'url' | 'method'>): Promise<T>;
-  options<T = any>(url: string, options?: Omit<RequestOptions, 'url' | 'method'>): Promise<T>;
-  json<T = any>(url: string, options?: Omit<RequestOptions, 'url' | 'responseType'>): Promise<T>;
-  text<T = any>(url: string, options?: Omit<RequestOptions, 'url' | 'responseType'>): Promise<T>;
-  blob<T = any>(url: string, options?: Omit<RequestOptions, 'url' | 'responseType'>): Promise<T>;
-  arrayBuffer<T = any>(url: string, options?: Omit<RequestOptions, 'url' | 'responseType'>): Promise<T>;
-  stream<T = any>(url: string, options?: Omit<RequestOptions, 'url' | 'responseType'>): Promise<T>;
+  <T = any>(options: RequestOptions): ClientResult<T>;
+  request<T = any>(options: RequestOptions): ClientResult<T>;
+  get<T = any>(url: string, options?: Omit<RequestOptions, 'url' | 'method'>): ClientResult<T>;
+  post<T = any>(url: string, data?: unknown, options?: Omit<RequestOptions, 'url' | 'method' | 'body'>): ClientResult<T>;
+  put<T = any>(url: string, data?: unknown, options?: Omit<RequestOptions, 'url' | 'method' | 'body'>): ClientResult<T>;
+  patch<T = any>(url: string, data?: unknown, options?: Omit<RequestOptions, 'url' | 'method' | 'body'>): ClientResult<T>;
+  delete<T = any>(url: string, options?: Omit<RequestOptions, 'url' | 'method'>): ClientResult<T>;
+  head<T = any>(url: string, options?: Omit<RequestOptions, 'url' | 'method'>): ClientResult<T>;
+  options<T = any>(url: string, options?: Omit<RequestOptions, 'url' | 'method'>): ClientResult<T>;
+  json<T = any>(url: string, options?: Omit<RequestOptions, 'url' | 'responseType'>): ClientResult<T>;
+  text<T = string>(url: string, options?: Omit<RequestOptions, 'url' | 'responseType'>): ClientResult<T>;
+  blob<T = Blob>(url: string, options?: Omit<RequestOptions, 'url' | 'responseType'>): ClientResult<T>;
+  arrayBuffer<T = ArrayBuffer>(url: string, options?: Omit<RequestOptions, 'url' | 'responseType'>): ClientResult<T>;
+  stream<T = ReadableStream<Uint8Array> | null>(url: string, options?: Omit<RequestOptions, 'url' | 'responseType'>): ClientResult<T>;
 }
 
 export interface ClientOptions {
@@ -214,12 +259,18 @@ export interface ClientOptions {
   paramsSerializer?: (params: Record<string, any>) => string;
   /** Validate status function */
   validateStatus?: (status: number) => boolean;
-  /** Max redirects */
+  /**
+   * Max redirects. Only `0` is enforced by the core client (redirect: 'manual'); other values are
+   * left to the runtime's fetch. `createSafeClient` enforces this per hop.
+   */
   maxRedirects?: number;
   /** With credentials */
   withCredentials?: boolean;
-  /** Enable cookie handling */
-  cookies?: boolean;
+  /**
+   * Enable automatic cookie handling with an in-memory jar (`true`) or a custom `CookieJar`.
+   * Intended for server-side runtimes; browsers manage cookies themselves.
+   */
+  cookies?: boolean | CookieJar;
 }
 
 // Transport and middleware types
@@ -313,7 +364,7 @@ export interface Metrics {
 
 // Security types
 export interface SecurityViolation {
-  type: 'ssrf' | 'redirect' | 'header' | 'size' | 'rate_limit';
+  type: 'ssrf' | 'redirect' | 'header' | 'size' | 'rate_limit' | 'validator';
   message: string;
   url?: string;
   headers?: Record<string, string>;
@@ -323,22 +374,50 @@ export interface SecurityViolation {
 }
 
 export interface SecurityOptions {
+  /** Only allow these hosts (exact or subdomain match) */
   allowedHosts?: string[];
+  /** Block these hosts (exact or subdomain match) */
   blockedHosts?: string[];
+  /** Allowed URL protocols (default: ['http:', 'https:']) */
   allowedProtocols?: string[];
+  /** Request headers that are stripped before sending (case-insensitive); a 'header' violation is reported */
   blockedHeaders?: string[];
+  /** Validate every redirect hop (default: true) */
   validateRedirects?: boolean;
+  /** Maximum redirect hops (default: 5) */
   maxRedirects?: number;
+  /** Maximum request body size in bytes (checked via Content-Length / known body size) */
   maxRequestSize?: number;
+  /** Maximum response body size in bytes (Content-Length check plus streaming byte count) */
   maxResponseSize?: number;
+  /** Alias of `maxRequestSize` (the smaller of the two wins) */
   maxBodySize?: number;
+  /** Allow private / reserved IP literals */
   allowPrivateIPs?: boolean;
+  /** Allow localhost */
   allowLocalhost?: boolean;
+  /** Enable a per-host sliding-window rate limit inside the security middleware */
   enableRateLimiting?: boolean;
+  /** Rate limit window in ms (default: 60000) */
   rateLimitWindow?: number;
+  /** Max requests per window (default: 100) */
   rateLimitMax?: number;
+  /** Called for every detected violation */
   onSecurityViolation?: (violation: SecurityViolation) => void;
-  customValidators?: Array<(ctx: Context) => Promise<boolean>>;
+  /** Extra async validators; returning `false` rejects the request with a `SecurityError` */
+  customValidators?: Array<(ctx: Context) => Promise<boolean> | boolean>;
+  /**
+   * Optional DNS resolution hook. When provided, the hostname of the initial URL and of every
+   * redirect hop is resolved and *every* returned address must pass the private/localhost checks.
+   *
+   * Without this hook only IP-literal hostnames are checked: a public hostname that resolves to a
+   * private address (or DNS rebinding) is NOT detected. Note that even with the hook there is a
+   * time-of-check/time-of-use gap, because fetch performs its own DNS lookup; for full protection
+   * pin the resolved address in a custom transport/agent.
+   *
+   * Example (Node): `resolveHost: async (h) => (await dns.promises.lookup(h, { all: true })).map(a => a.address)`
+   */
+  resolveHost?: (hostname: string) => Promise<string[]>;
 }
 
 export interface SafeClientOptions extends ClientOptions, SecurityOptions {
@@ -383,16 +462,6 @@ export interface NodeAgentOptions {
   maxFreeSockets?: number;
   timeout?: number;
   freeSocketTimeout?: number;
-}
-
-export interface ProxyConfig {
-  host: string;
-  port: number;
-  protocol?: 'http' | 'https';
-  auth?: {
-    username: string;
-    password: string;
-  };
 }
 
 export interface NodeSslOptions {
@@ -446,8 +515,11 @@ export interface CircuitBreakerPluginOptions extends BasePluginOptions {
 }
 
 export interface DedupePluginOptions extends BasePluginOptions {
+  /** Cache completed responses for this many ms (default: 0 = only share in-flight requests) */
   maxAge?: number;
   maxPending?: number;
+  /** Methods eligible for deduplication (default: GET, HEAD, OPTIONS) */
+  methods?: HttpMethod[];
   keyGenerator?: (req: Request) => string;
   onDedupe?: (key: string) => void;
 }
@@ -492,8 +564,12 @@ export interface KeyGeneratorOptions {
   includeHeaders?: string[];
   /** Include all headers in key */
   includeAllHeaders?: boolean;
-  /** Hash algorithm to use */
-  hashAlgorithm?: 'md5' | 'sha256' | 'base64' | 'none';
+  /**
+   * Key hashing. NOTE: 'md5' and 'sha256' are legacy names; both produce the same fast,
+   * non-cryptographic 64-bit FNV-1a based hash ('fnv' is the honest alias). Never use these keys
+   * for security purposes.
+   */
+  hashAlgorithm?: 'fnv' | 'md5' | 'sha256' | 'base64' | 'none';
   /** Custom key prefix */
   prefix?: string;
   /** Custom key suffix */

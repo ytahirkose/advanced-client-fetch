@@ -4,12 +4,24 @@
 
 import type { AxiosError, AxiosRequestConfig, AxiosResponse } from './types';
 
+/** Error codes used by axios (subset relevant to this adapter) */
+export const AXIOS_ERROR_CODES = {
+  ERR_NETWORK: 'ERR_NETWORK',
+  ECONNABORTED: 'ECONNABORTED',
+  ETIMEDOUT: 'ETIMEDOUT',
+  ERR_CANCELED: 'ERR_CANCELED',
+  ERR_BAD_REQUEST: 'ERR_BAD_REQUEST',
+  ERR_BAD_RESPONSE: 'ERR_BAD_RESPONSE'
+} as const;
+
 export class BaseAxiosError extends Error implements AxiosError {
   public config: AxiosRequestConfig;
   public code?: string;
   public request?: any;
   public response?: AxiosResponse;
   public isAxiosError = true;
+  public status?: number;
+  public cause?: unknown;
 
   constructor(
     message: string,
@@ -24,6 +36,7 @@ export class BaseAxiosError extends Error implements AxiosError {
     this.code = code;
     this.request = request;
     this.response = response;
+    this.status = response?.status;
   }
 
   toJSON(): object {
@@ -32,8 +45,7 @@ export class BaseAxiosError extends Error implements AxiosError {
       name: this.name,
       config: this.config,
       code: this.code,
-      request: this.request,
-      response: this.response,
+      status: this.status,
     };
   }
 }
@@ -57,8 +69,9 @@ export class AxiosAbortError extends BaseAxiosError {
     config: AxiosRequestConfig,
     request?: any
   ) {
-    super(message, config, 'ABORTED', request);
-    this.name = 'AxiosAbortError';
+    super(message, config, AXIOS_ERROR_CODES.ERR_CANCELED, request);
+    // axios exposes cancellations as CanceledError
+    this.name = 'CanceledError';
   }
 }
 
@@ -68,7 +81,7 @@ export class AxiosNetworkError extends BaseAxiosError {
     config: AxiosRequestConfig,
     request?: any
   ) {
-    super(message, config, 'NETWORK_ERROR', request);
+    super(message, config, AXIOS_ERROR_CODES.ERR_NETWORK, request);
     this.name = 'AxiosNetworkError';
   }
 }
@@ -79,7 +92,7 @@ export class AxiosTimeoutError extends BaseAxiosError {
     config: AxiosRequestConfig,
     request?: any
   ) {
-    super(message, config, 'TIMEOUT', request);
+    super(message, config, AXIOS_ERROR_CODES.ECONNABORTED, request);
     this.name = 'AxiosTimeoutError';
   }
 }
@@ -128,39 +141,48 @@ export class AxiosConfigurationError extends BaseAxiosError {
   }
 }
 
+function withCause<T extends BaseAxiosError>(error: T, cause: unknown): T {
+  if (cause !== undefined) error.cause = cause;
+  return error;
+}
+
 export class AxiosErrorFactory {
   static createHttpError(
     message: string,
     config: AxiosRequestConfig,
     code: string,
     request?: any,
-    response?: AxiosResponse
+    response?: AxiosResponse,
+    cause?: unknown
   ): AxiosHttpError {
-    return new AxiosHttpError(message, config, code, request, response);
+    return withCause(new AxiosHttpError(message, config, code, request, response), cause);
   }
 
   static createAbortError(
     message: string,
     config: AxiosRequestConfig,
-    request?: any
+    request?: any,
+    cause?: unknown
   ): AxiosAbortError {
-    return new AxiosAbortError(message, config, request);
+    return withCause(new AxiosAbortError(message, config, request), cause);
   }
 
   static createNetworkError(
     message: string,
     config: AxiosRequestConfig,
-    request?: any
+    request?: any,
+    cause?: unknown
   ): AxiosNetworkError {
-    return new AxiosNetworkError(message, config, request);
+    return withCause(new AxiosNetworkError(message, config, request), cause);
   }
 
   static createTimeoutError(
     message: string,
     config: AxiosRequestConfig,
-    request?: any
+    request?: any,
+    cause?: unknown
   ): AxiosTimeoutError {
-    return new AxiosTimeoutError(message, config, request);
+    return withCause(new AxiosTimeoutError(message, config, request), cause);
   }
 
   static createRateLimitError(

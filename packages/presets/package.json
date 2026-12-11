@@ -45,12 +45,12 @@
   ],
   "scripts": {
     "build": "tsup",
-    "build:prod": "cross-env NODE_ENV=production tsup",
+    "build:prod": "tsup --env.NODE_ENV production",
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest --watch",
-    "lint": "eslint src/**/*.ts",
+    "lint": "eslint --no-warn-ignored \"src/**/*.ts\"",
     "lint:fix": "eslint . --fix",
     "clean": "rm -rf dist"
   },

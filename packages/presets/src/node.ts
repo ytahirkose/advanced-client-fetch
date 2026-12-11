@@ -3,7 +3,7 @@
  * Optimized for Node.js runtime with full feature set
  */
 
-import { createClient, type Client, type ClientOptions, type Middleware } from '@advanced-client-fetch/core';
+import { createClient, VERSION, type Client, type ClientOptions, type Middleware } from '@advanced-client-fetch/core';
 import {
   retry,
   timeout,
@@ -57,7 +57,7 @@ export function createNodeClient(options: NodePresetOptions = {}): Client {
 
   // Set default headers
   const defaultHeaders = {
-    'User-Agent': 'advanced-client-fetch-node/1.0.0',
+    'User-Agent': `advanced-client-fetch-node/${VERSION}`,
     ...(clientOptions as any).headers,
   };
 
@@ -106,7 +106,7 @@ export function createNodeClient(options: NodePresetOptions = {}): Client {
   // Add deduplication middleware
   if (dedupeOptions) {
     const dedupeConfig = typeof dedupeOptions === 'boolean'
-      ? { maxAge: 30000 }
+      ? {}
       : dedupeOptions;
     nodeMiddleware.push(dedupe(dedupeConfig));
   }
@@ -322,9 +322,7 @@ export function createProductionNodeClient(
       window: 300000, // 5 minutes
       resetTimeout: 60000, // 1 minute
     },
-    dedupe: {
-      maxAge: 60000, // 1 minute
-    },
+    dedupe: true,
     metrics: {
       enabled: true,
     },
@@ -405,7 +403,7 @@ export function createMicroserviceNodeClient(
   return createNodeClient({
     ...options,
     headers: {
-      'User-Agent': `advanced-client-fetch-node/${serviceName}/1.0.0`,
+      'User-Agent': `advanced-client-fetch-node/${serviceName}/${VERSION}`,
       'X-Service-Name': serviceName,
       ...(options as any).headers,
     },
@@ -445,7 +443,7 @@ export function createAPIGatewayNodeClient(
   return createNodeClient({
     ...options,
     headers: {
-      'User-Agent': 'advanced-client-fetch-node/api-gateway/1.0.0',
+      'User-Agent': `advanced-client-fetch-node/api-gateway/${VERSION}`,
       ...(options as any).headers,
     },
     retry: {

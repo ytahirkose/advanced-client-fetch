@@ -36,12 +36,12 @@
   "scripts": {
     "build": "tsup && npm run build:dts",
     "build:dts": "tsc --project tsconfig.dts.json",
-    "build:prod": "cross-env NODE_ENV=production tsup && npm run build:dts",
+    "build:prod": "tsup --env.NODE_ENV production && npm run build:dts",
     "dev": "tsup --watch",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest --watch",
-    "lint": "eslint src/**/*.ts",
+    "lint": "eslint --no-warn-ignored \"src/**/*.ts\"",
     "lint:fix": "eslint . --fix",
     "clean": "rm -rf dist"
   },

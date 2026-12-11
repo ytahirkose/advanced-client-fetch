@@ -138,7 +138,7 @@ export abstract class BaseAbortError extends BaseError {
   }
 
   static isAbortError(error: any): error is BaseAbortError {
-    return error instanceof BaseAbortError || error.name === 'AbortError';
+    return error instanceof BaseAbortError || error?.name === 'AbortError';
   }
 }
 
@@ -312,6 +312,39 @@ export class CircuitBreakerError extends BaseError {
 }
 
 /**
+ * Security error (SSRF block, unsafe redirect, size limit, blocked header, custom validator)
+ */
+export class SecurityError extends BaseError {
+  readonly code = 'SECURITY_ERROR';
+  readonly name = 'SecurityError';
+  /** Kind of violation that triggered the error */
+  public readonly type: 'ssrf' | 'redirect' | 'header' | 'size' | 'rate_limit' | 'validator';
+  /** URL involved in the violation, if any */
+  public readonly url?: string;
+
+  constructor(
+    message: string,
+    type: 'ssrf' | 'redirect' | 'header' | 'size' | 'rate_limit' | 'validator',
+    url?: string
+  ) {
+    super(message);
+    this.type = type;
+    this.url = url;
+  }
+
+  static isSecurityError(error: any): error is SecurityError {
+    return error instanceof SecurityError;
+  }
+}
+
+/**
+ * Check if error is a security error
+ */
+export function isSecurityError(error: any): error is SecurityError {
+  return error instanceof SecurityError;
+}
+
+/**
  * Get error code from HTTP status
  */
 export function getErrorCode(status: number): string {
@@ -337,14 +370,19 @@ export function isHttpError(error: any): error is BaseHttpError {
  * Check if error is an abort error
  */
 export function isAbortError(error: any): error is BaseAbortError {
-  return error instanceof BaseAbortError || error.name === 'AbortError';
+  return error instanceof BaseAbortError || error?.name === 'AbortError';
 }
 
 /**
  * Check if error is a timeout error
  */
 export function isTimeoutError(error: any): error is TimeoutError {
-  return error instanceof TimeoutError;
+  // Client-level timeouts are surfaced as AdvancedClientFetchAbortError with reason 'timeout'
+  // for backward compatibility, so treat any typed abort error with that reason as a timeout.
+  return (
+    error instanceof TimeoutError ||
+    (error instanceof BaseAbortError && error.reason === 'timeout')
+  );
 }
 
 /**

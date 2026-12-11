@@ -41,12 +41,20 @@ const created = await api.post('/users', { name: 'Ada Lovelace' });
 
 | Feature | Support | Notes |
 |---------|---------|-------|
-| `.get / .post / .put / .patch / .delete / .head / .options / .request` | Supported | Full HTTP methods + `.create(defaults)` isolated child instances |
-| `.interceptors.request` / `.interceptors.response` | Supported | Async `.use()`, `.eject()`, `.clear()` + URL/data mutations |
-| `transformRequest` / `transformResponse` / `params` | Supported | Custom request/response transform pipelines |
+| `.get / .post / .put / .patch / .delete / .head / .options / .request` | Supported | Plus callable instance `api(config)` / `api(url, config)` and `.create(defaults)` |
+| `defaults` | Supported | Mutable; applied on every request (`headers.common`, per-method header groups) |
+| `.interceptors.request` / `.interceptors.response` | Supported | Axios ordering: request interceptors run in **reverse** insertion order, response interceptors in insertion order; `onRejected` handlers are called and can recover by returning a value |
+| `baseURL`, `params`, `paramsSerializer`, `validateStatus`, `auth` (basic), `timeout` | Supported | Per request and via `defaults` |
+| `transformRequest` / `transformResponse` | Supported | `transformResponse` receives the parsed body |
+| `responseType` | Supported | `json` (lenient: non-JSON bodies stay strings), `text`, `blob`, `arraybuffer`, `stream` |
 | `CancelToken.source()` / `AbortSignal` / `.isCancel()` | Supported | Backed by native `AbortController` |
-| `AxiosError` / `.isAxiosError()` | Supported | Preserves HTTP `status`, `response`, and error codes |
+| `AxiosError` / `.isAxiosError()` | Supported | Axios codes `ERR_BAD_REQUEST`, `ERR_BAD_RESPONSE`, `ERR_NETWORK`, `ECONNABORTED`, `ERR_CANCELED`; `error.response.data` / `headers` populated |
+| `maxContentLength` / `maxBodyLength` / `maxRedirects: 0` / `withCredentials` | Supported | Enforced by the core client |
+| `onUploadProgress` / `onDownloadProgress` | With plugin | Add `progress()` from `advanced-client-fetch/all` to `plugins` |
+| `proxy`, `httpAgent`, `httpsAgent`, `socketPath`, `decompress`, `maxRate`, `xsrf*`, `adapter` | Not supported | Accepted for typing only (`@deprecated`); use a custom `transport` / plugins |
 | `plugins` (`createSSRFProtection`, `retry`, `cache`) | Built-in | Compose any `advanced-client-fetch` plugin directly |
+
+`VERSION` is taken from this package's `package.json` at build time.
 
 ## Documentation & Links
 

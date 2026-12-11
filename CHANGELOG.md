@@ -1,5 +1,58 @@
 # Changelog
 
+## [Unreleased]
+
+### Breaking / behaviour changes (please read)
+- **`dedupe()` no longer caches completed responses by default** and only deduplicates `GET`/`HEAD`/`OPTIONS`. Previously every method (including `POST`/`PUT`) was keyed by method+URL without the body and completed responses were replayed for 30 s, so repeated writes never reached the server. New defaults: `maxAge: 0` (in-flight sharing only), `methods: ['GET','HEAD','OPTIONS']`, `maxPending: 100`. `maxAge > 0` is opt-in and only applies to safe methods and 2xx responses. All presets now use these defaults (the Node production preset no longer sets `maxAge: 60000`).
+- **`Client` typing:** every method is now typed as `Promise<ClientResponse<T>>` (`{ data, status, statusText, headers, request, config, meta }`), matching what was always returned at runtime. Code that used `(res as any).data` can use `res.data`; code that (incorrectly) typed `T` as the envelope must move the type to `data`.
+- **Errors:** library errors (any `BaseError`) are passed through unchanged; other errors thrown by middleware are rethrown as-is instead of becoming `Error('Request failed: …')`; anything thrown by the *transport* becomes a `NetworkError` (original in `cause`). Errors are no longer re-classified by message text. SSRF/redirect/size/header/validator violations throw the new `SecurityError` (`type`, `url`); `rateLimit()` and the security rate limit throw `RateLimitError` (`retryAfter`, `limit`); `circuitBreaker()` throws `CircuitBreakerError`; invalid URLs/requests throw `ValidationError` instead of a raw `TypeError`. Messages are unchanged except the redirect limit (`SSRF protection: Maximum redirects (N) exceeded`).
+- **Timeouts:** client timeouts abort with a `TimeoutError` reason and still surface as `AdvancedClientFetchAbortError` with `reason: 'timeout'`; `isTimeoutError()` now returns `true` for them. The message is now `Request timed out after Nms`.
+- **`retry()`:** uses the core `calculateBackoffDelay` (full jitter instead of +10 %), and the default `retryOn` also retries timeout errors.
+- **`cache()` / `cacheWithSWR()`:** requests with `Authorization` or `Cookie` headers are no longer cached unless `cacheAuthenticated: true`; `Vary: *` responses and `Cache-Control: no-cache` responses (even with `max-age`) are not stored.
+- **`xsrf()`** no longer generates tokens or appends `Set-Cookie` to responses; it reads the token cookie (`document.cookie` in browsers, the request `Cookie` header elsewhere) and sets the header on same-origin unsafe requests. `domain`/`path`/`secure`/`sameSite`/`tokenGenerator`/`tokenValidator` are deprecated no-ops.
+- **Axios adapter:** axios error codes (`ERR_BAD_REQUEST`, `ERR_BAD_RESPONSE`, `ERR_NETWORK`, `ECONNABORTED`, `ERR_CANCELED`; cancellations are named `CanceledError`); request interceptors run in reverse insertion order and response `onRejected` handlers can recover by returning a value (as in axios — return `Promise.reject(err)` to keep rejecting); `responseType: 'json'` (default) parses leniently and keeps non-JSON bodies as strings.
+- **Browser preset** no longer sends a `User-Agent` header (it forced a CORS preflight on every cross-origin request).
+
+### Fixes (`advanced-client-fetch`)
+- `bodyAwareKeyGenerator` / `createKeyGenerator({ includeBody })` now really include the body (string, URLSearchParams and binary bodies registered by the client); stream/FormData/Blob or unregistered bodies get a unique key so they are never shared. `dedupeWithBody` uses it instead of `JSON.stringify(stream)`.
+- `normalizeBody` passes `Uint8Array`/`Buffer`/`DataView`/`ArrayBuffer` through as binary (was `String(body)`); `ReadableStream` bodies set `duplex: 'half'`. `getRequestSize` uses `Content-Length` or the registered body instead of `JSON.stringify(stream)`.
+- `Request` construction moved inside error handling (bad URLs reject with `ValidationError`).
+- HTTP errors (`ClientError`/`ServerError`) now carry the parsed error body in `data` and keep `error.response` readable. `+json` content types are parsed as JSON.
+- Previously ignored options are now wired: `onResponse`, `onError`, `maxContentLength`, `maxBodyLength`, `maxRedirects: 0`, `cookies` (client option), per-request `retry` / `cache` / `onUploadProgress` / `onDownloadProgress` / `xsrfCookieName` / `xsrfHeaderName` (exposed on `ctx.meta` for the plugins). Options with no possible effect on fetch (`proxy`, `httpAgent(s)`, `socketPath`, `family`, `lookup`, `beforeRedirect`, `decompress`, `transitional`, `env`, `formSerializer`, `maxRate`, `onRateLimit`) are marked `@deprecated` and documented as no-ops.
+- **SSRF:** added `192.0.0.0/24`, `192.0.2.0/24`, `192.88.99.0/24`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, `255.255.255.255`, `fec0::/10`, Teredo `2001::/32`, `2001:db8::/32`, `64:ff9b:1::/48`, `100::/64`; NAT64 `64:ff9b::/96` and 6to4 `2002::/16` addresses are decoded and their embedded IPv4 checked; exotic IPv4 notations passed directly to `isPrivateIP` are canonicalised.
+- **SSRF:** new optional `resolveHost(hostname) => Promise<string[]>` in `SecurityOptions`; when set, every resolved address of the initial URL and each redirect hop must pass. Docs now state clearly that without it there is no DNS-rebinding protection.
+- **SSRF:** browser `opaqueredirect` responses are rejected with a `SecurityError` explaining redirects cannot be validated in browsers; redirect response bodies are released before following.
+- `createSafeClient` now implements the previously ignored `blockedHeaders` (stripped, reported), `maxRequestSize`/`maxBodySize`, `maxResponseSize` (Content-Length and streamed byte count), `customValidators` and `enableRateLimiting`/`rateLimitWindow`/`rateLimitMax` (per-host sliding window) via the new exported `createSecurityGuards`.
+- `createRedirectSecurity` documented as what it is (strips spoofable headers; does not validate redirects). `createEnhancedSecurity` now forwards `onSecurityViolation` to its inner checks.
+- Cookies: `Set-Cookie` is read with `headers.getSetCookie()` when available, with an `Expires`-aware fallback splitter (`splitSetCookieHeader`, `getSetCookies`); cookie values containing `=` are no longer truncated; `Domain` matching respects label boundaries (`evil-example.com` no longer receives `example.com` cookies); `Secure` cookies are not sent over `http:`; `Max-Age<=0`/past `Expires` delete cookies; malformed `%` escapes no longer throw; the middleware keeps `ctx.request` in sync.
+- `hashKey`: `'md5'`/`'sha256'` are documented as legacy aliases of the non-cryptographic FNV-1a hash; new honest `'fnv'` value is the default (same output).
+- Leaks: `sleep`/`waitForRetry` remove their abort listener; `combineSignals` uses `AbortSignal.any` when available and the new `combineSignalsWithCleanup` lets callers detach listeners (used by `timeout()`); `createAttemptSignal` returns a signal with `cleanup()`.
+- Removed duplicate type declarations (`ProxyConfig`, `KeyGeneratorOptions`); `VERSION`/`DEFAULT_USER_AGENT` are injected from `package.json` at build time and used for all User-Agent strings.
+- Removed ~3.5k lines of unreachable code (`storage.ts`, `stream-utils.ts`, `plugin-factory.ts`, `preset-factory.ts`, `performance.ts`, `build-utils.ts`, `signal-utils.ts`, `node-agent.ts`, `presets/edge.ts`, `presets/node.ts`); none of it was exported from any entry point.
+
+### Fixes (plugins / presets, shipped in `advanced-client-fetch/all`)
+- `retry()`: sends a fresh clone of the request on every attempt (so `retryAll()` can replay `POST` bodies); implements `retryAfterCap` (default `maxDelay`), `timeoutPerAttempt` and `totalTimeout`; honours per-request `retry: false | {...}`; cancels the bodies of discarded responses.
+- `cacheWithSWR()`: background revalidation goes through the remaining middleware chain and the client transport (SSRF guards, auth, custom transports) instead of the global `fetch`. Removed the no-op `addCacheHeaders`. Per-request `cache: false` bypasses the caches; `Vary` headers produce per-variant entries.
+- `rateLimit()`: new `algorithm: 'sliding-window'` option (default stays `'fixed-window'`); docs no longer claim a token bucket.
+- `metrics()`: reports the real retry count and request/response sizes.
+- `progress()`: wired to `RequestOptions.onUploadProgress`/`onDownloadProgress`, debounce state is per request, a final event is always emitted, and download progress works without `Content-Length`.
+- `getDedupeStats()` is implemented (`MemoryDedupeStorage` tracks entries, pending requests and hits; pass the storage via `dedupe({ storage })`).
+- `proxy()` / `httpAgents()` are documented and `@deprecated` as informational no-ops.
+
+### Fixes (`advanced-client-fetch-axios-adapter`)
+- `error.response.data` and `headers` are populated from the parsed error body.
+- Request interceptor `onRejected` handlers are called; response `onRejected` handlers can recover.
+- Per-request `baseURL`, `validateStatus` (including `null`), basic `auth`, `paramsSerializer` (function or `{ serialize }`), `maxContentLength`, `maxBodyLength`, `maxRedirects` are honoured; `defaults` are mutable and applied to every request (`headers.common` / per-method groups supported).
+- The instance is callable (`api(config)`, `api(url, config)`); added `getUri`, `all`, `spread`.
+- `VERSION` is read from the package version at build time.
+- Removed unused modules (`transformers.ts`, `interceptors.ts`, `performance.ts`, `validation.ts`, `base-errors.ts`).
+
+### Tooling & docs
+- `lint` scripts now quote their glob: previously `eslint src/**/*.ts` was expanded by `sh` to `src/*/*.ts`, so only test files (which are ignored) were linted and no source file was ever checked. Fixed the `prefer-const` errors this uncovered; added a lint script to the axios adapter.
+- `build:prod` scripts no longer depend on the missing `cross-env`.
+- `scripts/publish.sh` publishes only the two real packages (`advanced-client-fetch` from the root and `advanced-client-fetch-axios-adapter`), with typecheck/lint/test/build and a `--dry-run` flag.
+- README / GUIDE / API reference / MIGRATION / package READMEs: install instructions use `advanced-client-fetch` + `advanced-client-fetch/all` (the `@advanced-client-fetch/*` and `advanced-client-fetch-core` packages were never published); "SSRF-safe" wording made honest about DNS; rate-limit algorithm, dedupe semantics, presets options (no proxy/agent options) and `await cookieJar.get()` documented correctly; root README no longer puts `dedupe()`/`cache()` inside `createSafeClient`.
+
 ## 1.5.0 / @advanced-client-fetch/core 1.5.0 / @advanced-client-fetch/plugins 1.1.0 - 2026-12-07
 
 ### Security Fixes (`@advanced-client-fetch/core`)

@@ -1,140 +1,126 @@
 /**
- * XSRF/CSRF protection plugin
+ * XSRF/CSRF token plugin (axios-style double-submit cookie support).
+ *
+ * Reads the XSRF token from a cookie and echoes it in a request header. In browsers the cookie is
+ * read from `document.cookie`; elsewhere it is read from the outgoing request's `Cookie` header.
+ * The plugin never generates tokens and never modifies responses — issuing the token cookie is
+ * the server's job.
  */
 
-import type { Middleware, Context } from '@advanced-client-fetch/core';
+import type { Middleware, Context, HttpMethod } from '@advanced-client-fetch/core';
 
 export interface XSRFPluginOptions {
-  /** XSRF cookie name */
+  /** XSRF cookie name (default: 'XSRF-TOKEN'; per-request override: `RequestOptions.xsrfCookieName`) */
   cookieName?: string;
-  /** XSRF header name */
+  /** XSRF header name (default: 'X-XSRF-TOKEN'; per-request override: `RequestOptions.xsrfHeaderName`) */
   headerName?: string;
-  /** Cookie domain */
+  /** Methods that receive the header (default: POST, PUT, PATCH, DELETE) */
+  methods?: HttpMethod[];
+  /**
+   * Also send the token to cross-origin URLs (default: false). In browsers, sending the token to
+   * another origin would leak it, so it is only attached to same-origin requests by default.
+   */
+  allowCrossOrigin?: boolean;
+  /** Custom token reader (overrides cookie lookup) */
+  getToken?: (ctx: Context) => string | null | undefined;
+  /** @deprecated Has no effect (the plugin no longer sets cookies). */
   domain?: string;
-  /** Cookie path */
+  /** @deprecated Has no effect (the plugin no longer sets cookies). */
   path?: string;
-  /** Secure cookie flag */
+  /** @deprecated Has no effect (the plugin no longer sets cookies). */
   secure?: boolean;
-  /** SameSite cookie attribute */
+  /** @deprecated Has no effect (the plugin no longer sets cookies). */
   sameSite?: 'strict' | 'lax' | 'none';
-  /** Custom token generator */
+  /** @deprecated Has no effect (the plugin no longer generates tokens). */
   tokenGenerator?: () => string;
-  /** Custom token validator */
+  /** @deprecated Has no effect (the plugin no longer generates tokens). */
   tokenValidator?: (token: string) => boolean;
 }
 
+function readCookie(cookieString: string, name: string): string | null {
+  for (const part of cookieString.split(';')) {
+    const trimmed = part.trim();
+    const idx = trimmed.indexOf('=');
+    if (idx === -1) continue;
+    if (trimmed.slice(0, idx).trim() === name) {
+      const value = trimmed.slice(idx + 1).trim();
+      try {
+        return decodeURIComponent(value);
+      } catch {
+        return value;
+      }
+    }
+  }
+  return null;
+}
+
+function getBrowserLocation(): { origin: string } | undefined {
+  const loc = (globalThis as any).location;
+  return loc && typeof loc.origin === 'string' ? loc : undefined;
+}
+
+function getDocumentCookie(): string | undefined {
+  const doc = (globalThis as any).document;
+  return doc && typeof doc.cookie === 'string' ? doc.cookie : undefined;
+}
+
 /**
- * XSRF protection middleware
+ * XSRF token middleware
  */
 export function xsrf(options: XSRFPluginOptions = {}): Middleware {
   const {
     cookieName = 'XSRF-TOKEN',
     headerName = 'X-XSRF-TOKEN',
-    domain,
-    path = '/',
-    secure = true,
-    sameSite = 'lax',
-    tokenGenerator = generateToken,
-    tokenValidator = validateToken
+    methods = ['POST', 'PUT', 'PATCH', 'DELETE'],
+    allowCrossOrigin = false,
+    getToken
   } = options;
+  const allowedMethods = new Set(methods.map((m) => m.toUpperCase()));
 
   return async (ctx: Context, next: () => Promise<void>): Promise<void> => {
     const req = ctx.req;
-    const method = req.method?.toUpperCase();
-    if (!method || !['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+    const method = (req.method || 'GET').toUpperCase();
+    if (!allowedMethods.has(method)) {
       return next();
     }
 
-    const cookieHeader = req.headers.get('cookie');
-    let xsrfToken: string | null = null;
+    const effectiveCookieName = (ctx.meta?.xsrfCookieName as string | undefined) ?? cookieName;
+    const effectiveHeaderName = (ctx.meta?.xsrfHeaderName as string | undefined) ?? headerName;
 
-    if (cookieHeader) {
-      const cookies = parseCookies(cookieHeader);
-      xsrfToken = cookies[cookieName] ?? null;
+    if (req.headers.has(effectiveHeaderName)) {
+      return next();
     }
 
-    let generatedCookie: string | undefined;
-    if (!xsrfToken || !tokenValidator(xsrfToken)) {
-      xsrfToken = tokenGenerator();
-      generatedCookie = buildCookie(cookieName, xsrfToken, {
-        domain,
-        path,
-        secure,
-        sameSite,
-        httpOnly: false
-      });
+    const location = getBrowserLocation();
+    if (location && !allowCrossOrigin) {
+      try {
+        if (new URL(req.url, location.origin).origin !== location.origin) {
+          return next();
+        }
+      } catch {
+        return next();
+      }
     }
 
-    const headers = new Headers(req.headers);
-    headers.set(headerName, xsrfToken);
-    const updatedReq = new Request(req, { headers });
-    ctx.req = updatedReq;
-    ctx.request = updatedReq;
+    let token: string | null | undefined;
+    if (getToken) {
+      token = getToken(ctx);
+    } else {
+      const documentCookie = getDocumentCookie();
+      const source = documentCookie ?? req.headers.get('cookie') ?? '';
+      token = readCookie(source, effectiveCookieName);
+    }
+
+    if (token) {
+      const headers = new Headers(req.headers);
+      headers.set(effectiveHeaderName, token);
+      const updatedReq = new Request(req, { headers });
+      ctx.req = updatedReq;
+      ctx.request = updatedReq;
+    }
 
     await next();
-
-    const res = ctx.res ?? ctx.response;
-    if (generatedCookie && res) {
-      const resHeaders = new Headers(res.headers);
-      resHeaders.append('Set-Cookie', generatedCookie);
-      const updatedRes = new Response(res.body, {
-        status: res.status,
-        statusText: res.statusText,
-        headers: resHeaders
-      });
-      ctx.res = updatedRes;
-      ctx.response = updatedRes;
-    }
   };
-}
-
-function generateToken(): string {
-  const array = new Uint8Array(32);
-  crypto.getRandomValues(array);
-  return Array.from(array, (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
-function validateToken(token: string): boolean {
-  return /^[a-f0-9]{64}$/.test(token);
-}
-
-function parseCookies(cookieHeader: string): Record<string, string> {
-  const cookies: Record<string, string> = {};
-
-  cookieHeader.split(';').forEach((cookie) => {
-    const [name, value] = cookie.trim().split('=');
-    if (name && value) {
-      cookies[name] = decodeURIComponent(value);
-    }
-  });
-
-  return cookies;
-}
-
-function buildCookie(
-  name: string,
-  value: string,
-  options: {
-    domain?: string;
-    path?: string;
-    secure?: boolean;
-    sameSite?: 'strict' | 'lax' | 'none';
-    httpOnly?: boolean;
-    maxAge?: number;
-    expires?: Date;
-  } = {}
-): string {
-  let cookie = `${name}=${encodeURIComponent(value)}`;
-
-  if (options.domain) cookie += `; Domain=${options.domain}`;
-  if (options.path) cookie += `; Path=${options.path}`;
-  if (options.secure) cookie += '; Secure';
-  if (options.sameSite) cookie += `; SameSite=${options.sameSite}`;
-  if (options.httpOnly) cookie += '; HttpOnly';
-  if (options.maxAge !== undefined) cookie += `; Max-Age=${options.maxAge}`;
-  if (options.expires) cookie += `; Expires=${options.expires.toUTCString()}`;
-
-  return cookie;
 }
 
 export default xsrf;

@@ -12,8 +12,18 @@ import type {
   SafeClientOptions
 } from './types';
 import { createClient } from './client';
+import { SecurityError, RateLimitError } from './errors';
+import { getRequestSize } from './utils';
 
 export type { SecurityOptions, SecurityViolation, SafeClientOptions };
+
+function reportViolation(
+  options: SecurityOptions,
+  violation: Omit<SecurityViolation, 'timestamp'>
+): SecurityError {
+  options.onSecurityViolation?.({ ...violation, timestamp: Date.now() });
+  return new SecurityError(violation.message, violation.type, violation.url);
+}
 
 function parseIPv6Groups(addr: string): number[] | null {
   const zoneIdx = addr.indexOf('%');
@@ -62,6 +72,16 @@ function groupsToIPv4(hi: number, lo: number): string {
   return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
 }
 
+function canonicalizeIPv4(host: string): string {
+  // Let the WHATWG URL parser canonicalise exotic IPv4 forms (2130706433, 0x7f.1, 127.1, ...)
+  if (!/^[0-9a-fx.]+$/i.test(host) || !/^[0-9]/.test(host)) return host;
+  try {
+    return new URL(`http://${host}/`).hostname;
+  } catch {
+    return host;
+  }
+}
+
 function normalizeHostname(hostname: string): string {
   const lower = hostname.trim().toLowerCase();
   const withoutBrackets =
@@ -92,9 +112,84 @@ function normalizeHostname(hostname: string): string {
       }
       return groupsToIPv4(groups[6], groups[7]);
     }
+
+    // NAT64 well-known prefix 64:ff9b::/96 embeds an IPv4 address in the last 32 bits
+    if (
+      groups[0] === 0x64 &&
+      groups[1] === 0xff9b &&
+      groups[2] === 0 &&
+      groups[3] === 0 &&
+      groups[4] === 0 &&
+      groups[5] === 0
+    ) {
+      return groupsToIPv4(groups[6], groups[7]);
+    }
+
+    // 6to4 2002::/16 embeds an IPv4 address in bits 16-48
+    if (groups[0] === 0x2002) {
+      return groupsToIPv4(groups[1], groups[2]);
+    }
+
+    return groups.map((g) => g.toString(16)).join(':');
   }
 
-  return unbracketed;
+  return canonicalizeIPv4(unbracketed);
+}
+
+function parseIPv4(host: string): number | null {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return null;
+  const octets = m.slice(1).map(Number);
+  if (octets.some((o) => o > 255)) return null;
+  return ((octets[0] << 24) >>> 0) + (octets[1] << 16) + (octets[2] << 8) + octets[3];
+}
+
+// [network, prefixLength]
+const PRIVATE_IPV4_CIDRS: Array<[string, number]> = [
+  ['0.0.0.0', 8], // "this" network
+  ['10.0.0.0', 8], // private
+  ['100.64.0.0', 10], // CGNAT
+  ['127.0.0.0', 8], // loopback
+  ['169.254.0.0', 16], // link-local / cloud metadata
+  ['172.16.0.0', 12], // private
+  ['192.0.0.0', 24], // IETF protocol assignments
+  ['192.0.2.0', 24], // TEST-NET-1
+  ['192.88.99.0', 24], // deprecated 6to4 relay anycast
+  ['192.168.0.0', 16], // private
+  ['198.18.0.0', 15], // benchmarking
+  ['198.51.100.0', 24], // TEST-NET-2
+  ['203.0.113.0', 24], // TEST-NET-3
+  ['224.0.0.0', 4], // multicast
+  ['240.0.0.0', 4], // reserved (includes 255.255.255.255 broadcast)
+  ['255.255.255.255', 32] // limited broadcast (explicit)
+];
+
+const PRIVATE_IPV4_RANGES = PRIVATE_IPV4_CIDRS.map(([net, bits]) => {
+  const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
+  return { network: (parseIPv4(net)! & mask) >>> 0, mask };
+});
+
+function isPrivateIPv4(host: string): boolean {
+  const value = parseIPv4(host);
+  if (value === null) return false;
+  return PRIVATE_IPV4_RANGES.some(({ network, mask }) => ((value & mask) >>> 0) === network);
+}
+
+function isPrivateIPv6(host: string): boolean {
+  if (host === '::' || host === '::1') return true;
+  const groups = parseIPv6Groups(host);
+  if (!groups) return false;
+  const g0 = groups[0];
+  return (
+    (g0 & 0xffc0) === 0xfe80 || // fe80::/10 link-local
+    (g0 & 0xffc0) === 0xfec0 || // fec0::/10 site-local (deprecated)
+    (g0 & 0xfe00) === 0xfc00 || // fc00::/7 unique local
+    (g0 & 0xff00) === 0xff00 || // ff00::/8 multicast
+    (g0 === 0x2001 && groups[1] === 0) || // 2001::/32 Teredo
+    (g0 === 0x2001 && groups[1] === 0x0db8) || // 2001:db8::/32 documentation
+    (g0 === 0x0064 && groups[1] === 0xff9b && groups[2] === 0x0001) || // 64:ff9b:1::/48 local NAT64
+    (g0 === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) // 100::/64 discard
+  );
 }
 
 function matchesHostPattern(hostname: string, pattern: string): boolean {
@@ -107,29 +202,16 @@ function matchesHostPattern(hostname: string, pattern: string): boolean {
 }
 
 /**
- * Check if an IP address is private or reserved
+ * Check if an IP address is private or reserved.
+ *
+ * Covers RFC 1918, loopback, link-local, CGNAT, documentation/benchmark nets, multicast,
+ * reserved/broadcast, IPv6 ULA/link-local/site-local/multicast/Teredo/documentation, and decodes
+ * IPv4 embedded in IPv4-mapped, IPv4-compatible, NAT64 (64:ff9b::/96) and 6to4 (2002::/16)
+ * addresses. Hostnames (non-IP literals) always return false: DNS is NOT resolved here.
  */
 export function isPrivateIP(ip: string): boolean {
   const clean = normalizeHostname(ip);
-
-  const privateRanges = [
-    /^10\./, // 10.0.0.0/8
-    /^172\.(1[6-9]|2[0-9]|3[0-1])\./, // 172.16.0.0/12
-    /^192\.168\./, // 192.168.0.0/16
-    /^127\./, // 127.0.0.0/8 (loopback)
-    /^169\.254\./, // 169.254.0.0/16 (link-local / cloud metadata)
-    /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./, // 100.64.0.0/10 (CGNAT)
-    /^0\./, // 0.0.0.0/8
-    /^2(2[4-9]|3[0-9])\./, // 224.0.0.0/4 (IPv4 multicast)
-    /^2(4[0-9]|5[0-5])\./, // 240.0.0.0/4 (IPv4 reserved)
-    /^::1$/, // IPv6 loopback
-    /^::$/, // IPv6 unspecified
-    /^fe[89ab][0-9a-f]:/i, // IPv6 link-local fe80::/10
-    /^f[cd][0-9a-f]{2}:/i, // IPv6 unique local fc00::/7
-    /^ff[0-9a-f]{2}:/i // IPv6 multicast ff00::/8
-  ];
-
-  return privateRanges.some((range) => range.test(clean));
+  return isPrivateIPv4(clean) || isPrivateIPv6(clean);
 }
 
 /**
@@ -249,8 +331,76 @@ export function blockDangerousHeaders(headers: Headers): Headers {
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 const CROSS_ORIGIN_STRIP_HEADERS = ['authorization', 'cookie', 'proxy-authorization'];
 
+function isIPLiteral(hostname: string): boolean {
+  const normalized = normalizeHostname(hostname);
+  return parseIPv4(normalized) !== null || parseIPv6Groups(normalized) !== null || normalized === '::';
+}
+
 /**
- * Create SSRF protection middleware with per-hop redirect validation
+ * Resolve a hostname with the user-supplied hook and verify every address.
+ */
+async function assertResolvedAddressesSafe(url: string, options: SecurityOptions): Promise<void> {
+  if (!options.resolveHost) return;
+  const hostname = normalizeHostname(new URL(url).hostname);
+  if (isIPLiteral(hostname)) return;
+
+  let addresses: string[];
+  try {
+    addresses = await options.resolveHost(hostname);
+  } catch (error) {
+    throw reportViolation(options, {
+      type: 'ssrf',
+      message: `SSRF protection: DNS resolution failed for ${hostname}: ${(error as Error)?.message ?? error}`,
+      url
+    });
+  }
+
+  if (!Array.isArray(addresses) || addresses.length === 0) {
+    throw reportViolation(options, {
+      type: 'ssrf',
+      message: `SSRF protection: ${hostname} did not resolve to any address`,
+      url
+    });
+  }
+
+  for (const address of addresses) {
+    if (
+      (!options.allowPrivateIPs && isPrivateIP(address)) ||
+      (!options.allowLocalhost && isLocalhost(address))
+    ) {
+      throw reportViolation(options, {
+        type: 'ssrf',
+        message: `SSRF protection: ${hostname} resolves to disallowed address ${address}`,
+        url
+      });
+    }
+  }
+}
+
+async function assertUrlAllowed(url: string, options: SecurityOptions, isRedirect: boolean): Promise<void> {
+  if (!validateUrlForSSRF(url, options)) {
+    throw reportViolation(options, {
+      type: 'ssrf',
+      message: isRedirect
+        ? `SSRF protection: redirect URL ${url} is not allowed`
+        : `SSRF protection: URL ${url} is not allowed`,
+      url
+    });
+  }
+  await assertResolvedAddressesSafe(url, options);
+}
+
+/**
+ * Create SSRF protection middleware with per-hop redirect validation.
+ *
+ * Every URL (initial and each redirect hop) is checked against protocol/host allow- and
+ * block-lists and private/reserved IP literals. Hostnames are only resolved when
+ * `options.resolveHost` is provided; without it, a public hostname pointing at a private address
+ * (including DNS rebinding) is NOT detected.
+ *
+ * Browsers return an opaque response for `redirect: 'manual'`, so redirect targets cannot be
+ * inspected there: such responses are rejected with a `SecurityError`. Set
+ * `validateRedirects: false` in browsers if you need redirects to be followed by the browser.
  */
 export function createSSRFProtection(options: SecurityOptions = {}): Middleware {
   const validateRedirects = options.validateRedirects !== false;
@@ -262,15 +412,7 @@ export function createSSRFProtection(options: SecurityOptions = {}): Middleware 
     const initialReq = ctx.req;
     const initialUrl = initialReq.url;
 
-    if (!validateUrlForSSRF(initialUrl, options)) {
-      options.onSecurityViolation?.({
-        type: 'ssrf',
-        message: `SSRF protection: URL ${initialUrl} is not allowed`,
-        url: initialUrl,
-        timestamp: Date.now()
-      });
-      throw new Error(`SSRF protection: URL ${initialUrl} is not allowed`);
-    }
+    await assertUrlAllowed(initialUrl, options, false);
 
     if (!validateRedirects) {
       await next();
@@ -293,6 +435,16 @@ export function createSSRFProtection(options: SecurityOptions = {}): Middleware 
       await next();
 
       const res = ctx.res ?? ctx.response;
+      if (res && res.type === 'opaqueredirect') {
+        throw reportViolation(options, {
+          type: 'redirect',
+          message:
+            'SSRF protection: received an opaque redirect. Browsers do not expose redirect targets ' +
+            'for redirect: "manual", so the redirect cannot be validated. Use validateRedirects: false ' +
+            'in browsers or perform the request server-side.',
+          url: currentReq.url
+        });
+      }
       if (!res || !REDIRECT_STATUSES.has(res.status)) {
         return;
       }
@@ -303,36 +455,31 @@ export function createSSRFProtection(options: SecurityOptions = {}): Middleware 
       }
 
       if (redirectCount >= maxRedirects) {
-        options.onSecurityViolation?.({
+        throw reportViolation(options, {
           type: 'redirect',
-          message: `SSRF protection: exceeded maximum redirects (${maxRedirects})`,
-          url: currentReq.url,
-          timestamp: Date.now()
+          message: `SSRF protection: Maximum redirects (${maxRedirects}) exceeded`,
+          url: currentReq.url
         });
-        throw new Error(`Maximum redirects (${maxRedirects}) exceeded`);
       }
 
       let nextUrl: string;
       try {
         nextUrl = new URL(location, currentReq.url).toString();
       } catch {
-        options.onSecurityViolation?.({
+        throw reportViolation(options, {
           type: 'redirect',
           message: `Invalid redirect location: ${location}`,
-          url: currentReq.url,
-          timestamp: Date.now()
+          url: currentReq.url
         });
-        throw new Error(`Invalid redirect location: ${location}`);
       }
 
-      if (!validateUrlForSSRF(nextUrl, options)) {
-        options.onSecurityViolation?.({
-          type: 'ssrf',
-          message: `SSRF protection: redirect URL ${nextUrl} is not allowed`,
-          url: nextUrl,
-          timestamp: Date.now()
-        });
-        throw new Error(`SSRF protection: redirect URL ${nextUrl} is not allowed`);
+      await assertUrlAllowed(nextUrl, options, true);
+
+      // Release the redirect response body before following
+      try {
+        await res.body?.cancel();
+      } catch {
+        // ignore
       }
 
       redirectCount++;
@@ -348,8 +495,9 @@ export function createSSRFProtection(options: SecurityOptions = {}): Middleware 
             : currentMethod;
       const preserveBody = !shouldSwitchToGet && nextMethod !== 'GET' && nextMethod !== 'HEAD';
 
+      const isCrossOrigin = new URL(currentReq.url).origin !== new URL(nextUrl).origin;
       const nextHeaders = new Headers(currentReq.headers);
-      if (new URL(currentReq.url).origin !== new URL(nextUrl).origin) {
+      if (isCrossOrigin) {
         for (const headerName of CROSS_ORIGIN_STRIP_HEADERS) {
           nextHeaders.delete(headerName);
         }
@@ -367,7 +515,6 @@ export function createSSRFProtection(options: SecurityOptions = {}): Middleware 
         nextBody = cachedBodyBuffer;
       }
 
-      const isCrossOrigin = new URL(currentReq.url).origin !== new URL(nextUrl).origin;
       const nextCredentials: RequestCredentials | undefined =
         currentReq.credentials === 'include' && isCrossOrigin
           ? 'omit'
@@ -393,8 +540,153 @@ export function createSSRFProtection(options: SecurityOptions = {}): Middleware 
 }
 
 /**
+ * Wrap a response so that reading more than `maxBytes` errors the body stream with a SecurityError.
+ */
+function limitResponseBody(
+  res: Response,
+  maxBytes: number,
+  options: SecurityOptions,
+  url: string
+): Response {
+  const contentLength = res.headers.get('content-length');
+  if (contentLength && parseInt(contentLength, 10) > maxBytes) {
+    throw reportViolation(options, {
+      type: 'size',
+      message: `Response size ${contentLength} exceeds maximum allowed size of ${maxBytes} bytes`,
+      url
+    });
+  }
+  if (!res.body) return res;
+
+  let total = 0;
+  const limiter = new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      total += chunk.byteLength;
+      if (total > maxBytes) {
+        controller.error(
+          reportViolation(options, {
+            type: 'size',
+            message: `Response size exceeds maximum allowed size of ${maxBytes} bytes`,
+            url
+          })
+        );
+        return;
+      }
+      controller.enqueue(chunk);
+    }
+  });
+
+  return new Response(res.body.pipeThrough(limiter), {
+    status: res.status,
+    statusText: res.statusText,
+    headers: res.headers
+  });
+}
+
+/**
+ * Request/response guards used by `createSafeClient`: blocked headers, request/response size
+ * limits, per-host sliding-window rate limiting and custom validators.
+ */
+export function createSecurityGuards(options: SecurityOptions = {}): Middleware {
+  const blocked = (options.blockedHeaders ?? []).map((h) => h.toLowerCase());
+  const sizeLimits = [options.maxRequestSize, options.maxBodySize].filter(
+    (v): v is number => typeof v === 'number' && v >= 0
+  );
+  const maxRequestSize = sizeLimits.length > 0 ? Math.min(...sizeLimits) : undefined;
+  const maxResponseSize = options.maxResponseSize;
+  const rateLimitWindow = options.rateLimitWindow ?? 60000;
+  const rateLimitMax = options.rateLimitMax ?? 100;
+  const rateLimitStore = new Map<string, number[]>();
+
+  return async (ctx: Context, next: () => Promise<void>) => {
+    const url = ctx.req.url;
+
+    if (blocked.length > 0) {
+      const headers = new Headers(ctx.req.headers);
+      const removed: string[] = [];
+      for (const name of blocked) {
+        if (headers.has(name)) {
+          headers.delete(name);
+          removed.push(name);
+        }
+      }
+      if (removed.length > 0) {
+        options.onSecurityViolation?.({
+          type: 'header',
+          message: `Blocked headers removed: ${removed.join(', ')}`,
+          url,
+          timestamp: Date.now()
+        });
+        const updated = new Request(ctx.req, { headers });
+        ctx.req = updated;
+        ctx.request = updated;
+      }
+    }
+
+    if (maxRequestSize !== undefined) {
+      const size = getRequestSize(ctx.req);
+      if (size > maxRequestSize) {
+        throw reportViolation(options, {
+          type: 'size',
+          message: `Request size ${size} exceeds maximum allowed size of ${maxRequestSize} bytes`,
+          url
+        });
+      }
+    }
+
+    if (options.enableRateLimiting) {
+      let key = 'unknown';
+      try {
+        key = new URL(url).host;
+      } catch {
+        // keep default key
+      }
+      const now = Date.now();
+      const timestamps = (rateLimitStore.get(key) ?? []).filter((t) => now - t < rateLimitWindow);
+      if (timestamps.length >= rateLimitMax) {
+        rateLimitStore.set(key, timestamps);
+        const retryAfter = Math.max(0, rateLimitWindow - (now - timestamps[0]));
+        const message = `Rate limit exceeded: ${rateLimitMax} requests per ${rateLimitWindow}ms for ${key}`;
+        options.onSecurityViolation?.({ type: 'rate_limit', message, url, timestamp: now });
+        throw new RateLimitError(message, ctx.req, undefined, retryAfter, rateLimitMax, 0);
+      }
+      timestamps.push(now);
+      rateLimitStore.set(key, timestamps);
+      if (rateLimitStore.size > 1000) {
+        for (const [k, ts] of rateLimitStore) {
+          if (ts.length === 0 || now - ts[ts.length - 1] >= rateLimitWindow) rateLimitStore.delete(k);
+        }
+      }
+    }
+
+    for (const validator of options.customValidators ?? []) {
+      if (!(await validator(ctx))) {
+        throw reportViolation(options, {
+          type: 'validator',
+          message: `Security: request to ${url} rejected by custom validator`,
+          url
+        });
+      }
+    }
+
+    await next();
+
+    const res = ctx.res ?? ctx.response;
+    if (res && maxResponseSize !== undefined && maxResponseSize >= 0) {
+      const limited = limitResponseBody(res, maxResponseSize, options, ctx.req.url);
+      ctx.res = limited;
+      ctx.response = limited;
+    }
+  };
+}
+
+/**
  * Create an SSRF-safe HTTP client with redirect-hop validation enabled out of the box.
  * Ideal for AI agent `fetch_url` tools, webhook dispatchers, and server-side fetchers.
+ *
+ * Without `resolveHost`, only IP-literal hostnames are checked against private ranges; there is no
+ * DNS-rebinding protection. Supply `resolveHost` (e.g. using `dns.promises.lookup`) to check every
+ * resolved address.
  */
 export function createSafeClient(options: SafeClientOptions = {}): Client {
   const {
@@ -414,6 +706,7 @@ export function createSafeClient(options: SafeClientOptions = {}): Client {
     rateLimitMax,
     onSecurityViolation,
     customValidators,
+    resolveHost,
     security,
     plugins = [],
     ...clientOptions
@@ -438,18 +731,27 @@ export function createSafeClient(options: SafeClientOptions = {}): Client {
     ...(rateLimitMax !== undefined ? { rateLimitMax } : {}),
     ...(onSecurityViolation !== undefined ? { onSecurityViolation } : {}),
     ...(customValidators !== undefined ? { customValidators } : {}),
+    ...(resolveHost !== undefined ? { resolveHost } : {}),
     ...security
   };
 
   return createClient({
     ...clientOptions,
     maxRedirects: securityOptions.maxRedirects,
-    plugins: [createSSRFProtection(securityOptions), ...plugins]
+    plugins: [
+      createSecurityGuards(securityOptions),
+      createSSRFProtection(securityOptions),
+      ...plugins
+    ]
   });
 }
 
 /**
- * Create redirect security middleware
+ * Strip spoofable / sensitive headers (Host, Origin, Referer, User-Agent, X-Forwarded-*,
+ * X-Real-IP, X-Requested-With, X-CSRF-Token, X-XSRF-Token) from the outgoing request.
+ *
+ * NOTE: despite its historical name this middleware does NOT validate redirects. Use
+ * `createSSRFProtection` (or `createSafeClient`) for per-hop redirect validation.
  */
 export function createRedirectSecurity(_options: SecurityOptions = {}): Middleware {
   return async (ctx: Context, next: () => Promise<void>) => {
@@ -465,19 +767,22 @@ export function createRedirectSecurity(_options: SecurityOptions = {}): Middlewa
 }
 
 /**
- * Create security middleware
+ * Create security middleware: validates the request URL (SSRF rules, optional DNS check) and
+ * strips hop-by-hop headers.
+ *
+ * NOTE: only the initial URL is validated; redirects are followed by fetch without validation.
+ * Use `createSSRFProtection` / `createSafeClient` for per-hop redirect validation.
  */
 export function createSecurityMiddleware(options: SecurityOptions = {}): Middleware {
   return async (ctx: Context, next: () => Promise<void>) => {
     if (!validateUrlForSSRF(ctx.req.url, options)) {
-      options.onSecurityViolation?.({
+      throw reportViolation(options, {
         type: 'ssrf',
         message: `Security: URL ${ctx.req.url} is not allowed`,
-        url: ctx.req.url,
-        timestamp: Date.now()
+        url: ctx.req.url
       });
-      throw new Error(`Security: URL ${ctx.req.url} is not allowed`);
     }
+    await assertResolvedAddressesSafe(ctx.req.url, options);
 
     const cleanedHeaders = cleanHopByHopHeaders(ctx.req.headers);
     const updatedReq = new Request(ctx.req, { headers: cleanedHeaders });
@@ -495,9 +800,9 @@ export function sanitizeHeaders(headers: Headers): Headers {
   const sanitized = new Headers();
 
   for (const [key, value] of headers.entries()) {
-    // eslint-disable-next-line no-control-regex
+     
     const sanitizedKey = key.replace(/[\x00-\x1F\x7F]/g, '');
-    // eslint-disable-next-line no-control-regex
+     
     const sanitizedValue = value.replace(/[\x00-\x1F\x7F]/g, '');
 
     if (sanitizedKey && sanitizedValue) {
@@ -531,7 +836,11 @@ export function validateRequestSize(
 export function createRequestSizeValidation(maxSize: number = 10 * 1024 * 1024): Middleware {
   return async (ctx: Context, next: () => Promise<void>) => {
     if (!validateRequestSize(ctx.req, maxSize)) {
-      throw new Error(`Request size exceeds maximum allowed size of ${maxSize} bytes`);
+      throw new SecurityError(
+        `Request size exceeds maximum allowed size of ${maxSize} bytes`,
+        'size',
+        ctx.req.url
+      );
     }
 
     await next();
@@ -563,7 +872,11 @@ export function createResponseSizeValidation(maxSize: number = 50 * 1024 * 1024)
     await next();
 
     if (ctx.res && !validateResponseSize(ctx.res, maxSize)) {
-      throw new Error(`Response size exceeds maximum allowed size of ${maxSize} bytes`);
+      throw new SecurityError(
+        `Response size exceeds maximum allowed size of ${maxSize} bytes`,
+        'size',
+        ctx.req.url
+      );
     }
   };
 }
@@ -574,11 +887,20 @@ export function createResponseSizeValidation(maxSize: number = 50 * 1024 * 1024)
 export function createComprehensiveSecurity(options: SecurityOptions = {}): Middleware {
   return async (ctx: Context, next: () => Promise<void>) => {
     if (!validateUrlForSSRF(ctx.req.url, options)) {
-      throw new Error(`Security: URL ${ctx.req.url} is not allowed`);
+      throw reportViolation(options, {
+        type: 'ssrf',
+        message: `Security: URL ${ctx.req.url} is not allowed`,
+        url: ctx.req.url
+      });
     }
+    await assertResolvedAddressesSafe(ctx.req.url, options);
 
     if (options.maxRequestSize && !validateRequestSize(ctx.req, options.maxRequestSize)) {
-      throw new Error('Request size exceeds maximum allowed size');
+      throw reportViolation(options, {
+        type: 'size',
+        message: 'Request size exceeds maximum allowed size',
+        url: ctx.req.url
+      });
     }
 
     const sanitizedHeaders = sanitizeHeaders(ctx.req.headers);
@@ -595,7 +917,11 @@ export function createComprehensiveSecurity(options: SecurityOptions = {}): Midd
       options.maxResponseSize &&
       !validateResponseSize(ctx.res, options.maxResponseSize)
     ) {
-      throw new Error('Response size exceeds maximum allowed size');
+      throw reportViolation(options, {
+        type: 'size',
+        message: 'Response size exceeds maximum allowed size',
+        url: ctx.req.url
+      });
     }
   };
 }
@@ -613,7 +939,7 @@ export function createEnhancedSecurity(options: SecurityOptions = {}): Middlewar
   } = options;
 
   const rateLimitStore = new Map<string, number[]>();
-  const comprehensiveSecurity = createComprehensiveSecurity(securityOptions);
+  const comprehensiveSecurity = createComprehensiveSecurity({ ...securityOptions, onSecurityViolation });
 
   return async (ctx: Context, next: () => Promise<void>) => {
     if (enableRateLimiting) {
@@ -646,7 +972,15 @@ export function createEnhancedSecurity(options: SecurityOptions = {}): Middlewar
         };
 
         onSecurityViolation?.(violation);
-        throw new Error(violation.message);
+        const retryAfter = Math.max(0, rateLimitWindow - (now - validRequests[0]));
+        throw new RateLimitError(
+          violation.message,
+          ctx.req,
+          undefined,
+          retryAfter,
+          rateLimitMax,
+          0
+        );
       }
 
       validRequests.push(now);

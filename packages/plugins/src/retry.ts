@@ -4,11 +4,18 @@
 
 import {
   isAbortError,
+  isTimeoutError,
   parseRetryAfter,
   sleep,
+  calculateBackoffDelay,
+  createAttemptSignal,
+  registerRequestBody,
+  getRegisteredRequestBody,
+  TimeoutError,
   type Middleware,
   type RetryOptions,
-  type HttpMethod
+  type HttpMethod,
+  type Context
 } from '@advanced-client-fetch/core';
 
 export interface RetryPluginOptions extends RetryOptions {
@@ -31,88 +38,162 @@ const DEFAULT_OPTIONS = {
   factor: 2,
   jitter: true,
   respectRetryAfter: true,
+  retryAfterCap: undefined as number | undefined,
+  timeoutPerAttempt: undefined as number | undefined,
+  totalTimeout: undefined as number | undefined,
   retryStatusCodes: DEFAULT_RETRY_STATUS_CODES,
   retryOn: (error: any) =>
     error?.code === 'NETWORK_ERROR' ||
+    isTimeoutError(error) ||
     (typeof error?.status === 'number' && error.status >= 500),
-  onRetry: () => {}
+  onRetry: (() => {}) as NonNullable<RetryOptions['onRetry']>
 };
 
-function computeDelay(
-  attempt: number,
-  config: typeof DEFAULT_OPTIONS,
-  response?: Response
-): number {
+type ResolvedRetryConfig = typeof DEFAULT_OPTIONS & RetryPluginOptions;
+
+/**
+ * Compute the delay before the next attempt.
+ * Uses the core `calculateBackoffDelay` (exponential backoff, full jitter when `jitter` is on).
+ * A `Retry-After` header is honoured up to `retryAfterCap` (default: `maxDelay`).
+ */
+function computeDelay(attempt: number, config: ResolvedRetryConfig, response?: Response): number {
   if (config.respectRetryAfter && response) {
     const header = response.headers.get('retry-after');
     if (header) {
       const parsed = parseRetryAfter(header);
       if (Number.isFinite(parsed) && parsed >= 0) {
-        return Math.min(parsed, config.maxDelay);
+        return Math.min(parsed, config.retryAfterCap ?? config.maxDelay);
       }
     }
   }
 
-  const baseDelay = config.minDelay * Math.pow(config.factor, attempt - 1);
-  const jitter = config.jitter ? Math.random() * 0.1 * baseDelay : 0;
-  return Math.min(baseDelay + jitter, config.maxDelay);
+  return calculateBackoffDelay(
+    attempt,
+    config.minDelay,
+    config.maxDelay,
+    config.factor,
+    config.jitter
+  );
+}
+
+function resolvePerRequestConfig(
+  ctx: Context,
+  base: ResolvedRetryConfig
+): ResolvedRetryConfig | false {
+  const override = ctx.meta?.retry;
+  if (override === false) return false;
+  if (override && typeof override === 'object') {
+    return { ...base, ...override } as ResolvedRetryConfig;
+  }
+  return base;
 }
 
 /**
- * Create retry middleware
+ * Create retry middleware.
+ *
+ * Every attempt sends a fresh clone of the original request, so requests with bodies (e.g. POST
+ * via `retryAll`) can be replayed. Per-request overrides are read from `ctx.meta.retry`
+ * (`RequestOptions.retry`): `false` disables retries, an object overrides options.
  */
 export function retry(options: RetryPluginOptions = {}): Middleware {
-  const config = { ...DEFAULT_OPTIONS, ...options } as typeof DEFAULT_OPTIONS &
-    RetryPluginOptions;
+  const baseConfig = { ...DEFAULT_OPTIONS, ...options } as ResolvedRetryConfig;
 
-  if (!config.enabled) {
+  if (!baseConfig.enabled) {
     return async (_ctx, next) => next();
   }
 
   return async (ctx, next) => {
+    const config = resolvePerRequestConfig(ctx, baseConfig);
+    if (!config || config.enabled === false) {
+      return next();
+    }
+
     const method = (ctx.req.method || 'GET').toUpperCase() as HttpMethod;
     if (!config.methods.includes(method)) {
       return next();
     }
 
-    const maxAttempts = config.retries + 1;
+    const maxAttempts = Math.max(0, config.retries) + 1;
+    const template = ctx.req;
+    const templateBody = getRegisteredRequestBody(template);
+    const outerSignal = ctx.signal;
+    const deadline =
+      config.totalTimeout && config.totalTimeout > 0 ? Date.now() + config.totalTimeout : undefined;
     let attempt = 0;
 
+    const remainingTime = () => (deadline === undefined ? Infinity : deadline - Date.now());
+
     while (attempt < maxAttempts) {
-      if (ctx.signal?.aborted) {
-        throw ctx.signal.reason instanceof Error
-          ? ctx.signal.reason
+      if (outerSignal?.aborted) {
+        throw outerSignal.reason instanceof Error
+          ? outerSignal.reason
           : new Error('Request aborted');
       }
 
       attempt++;
       ctx.retryCount = attempt - 1;
 
+      // Fresh request for every attempt: a request body can only be read once.
+      const attemptReq = template.clone();
+      if (templateBody !== undefined) registerRequestBody(attemptReq, templateBody);
+
+      const perAttemptMs = Math.min(
+        config.timeoutPerAttempt && config.timeoutPerAttempt > 0
+          ? config.timeoutPerAttempt
+          : Infinity,
+        remainingTime()
+      );
+      let attemptSignal: (AbortSignal & { cleanup: () => void }) | undefined;
+      if (Number.isFinite(perAttemptMs)) {
+        if (perAttemptMs <= 0) {
+          throw new TimeoutError(config.totalTimeout ?? 0, outerSignal);
+        }
+        attemptSignal = createAttemptSignal(outerSignal, perAttemptMs);
+        ctx.signal = attemptSignal;
+        ctx.req = new Request(attemptReq, { signal: attemptSignal });
+        if (templateBody !== undefined) registerRequestBody(ctx.req, templateBody);
+      } else {
+        ctx.req = attemptReq;
+      }
+      ctx.request = ctx.req;
+
       try {
         ctx.res = undefined;
         ctx.response = undefined;
-        await next();
+        try {
+          await next();
+        } catch (error) {
+          // Attempt-level timeout (outer signal still alive) -> typed, retryable TimeoutError
+          if (attemptSignal?.aborted && !outerSignal?.aborted) {
+            throw new TimeoutError(perAttemptMs, attemptSignal);
+          }
+          throw error;
+        }
 
         const res = (ctx.res ?? ctx.response) as Response | undefined;
-        if (
-          res &&
-          config.retryStatusCodes.includes(res.status) &&
-          attempt < maxAttempts
-        ) {
+        if (res && config.retryStatusCodes.includes(res.status) && attempt < maxAttempts) {
           const delay = computeDelay(attempt, config, res);
-          config.onRetry({
-            attempt,
-            delay,
-            error: new Error(`HTTP ${res.status}`),
-            totalAttempts: maxAttempts
-          } as any);
-          await sleep(delay, ctx.signal);
-          continue;
+          if (delay < remainingTime()) {
+            config.onRetry({
+              attempt,
+              delay,
+              response: res,
+              error: new Error(`HTTP ${res.status}`),
+              totalAttempts: maxAttempts
+            });
+            try {
+              await res.body?.cancel();
+            } catch {
+              // ignore
+            }
+            await sleep(delay, outerSignal);
+            continue;
+          }
         }
 
         return;
       } catch (error) {
-        if (isAbortError(error) || ctx.signal?.aborted) {
+        if (outerSignal?.aborted || (isAbortError(error) && !isTimeoutError(error))) {
           throw error;
         }
 
@@ -121,14 +202,20 @@ export function retry(options: RetryPluginOptions = {}): Middleware {
         }
 
         const delay = computeDelay(attempt, config);
+        if (delay >= remainingTime()) {
+          throw error;
+        }
         config.onRetry({
           attempt,
           delay,
           error: error as Error,
           totalAttempts: maxAttempts
-        } as any);
+        });
 
-        await sleep(delay, ctx.signal);
+        await sleep(delay, outerSignal);
+      } finally {
+        attemptSignal?.cleanup();
+        ctx.signal = outerSignal;
       }
     }
   };

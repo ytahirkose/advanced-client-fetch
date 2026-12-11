@@ -3,9 +3,58 @@
  */
 
 import type { AbortSignal } from './types';
+import { TimeoutError } from './errors';
 
 /**
- * Combine multiple abort signals into one
+ * Combine multiple abort signals into one and get a `cleanup()` that detaches every listener that
+ * was added to the source signals. Always call `cleanup()` once the combined signal is no longer
+ * needed, otherwise long-lived source signals keep a reference to it.
+ */
+export function combineSignalsWithCleanup(
+  ...signals: (AbortSignal | undefined)[]
+): { signal: AbortSignal; cleanup: () => void } {
+  const validSignals = signals.filter((signal): signal is AbortSignal => !!signal);
+
+  if (validSignals.length === 0) {
+    return { signal: new AbortController().signal, cleanup: () => {} };
+  }
+
+  if (validSignals.length === 1) {
+    return { signal: validSignals[0], cleanup: () => {} };
+  }
+
+  const controller = new AbortController();
+  const listeners: Array<[AbortSignal, () => void]> = [];
+  const cleanup = () => {
+    for (const [signal, listener] of listeners) {
+      signal.removeEventListener('abort', listener);
+    }
+    listeners.length = 0;
+  };
+
+  for (const signal of validSignals) {
+    if (signal.aborted) {
+      cleanup();
+      controller.abort(signal.reason);
+      return { signal: controller.signal, cleanup };
+    }
+    const listener = () => {
+      cleanup();
+      controller.abort(signal.reason);
+    };
+    signal.addEventListener('abort', listener, { once: true });
+    listeners.push([signal, listener]);
+  }
+
+  return { signal: controller.signal, cleanup };
+}
+
+/**
+ * Combine multiple abort signals into one.
+ *
+ * Uses `AbortSignal.any` when available (listeners are garbage-collected with the combined
+ * signal). Otherwise falls back to manual listeners which are removed as soon as any source
+ * aborts; prefer {@link combineSignalsWithCleanup} for long-lived source signals on old runtimes.
  */
 export function combineSignals(...signals: (AbortSignal | undefined)[]): AbortSignal {
   const validSignals = signals.filter((signal): signal is AbortSignal => !!signal);
@@ -18,24 +67,12 @@ export function combineSignals(...signals: (AbortSignal | undefined)[]): AbortSi
     return validSignals[0];
   }
 
-  const controller = new AbortController();
-
-  for (const signal of validSignals) {
-    if (signal.aborted) {
-      controller.abort(signal.reason);
-      break;
-    }
-
-    signal.addEventListener(
-      'abort',
-      () => {
-        controller.abort(signal.reason);
-      },
-      { once: true }
-    );
+  const anyFn = (AbortSignal as any).any as ((s: AbortSignal[]) => AbortSignal) | undefined;
+  if (typeof anyFn === 'function') {
+    return anyFn.call(AbortSignal, validSignals);
   }
 
-  return controller.signal;
+  return combineSignalsWithCleanup(...validSignals).signal;
 }
 
 /**
@@ -51,7 +88,7 @@ export function combineTimeoutAndSignal(
 
   const controller = new AbortController();
   const timeoutId = setTimeout(
-    () => controller.abort(new Error(`Request timeout after ${timeout}ms`)),
+    () => controller.abort(new TimeoutError(timeout, controller.signal)),
     timeout
   );
   if (typeof (timeoutId as any).unref === 'function') {
@@ -90,7 +127,7 @@ export function combineTimeoutAndSignal(
 export function createTimeoutSignal(timeout: number): AbortSignal {
   const controller = new AbortController();
   const id = setTimeout(
-    () => controller.abort(new Error(`Request timeout after ${timeout}ms`)),
+    () => controller.abort(new TimeoutError(timeout, controller.signal)),
     timeout
   );
   if (typeof (id as any).unref === 'function') {

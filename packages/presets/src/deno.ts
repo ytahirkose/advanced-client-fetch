@@ -3,7 +3,7 @@
  * Optimized for Deno runtime
  */
 
-import { createClient, type Client, type ClientOptions, type Middleware } from '@advanced-client-fetch/core';
+import { createClient, VERSION, type Client, type ClientOptions, type Middleware } from '@advanced-client-fetch/core';
 import {
   retry,
   timeout,
@@ -42,7 +42,7 @@ export function createDenoClient(options: DenoPresetOptions = {}): Client {
 
   // Set default headers
   const defaultHeaders = {
-    'User-Agent': 'advanced-client-fetch-deno/1.0.0',
+    'User-Agent': `advanced-client-fetch-deno/${VERSION}`,
     ...(clientOptions as any).headers,
   };
 
@@ -67,7 +67,7 @@ export function createDenoClient(options: DenoPresetOptions = {}): Client {
   // Add deduplication middleware
   if (dedupeOptions) {
     const dedupeConfig = typeof dedupeOptions === 'boolean'
-      ? { maxAge: 30000 }
+      ? {}
       : dedupeOptions;
     denoMiddleware.push(dedupe(dedupeConfig));
   }
@@ -124,7 +124,7 @@ export function createDenoDeployClient(options: DenoPresetOptions = {}): Client 
   return createDenoClient({
     ...options,
     headers: {
-      'User-Agent': 'advanced-client-fetch-deno/deploy/1.0.0',
+      'User-Agent': `advanced-client-fetch-deno/deploy/${VERSION}`,
       ...(options as any).headers,
     },
   } as any);
@@ -137,7 +137,7 @@ export function createDenoCLIClient(options: DenoPresetOptions = {}): Client {
   return createDenoClient({
     ...options,
     headers: {
-      'User-Agent': 'advanced-client-fetch-deno/cli/1.0.0',
+      'User-Agent': `advanced-client-fetch-deno/cli/${VERSION}`,
       ...(options as any).headers,
     },
   } as any);
@@ -150,7 +150,7 @@ export function createDenoFreshClient(options: DenoPresetOptions = {}): Client {
   return createDenoClient({
     ...options,
     headers: {
-      'User-Agent': 'advanced-client-fetch-deno/fresh/1.0.0',
+      'User-Agent': `advanced-client-fetch-deno/fresh/${VERSION}`,
       ...(options as any).headers,
     },
   } as any);
@@ -163,7 +163,7 @@ export function createDenoOakClient(options: DenoPresetOptions = {}): Client {
   return createDenoClient({
     ...options,
     headers: {
-      'User-Agent': 'advanced-client-fetch-deno/oak/1.0.0',
+      'User-Agent': `advanced-client-fetch-deno/oak/${VERSION}`,
       ...(options as any).headers,
     },
   } as any);
@@ -176,7 +176,7 @@ export function createDenoHonoClient(options: DenoPresetOptions = {}): Client {
   return createDenoClient({
     ...options,
     headers: {
-      'User-Agent': 'advanced-client-fetch-deno/hono/1.0.0',
+      'User-Agent': `advanced-client-fetch-deno/hono/${VERSION}`,
       ...(options as any).headers,
     },
   } as any);

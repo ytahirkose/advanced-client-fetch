@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { createAxiosAdapter } from '../index';
 
 describe('advanced-client-fetch-axios-adapter', () => {
@@ -45,7 +45,7 @@ describe('advanced-client-fetch-axios-adapter', () => {
     let capturedStatus: number | undefined;
     api.interceptors.response.use(undefined, (err) => {
       capturedStatus = err.response?.status;
-      return err;
+      return Promise.reject(err);
     });
 
     await expect(api.get('/missing')).rejects.toMatchObject({
@@ -74,7 +74,7 @@ describe('advanced-client-fetch-axios-adapter', () => {
     await expect(
       api.get('/cancel', { cancelToken: source.token })
     ).rejects.toMatchObject({
-      code: 'ABORTED',
+      code: 'ERR_CANCELED',
       isAxiosError: true
     });
   });
@@ -86,5 +86,146 @@ describe('advanced-client-fetch-axios-adapter', () => {
     expect(api.defaults.baseURL).toBe('https://a.example.com');
     expect(child.defaults.baseURL).toBe('https://b.example.com');
     expect(child.defaults.timeout).toBe(5000);
+  });
+
+  it('exposes parsed error response data/headers and axios error codes', async () => {
+    const api = createAxiosAdapter({
+      baseURL: 'https://api.example.com',
+      transport: async (req) => {
+        if (req.url.endsWith('/bad')) {
+          return new Response(JSON.stringify({ error: 'invalid' }), {
+            status: 422,
+            headers: { 'content-type': 'application/json', 'x-trace': 't1' }
+          });
+        }
+        if (req.url.endsWith('/boom')) {
+          return new Response('oops', { status: 503 });
+        }
+        throw new TypeError('fetch failed');
+      }
+    });
+
+    await expect(api.get('/bad')).rejects.toMatchObject({
+      code: 'ERR_BAD_REQUEST',
+      status: 422,
+      response: { status: 422, data: { error: 'invalid' }, headers: { 'x-trace': 't1' } }
+    });
+    await expect(api.get('/boom')).rejects.toMatchObject({
+      code: 'ERR_BAD_RESPONSE',
+      response: { data: 'oops' }
+    });
+    await expect(api.get('/net')).rejects.toMatchObject({ code: 'ERR_NETWORK' });
+  });
+
+  it('maps timeouts to ECONNABORTED', async () => {
+    const api = createAxiosAdapter({
+      transport: (req) =>
+        new Promise((_resolve, reject) => {
+          req.signal.addEventListener('abort', () => reject(req.signal.reason));
+        })
+    });
+    await expect(api.get('https://api.example.com/slow', { timeout: 10 })).rejects.toMatchObject({
+      code: 'ECONNABORTED'
+    });
+  });
+
+  it('runs request interceptors in reverse order, calls onRejected, and lets response onRejected recover', async () => {
+    const order: string[] = [];
+    const api = createAxiosAdapter({
+      baseURL: 'https://api.example.com',
+      transport: async () => new Response('nope', { status: 500 })
+    });
+    api.interceptors.request.use((c) => {
+      order.push('first');
+      return c;
+    });
+    api.interceptors.request.use(
+      () => {
+        order.push('second');
+        throw new Error('interceptor failed');
+      }
+    );
+    let rejectedSeen: unknown;
+    api.interceptors.request.use(undefined, (err) => {
+      rejectedSeen = err;
+      throw err;
+    });
+    // Third interceptor runs first (reverse order) -> no error yet; second throws; first is skipped
+    await expect(api.get('/x')).rejects.toThrow('interceptor failed');
+    expect(order).toEqual(['second']);
+    expect(rejectedSeen).toBeUndefined();
+
+    const api2 = createAxiosAdapter({
+      baseURL: 'https://api.example.com',
+      transport: async () => new Response('nope', { status: 500 })
+    });
+    const seen: string[] = [];
+    api2.interceptors.request.use((c) => {
+      seen.push('A');
+      return c;
+    });
+    api2.interceptors.request.use((c) => {
+      seen.push('B');
+      return c;
+    });
+    api2.interceptors.response.use(undefined, (err) => ({ data: 'recovered', status: err.response.status }));
+    const res = await api2.get('/x');
+    expect(seen).toEqual(['B', 'A']);
+    expect(res).toEqual({ data: 'recovered', status: 500 });
+  });
+
+  it('calls request onRejected handlers of earlier-run interceptors', async () => {
+    const api = createAxiosAdapter({
+      baseURL: 'https://api.example.com',
+      transport: async () => new Response('{"ok":true}', { headers: { 'content-type': 'application/json' } })
+    });
+    const rejected = vi.fn((_err: unknown) => ({ url: 'https://api.example.com/recovered', method: 'get', headers: {} }));
+    api.interceptors.request.use(undefined, rejected); // runs second
+    api.interceptors.request.use(() => {
+      throw new Error('bad config');
+    }); // runs first
+    const res = await api.get('/x');
+    expect(rejected).toHaveBeenCalledTimes(1);
+    expect(res.data).toEqual({ ok: true });
+  });
+
+  it('honours per-request baseURL, validateStatus, auth, paramsSerializer, callable instance and mutable defaults', async () => {
+    const seen: Request[] = [];
+    const api = createAxiosAdapter({
+      baseURL: 'https://a.example.com',
+      transport: async (req) => {
+        seen.push(req);
+        return new Response('not json', { status: 404 });
+      }
+    });
+
+    api.defaults.headers = { ...api.defaults.headers, common: { 'x-default': '1' } };
+    api.defaults.timeout = 1234;
+
+    const res = await (api as any)({
+      url: '/items',
+      baseURL: 'https://b.example.com/v1/',
+      params: { a: 1 },
+      paramsSerializer: (p: Record<string, any>) => `custom=${p.a}`,
+      validateStatus: () => true,
+      auth: { username: 'user', password: 'pässword' }
+    });
+    expect(res.status).toBe(404);
+    expect(res.data).toBe('not json');
+    expect(seen[0].url).toBe('https://b.example.com/v1/items?custom=1');
+    expect(seen[0].headers.get('x-default')).toBe('1');
+    const expected =
+      'Basic ' + Buffer.from('user:pässword', 'utf8').toString('base64');
+    expect(seen[0].headers.get('authorization')).toBe(expected);
+
+    await (api as any)('/plain', { validateStatus: null });
+    expect(seen[1].url).toBe('https://a.example.com/plain');
+    expect(api.getUri({ url: '/u', params: { q: 'x y' } })).toBe('https://a.example.com/u?q=x+y');
+  });
+
+  it('reads VERSION from package.json', async () => {
+    const { readFileSync } = await import('node:fs');
+    const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+    expect(createAxiosAdapter().VERSION).toBe(pkg.version);
   });
 });

@@ -1,0 +1,408 @@
+import { describe, it, expect, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import {
+  createClient,
+  createSafeClient,
+  createSSRFProtection,
+  isPrivateIP,
+  validateUrlForSSRF,
+  SecurityError,
+  ValidationError,
+  RateLimitError,
+  CircuitBreakerError,
+  ClientError,
+  ServerError,
+  isTimeoutError,
+  normalizeBody,
+  getRequestSize,
+  registerRequestBody,
+  bodyAwareKeyGenerator,
+  defaultKeyGenerator,
+  hashKey,
+  sleep,
+  waitForRetry,
+  createAttemptSignal,
+  combineSignalsWithCleanup,
+  splitSetCookieHeader,
+  getSetCookies,
+  createCookieJar,
+  parseCookie,
+  VERSION,
+  type Middleware,
+  type SecurityViolation
+} from '../index';
+
+const json = (body: unknown, init: ResponseInit = {}) =>
+  new Response(JSON.stringify(body), {
+    ...init,
+    headers: { 'content-type': 'application/json', ...(init.headers as any) }
+  });
+
+describe('typed errors', () => {
+  it('passes BaseError subclasses thrown by middleware through unchanged', async () => {
+    const thrown = new CircuitBreakerError('Circuit breaker is open', 'open', 3);
+    const client = createClient({
+      plugins: [async () => {
+        throw thrown;
+      }],
+      transport: async () => new Response('ok')
+    });
+    await expect(client.get('https://api.example.com/x')).rejects.toBe(thrown);
+  });
+
+  it('does not re-wrap or re-classify plain middleware errors by message text', async () => {
+    const original = new Error('fetch config is broken (timeout setting)');
+    const client = createClient({
+      plugins: [async () => {
+        throw original;
+      }],
+      transport: async () => new Response('ok')
+    });
+    const err = await client.get('https://api.example.com/x').catch((e) => e);
+    expect(err).toBe(original);
+    expect(err.requestId).toMatch(/^req_/);
+  });
+
+  it('rejects invalid URLs with a ValidationError instead of a raw TypeError', async () => {
+    const onError = vi.fn();
+    const client = createClient({ transport: async () => new Response('ok') });
+    await expect(client.get('not a url', { onError })).rejects.toBeInstanceOf(ValidationError);
+    expect(onError).toHaveBeenCalledWith(expect.any(ValidationError));
+  });
+
+  it('surfaces client timeouts as timeout errors (isTimeoutError)', async () => {
+    const client = createClient({
+      timeout: 10,
+      transport: (req) =>
+        new Promise((_r, reject) => req.signal.addEventListener('abort', () => reject(req.signal.reason)))
+    });
+    const err = await client.get('https://api.example.com/slow').catch((e) => e);
+    expect(isTimeoutError(err)).toBe(true);
+  });
+
+  it('attaches parsed error body data to HTTP errors while keeping error.response readable', async () => {
+    const client = createClient({
+      transport: async (req) =>
+        req.url.endsWith('/422')
+          ? json({ error: 'bad' }, { status: 422 })
+          : new Response('upstream down', { status: 502 })
+    });
+    const e1 = await client.get('https://api.example.com/422').catch((e) => e);
+    expect(e1).toBeInstanceOf(ClientError);
+    expect(e1.data).toEqual({ error: 'bad' });
+    expect(await e1.response.json()).toEqual({ error: 'bad' });
+    const e2 = await client.get('https://api.example.com/502').catch((e) => e);
+    expect(e2).toBeInstanceOf(ServerError);
+    expect(e2.data).toBe('upstream down');
+  });
+});
+
+describe('SSRF ranges and hooks', () => {
+  it('blocks newly covered IPv4/IPv6 reserved ranges', () => {
+    for (const ip of [
+      '192.0.0.8',
+      '192.0.2.1',
+      '198.18.0.1',
+      '198.19.255.255',
+      '198.51.100.7',
+      '203.0.113.9',
+      '255.255.255.255',
+      'fec0::1',
+      '2001::1',
+      '2001:db8::1',
+      '64:ff9b::7f00:1', // NAT64 -> 127.0.0.1
+      '64:ff9b::10.0.0.1',
+      '2002:a9fe:a9fe::1' // 6to4 -> 169.254.169.254
+    ]) {
+      expect(isPrivateIP(ip), ip).toBe(true);
+    }
+    expect(isPrivateIP('64:ff9b::8.8.8.8')).toBe(false);
+    expect(isPrivateIP('2002:0808:0808::1')).toBe(false);
+    expect(isPrivateIP('198.20.0.1')).toBe(false);
+    expect(isPrivateIP('2606:4700::1111')).toBe(false);
+    expect(validateUrlForSSRF('http://[64:ff9b::a9fe:a9fe]/latest')).toBe(false);
+    expect(validateUrlForSSRF('http://[2002:7f00:1::]/')).toBe(false);
+  });
+
+  it('checks every resolved address when resolveHost is provided (initial URL and redirect hops)', async () => {
+    const transport = vi.fn(async (req: Request) =>
+      req.url.startsWith('https://public.example.com')
+        ? new Response(null, { status: 302, headers: { location: 'https://rebind.example.com/' } })
+        : new Response('ok')
+    );
+    const resolveHost = vi.fn(async (host: string) =>
+      host === 'internal.example.com' || host === 'rebind.example.com'
+        ? ['93.184.216.34', '10.0.0.5']
+        : ['93.184.216.34']
+    );
+    const client = createSafeClient({ resolveHost, transport });
+
+    await expect(client.get('https://internal.example.com/')).rejects.toBeInstanceOf(SecurityError);
+    expect(transport).not.toHaveBeenCalled();
+
+    const err = await client.get('https://public.example.com/').catch((e) => e);
+    expect(err).toBeInstanceOf(SecurityError);
+    expect(err.message).toMatch(/10\.0\.0\.5/);
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects opaque redirects (browser redirect: manual) with a clear SecurityError', async () => {
+    const opaque = new Response(null, { status: 200 });
+    Object.defineProperty(opaque, 'type', { value: 'opaqueredirect' });
+    Object.defineProperty(opaque, 'status', { value: 0 });
+    const client = createClient({
+      plugins: [createSSRFProtection()],
+      transport: async () => opaque
+    });
+    const err = await client.get('https://api.example.com/').catch((e) => e);
+    expect(err).toBeInstanceOf(SecurityError);
+    expect(err.type).toBe('redirect');
+    expect(err.message).toMatch(/cannot be validated/);
+  });
+
+  it('throws typed SecurityError for blocked URLs and redirect limits', async () => {
+    const client = createSafeClient({
+      maxRedirects: 0,
+      transport: async () => new Response(null, { status: 301, headers: { location: '/next' } })
+    });
+    await expect(client.get('http://127.0.0.1/')).rejects.toBeInstanceOf(SecurityError);
+    await expect(client.get('https://api.example.com/')).rejects.toBeInstanceOf(SecurityError);
+  });
+
+  it('createSafeClient implements blockedHeaders, size limits, custom validators and rate limiting', async () => {
+    const violations: SecurityViolation[] = [];
+    const seen: Request[] = [];
+    const client = createSafeClient({
+      blockedHeaders: ['X-Internal-Token'],
+      maxRequestSize: 10,
+      maxResponseSize: 5,
+      customValidators: [async (ctx) => !ctx.req.url.includes('forbidden')],
+      enableRateLimiting: true,
+      rateLimitMax: 4,
+      rateLimitWindow: 60000,
+      onSecurityViolation: (v) => violations.push(v),
+      transport: async (req) => {
+        seen.push(req);
+        return new Response(req.url.endsWith('/big') ? 'way too large' : 'ok');
+      }
+    });
+
+    await client.get('https://api.example.com/a', { headers: { 'x-internal-token': 's3cret' } });
+    expect(seen[0].headers.has('x-internal-token')).toBe(false);
+    expect(violations.some((v) => v.type === 'header')).toBe(true);
+
+    await expect(
+      client.post('https://api.example.com/upload', 'this body is too long')
+    ).rejects.toMatchObject({ name: 'SecurityError', type: 'size' });
+
+    await expect(client.get('https://api.example.com/big')).rejects.toMatchObject({
+      name: 'SecurityError',
+      type: 'size'
+    });
+
+    await expect(client.get('https://api.example.com/forbidden')).rejects.toMatchObject({
+      type: 'validator'
+    });
+
+    await client.get('https://api.example.com/b');
+    const err = await client.get('https://api.example.com/c').catch((e) => e);
+    expect(err).toBeInstanceOf(RateLimitError);
+    expect(err.retryAfter).toBeGreaterThan(0);
+  });
+});
+
+describe('request bodies', () => {
+  it('passes binary bodies through untouched', async () => {
+    const seen: Request[] = [];
+    const client = createClient({
+      transport: async (req) => {
+        seen.push(req);
+        return new Response('ok');
+      }
+    });
+    const bytes = new Uint8Array([0, 1, 2, 255]);
+    await client.post('https://api.example.com/u8', bytes);
+    await client.post('https://api.example.com/buf', Buffer.from([0, 1, 2, 255]));
+    await client.post('https://api.example.com/dv', new DataView(bytes.buffer));
+    for (const req of seen) {
+      expect(Array.from(new Uint8Array(await req.arrayBuffer()))).toEqual([0, 1, 2, 255]);
+    }
+    const headers = new Headers();
+    expect(normalizeBody(bytes, headers)).toBe(bytes);
+    expect(headers.has('content-type')).toBe(false);
+  });
+
+  it('sends ReadableStream bodies (duplex: half)', async () => {
+    let received = '';
+    const client = createClient({
+      transport: async (req) => {
+        received = await req.text();
+        return new Response('ok');
+      }
+    });
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new TextEncoder().encode('streamed'));
+        c.close();
+      }
+    });
+    await client.post('https://api.example.com/stream', stream);
+    expect(received).toBe('streamed');
+  });
+
+  it('getRequestSize uses the registered body instead of JSON.stringify(stream)', () => {
+    const req = new Request('https://api.example.com', { method: 'POST', body: 'héllo' });
+    registerRequestBody(req, 'héllo');
+    expect(getRequestSize(req)).toBe(6);
+    const stream = new Request('https://api.example.com', {
+      method: 'POST',
+      body: new ReadableStream(),
+      duplex: 'half'
+    } as RequestInit);
+    expect(getRequestSize(stream)).toBe(0);
+  });
+
+  it('enforces maxBodyLength and maxContentLength', async () => {
+    const client = createClient({ transport: async () => new Response('0123456789') });
+    await expect(
+      client.post('https://api.example.com/', 'abcdef', { maxBodyLength: 3 })
+    ).rejects.toBeInstanceOf(ValidationError);
+    await expect(
+      client.get('https://api.example.com/', { maxContentLength: 5 })
+    ).rejects.toBeInstanceOf(ValidationError);
+    const ok = await client.get('https://api.example.com/', { maxContentLength: 50 });
+    expect(ok.data).toBe('0123456789');
+  });
+});
+
+describe('key generation', () => {
+  it('bodyAwareKeyGenerator includes the body; unknown bodies get unique keys', () => {
+    const mk = (body: string) => {
+      const req = new Request('https://api.example.com/x', { method: 'POST', body });
+      registerRequestBody(req, body);
+      return req;
+    };
+    expect(bodyAwareKeyGenerator(mk('a'))).toBe(bodyAwareKeyGenerator(mk('a')));
+    expect(bodyAwareKeyGenerator(mk('a'))).not.toBe(bodyAwareKeyGenerator(mk('b')));
+    const unregistered = () =>
+      new Request('https://api.example.com/x', { method: 'POST', body: 'a' });
+    expect(bodyAwareKeyGenerator(unregistered())).not.toBe(bodyAwareKeyGenerator(unregistered()));
+    expect(defaultKeyGenerator(mk('a'))).toBe(defaultKeyGenerator(mk('b')));
+  });
+
+  it("'md5'/'sha256' are documented legacy aliases of the FNV hash", () => {
+    expect(hashKey('abc', 'md5')).toBe(hashKey('abc', 'fnv'));
+    expect(hashKey('abc', 'sha256')).toBe(hashKey('abc', 'fnv'));
+    expect(hashKey('abc')).toHaveLength(16);
+  });
+});
+
+describe('listener / timer leaks', () => {
+  it('sleep and waitForRetry remove their abort listener when they resolve', async () => {
+    const controller = new AbortController();
+    const removeSpy = vi.spyOn(controller.signal, 'removeEventListener');
+    await sleep(1, controller.signal);
+    await waitForRetry(1, controller.signal);
+    expect(removeSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it('combineSignalsWithCleanup detaches listeners from long-lived signals', () => {
+    const longLived = new AbortController();
+    const removeSpy = vi.spyOn(longLived.signal, 'removeEventListener');
+    const { signal, cleanup } = combineSignalsWithCleanup(longLived.signal, new AbortController().signal);
+    cleanup();
+    expect(removeSpy).toHaveBeenCalledTimes(1);
+    longLived.abort();
+    expect(signal.aborted).toBe(false);
+  });
+
+  it('createAttemptSignal exposes cleanup() that clears its timer and listener', () => {
+    vi.useFakeTimers();
+    try {
+      const outer = new AbortController();
+      const signal = createAttemptSignal(outer.signal, 50);
+      signal.cleanup();
+      vi.advanceTimersByTime(100);
+      expect(signal.aborted).toBe(false);
+      outer.abort();
+      expect(signal.aborted).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('cookies', () => {
+  it('splits combined Set-Cookie headers without breaking Expires dates', () => {
+    const header =
+      'a=1; Expires=Wed, 21 Oct 2099 07:28:00 GMT; Path=/, b=2; HttpOnly, c=x=y; Max-Age=60';
+    expect(splitSetCookieHeader(header)).toEqual([
+      'a=1; Expires=Wed, 21 Oct 2099 07:28:00 GMT; Path=/',
+      'b=2; HttpOnly',
+      'c=x=y; Max-Age=60'
+    ]);
+    const headers = new Headers();
+    headers.append('set-cookie', 'a=1; Expires=Wed, 21 Oct 2099 07:28:00 GMT');
+    headers.append('set-cookie', 'b=2');
+    expect(getSetCookies(headers)).toEqual(['a=1; Expires=Wed, 21 Oct 2099 07:28:00 GMT', 'b=2']);
+    expect(parseCookie('token=abc==; Path=/')?.value).toBe('abc==');
+  });
+
+  it('cookies option stores and replays cookies, respecting domain boundaries and Secure', async () => {
+    const seen: Request[] = [];
+    const jar = createCookieJar();
+    const client = createClient({
+      cookies: jar,
+      transport: async (req) => {
+        seen.push(req);
+        const headers = new Headers();
+        headers.append('set-cookie', 'sid=abc; Expires=Wed, 21 Oct 2099 07:28:00 GMT; Path=/');
+        headers.append('set-cookie', 'sec=1; Secure');
+        return new Response('ok', { headers });
+      }
+    });
+    await client.get('https://example.com/login');
+    await client.get('https://example.com/me');
+    expect(seen[1].headers.get('cookie')).toBe('sid=abc; sec=1');
+    expect(await jar.get('http://example.com/')).toBe('sid=abc');
+
+    await jar.set('https://example.com/', 'scoped=1; Domain=example.com');
+    expect(await jar.get('https://evil-example.com/')).toBe('');
+  });
+});
+
+describe('per-request options wiring', () => {
+  it('exposes retry/cache/progress options on ctx.meta and supports onResponse + maxRedirects: 0', async () => {
+    let meta: Record<string, any> = {};
+    let redirectMode: string | undefined;
+    const spy: Middleware = async (ctx, next) => {
+      meta = ctx.meta;
+      redirectMode = ctx.req.redirect;
+      await next();
+    };
+    const onResponse = vi.fn();
+    const onUploadProgress = vi.fn();
+    const client = createClient({ plugins: [spy], transport: async () => new Response('ok') });
+    const res = await client.get('https://api.example.com/', {
+      retry: false,
+      cache: false,
+      onUploadProgress,
+      maxRedirects: 0,
+      onResponse
+    });
+    expect(meta.retry).toBe(false);
+    expect(meta.cache).toBe(false);
+    expect(meta.onUploadProgress).toBe(onUploadProgress);
+    expect(redirectMode).toBe('manual');
+    expect(onResponse).toHaveBeenCalledWith(expect.any(Response));
+    // ClientResponse envelope typing
+    const status: number = res.status;
+    const data: string = res.data;
+    expect([status, data]).toEqual([200, 'ok']);
+  });
+});
+
+it('VERSION matches the root package version', () => {
+  const pkg = JSON.parse(readFileSync(new URL('../../../../package.json', import.meta.url), 'utf8'));
+  expect(VERSION).toBe(pkg.version);
+});

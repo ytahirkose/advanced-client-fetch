@@ -2,14 +2,20 @@
  * Rate limiting plugin for Advanced Client Fetch
  */
 
-import type { Middleware, Request } from '@advanced-client-fetch/core';
+import { RateLimitError, type Middleware, type Request } from '@advanced-client-fetch/core';
 
 export interface RateLimitPluginOptions {
-  /** Number of requests allowed */
+  /** Number of requests allowed per window */
   requests: number;
   /** Time window in milliseconds */
   window: number;
-  /** Key generator for rate limiting */
+  /**
+   * Limiting algorithm (default: 'fixed-window').
+   * - 'fixed-window': counter reset every `window` ms (allows bursts at window edges)
+   * - 'sliding-window': exact sliding log of request timestamps over the last `window` ms
+   */
+  algorithm?: 'fixed-window' | 'sliding-window';
+  /** Key generator for rate limiting (default: request URL) */
   keyGenerator?: (req: Request) => string;
   /** Callback when limit is reached */
   onLimitReached?: (key: string, limit: number) => void;
@@ -20,12 +26,14 @@ export interface RateLimitPluginOptions {
 }
 
 /**
- * Create rate limit middleware
+ * Create rate limit middleware. Requests over the limit are rejected (not queued) with a typed
+ * `RateLimitError` carrying `retryAfter` (ms), `limit` and `remaining`.
  */
 export function rateLimit(options: RateLimitPluginOptions): Middleware {
   const {
     requests,
     window,
+    algorithm = 'fixed-window',
     keyGenerator = (req: Request) => req.url,
     onLimitReached,
     maxEntries = 1000,
@@ -36,21 +44,54 @@ export function rateLimit(options: RateLimitPluginOptions): Middleware {
     return async (_ctx, next) => next();
   }
 
-  const storage = new Map<string, { count: number; resetTime: number }>();
+  const fixedStorage = new Map<string, { count: number; resetTime: number }>();
+  const slidingStorage = new Map<string, number[]>();
+
+  const reject = (req: Request, key: string, retryAfter: number): never => {
+    onLimitReached?.(key, requests);
+    throw new RateLimitError(
+      `Rate limit exceeded: ${requests} requests per ${window}ms`,
+      req,
+      undefined,
+      Math.max(0, retryAfter),
+      requests,
+      0
+    );
+  };
 
   return async (ctx, next) => {
     const key = keyGenerator(ctx.req);
     const now = Date.now();
 
-    if (storage.size > maxEntries) {
-      for (const [entryKey, entry] of storage.entries()) {
+    if (algorithm === 'sliding-window') {
+      if (slidingStorage.size > maxEntries) {
+        for (const [entryKey, ts] of slidingStorage.entries()) {
+          if (ts.length === 0 || now - ts[ts.length - 1] >= window) {
+            slidingStorage.delete(entryKey);
+          }
+        }
+      }
+
+      const timestamps = (slidingStorage.get(key) ?? []).filter((t) => now - t < window);
+      if (timestamps.length >= requests) {
+        slidingStorage.set(key, timestamps);
+        reject(ctx.req, key, window - (now - timestamps[0]));
+      }
+      timestamps.push(now);
+      slidingStorage.set(key, timestamps);
+      await next();
+      return;
+    }
+
+    if (fixedStorage.size > maxEntries) {
+      for (const [entryKey, entry] of fixedStorage.entries()) {
         if (now >= entry.resetTime) {
-          storage.delete(entryKey);
+          fixedStorage.delete(entryKey);
         }
       }
     }
 
-    let info = storage.get(key);
+    let info = fixedStorage.get(key);
 
     // Reset if window has passed
     if (!info || now >= info.resetTime) {
@@ -62,15 +103,12 @@ export function rateLimit(options: RateLimitPluginOptions): Middleware {
 
     // Check if limit exceeded
     if (info.count >= requests) {
-      if (onLimitReached) {
-        onLimitReached(key, requests);
-      }
-      throw new Error(`Rate limit exceeded: ${requests} requests per ${window}ms`);
+      reject(ctx.req, key, info.resetTime - now);
     }
 
     // Increment counter
     info.count++;
-    storage.set(key, info);
+    fixedStorage.set(key, info);
 
     // Continue with request
     await next();

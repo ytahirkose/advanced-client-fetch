@@ -1,25 +1,48 @@
 /**
  * Deduplication plugin for Advanced Client Fetch
+ *
+ * By default only *in-flight* requests with safe methods (GET, HEAD, OPTIONS) are shared:
+ * concurrent identical requests resolve from a single network call, and nothing is remembered
+ * once that call completes. Caching completed responses is opt-in via `maxAge` and is only
+ * ever applied to safe methods (use the `cache()` plugin for real HTTP caching).
  */
 
 import {
   defaultKeyGenerator,
+  bodyAwareKeyGenerator,
+  type HttpMethod,
   type Middleware,
   type Request,
   type Response
 } from '@advanced-client-fetch/core';
 
+const SAFE_METHODS: HttpMethod[] = ['GET', 'HEAD', 'OPTIONS'];
+
 export interface DedupePluginOptions {
-  /** Maximum age for deduplication in milliseconds */
+  /**
+   * Keep completed responses for this many ms and serve them to later identical requests.
+   * Default: 0 (disabled — only in-flight requests are shared). Only applied to safe methods
+   * (GET/HEAD/OPTIONS) and successful (2xx) responses, whatever `methods` contains.
+   */
   maxAge?: number;
-  /** Maximum number of pending requests */
+  /** Maximum number of tracked in-flight requests (oldest stops being shared when exceeded) */
   maxPending?: number;
-  /** Key generator for deduplication */
-  keyGenerator?: (req: Request) => string;
+  /** Methods eligible for in-flight sharing (default: GET, HEAD, OPTIONS) */
+  methods?: HttpMethod[];
+  /** Key generator for deduplication (may be async) */
+  keyGenerator?: (req: Request) => string | Promise<string>;
   /** Callback when request is deduplicated */
   onDedupe?: (key: string) => void;
+  /** Storage for completed responses (only used when `maxAge > 0`) and statistics */
+  storage?: DedupeStorage;
   /** Enable deduplication */
   enabled?: boolean;
+}
+
+export interface DedupeStats {
+  totalEntries: number;
+  pendingRequests: number;
+  cacheHits: number;
 }
 
 export interface DedupeStorage {
@@ -27,6 +50,12 @@ export interface DedupeStorage {
   set(key: string, entry: DedupeEntry): Promise<void>;
   delete(key: string): Promise<void>;
   clear(): Promise<void>;
+  /** Optional statistics hook used by `getDedupeStats` */
+  stats?(): DedupeStats;
+  /** Optional hook: called by the middleware for every deduplicated request */
+  recordHit?(): void;
+  /** Optional hook: called by the middleware whenever the in-flight count changes */
+  setPendingCount?(count: number): void;
 }
 
 export interface DedupeEntry {
@@ -41,11 +70,15 @@ export interface InFlightRequest {
 }
 
 /**
- * In-memory deduplication storage with lazy unref'd cleanup
+ * In-memory deduplication storage with lazy unref'd cleanup and statistics
  */
 export class MemoryDedupeStorage implements DedupeStorage {
   private storage = new Map<string, DedupeEntry>();
   private cleanupInterval: ReturnType<typeof setInterval> | null = null;
+  private hits = 0;
+  private pending = 0;
+
+  constructor(private readonly maxEntryAge: number = 300000) {}
 
   private ensureCleanup(): void {
     if (this.cleanupInterval !== null) return;
@@ -60,7 +93,7 @@ export class MemoryDedupeStorage implements DedupeStorage {
   private cleanup(): void {
     const now = Date.now();
     for (const [key, entry] of this.storage.entries()) {
-      if (now - entry.timestamp > 300000) {
+      if (now - entry.timestamp > this.maxEntryAge) {
         this.storage.delete(key);
       }
     }
@@ -70,7 +103,7 @@ export class MemoryDedupeStorage implements DedupeStorage {
     const entry = this.storage.get(key);
     if (!entry) return undefined;
 
-    if (Date.now() - entry.timestamp > 300000) {
+    if (Date.now() - entry.timestamp > this.maxEntryAge) {
       this.storage.delete(key);
       return undefined;
     }
@@ -89,6 +122,23 @@ export class MemoryDedupeStorage implements DedupeStorage {
 
   async clear(): Promise<void> {
     this.storage.clear();
+    this.hits = 0;
+  }
+
+  recordHit(): void {
+    this.hits++;
+  }
+
+  setPendingCount(count: number): void {
+    this.pending = count;
+  }
+
+  stats(): DedupeStats {
+    return {
+      totalEntries: this.storage.size,
+      pendingRequests: this.pending,
+      cacheHits: this.hits
+    };
   }
 
   destroy(): void {
@@ -105,10 +155,12 @@ export class MemoryDedupeStorage implements DedupeStorage {
  */
 export function dedupe(options: DedupePluginOptions = {}): Middleware {
   const {
-    maxAge = 30000,
-    maxPending = 10,
+    maxAge = 0,
+    maxPending = 100,
+    methods = SAFE_METHODS,
     keyGenerator = defaultKeyGenerator,
     onDedupe,
+    storage = new MemoryDedupeStorage(),
     enabled = true
   } = options;
 
@@ -116,16 +168,35 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
     return async (_ctx, next) => next();
   }
 
-  const storage = new MemoryDedupeStorage();
+  const eligibleMethods = new Set(methods.map((m) => m.toUpperCase()));
   const pendingRequests = new Map<string, InFlightRequest>();
+  const updatePending = () => storage.setPendingCount?.(pendingRequests.size);
 
   return async (ctx, next) => {
-    const key = keyGenerator(ctx.req);
-    const now = Date.now();
+    const method = (ctx.req.method || 'GET').toUpperCase();
+    if (!eligibleMethods.has(method)) {
+      return next();
+    }
+
+    const key = `${method}|${await keyGenerator(ctx.req)}`;
+    const canUseCompletedCache = maxAge > 0 && SAFE_METHODS.includes(method as HttpMethod);
+
+    if (canUseCompletedCache) {
+      const cachedEntry = await storage.get(key);
+      if (cachedEntry && Date.now() - cachedEntry.timestamp < maxAge) {
+        onDedupe?.(key);
+        storage.recordHit?.();
+        const cloned = cachedEntry.response.clone();
+        ctx.res = cloned;
+        ctx.response = cloned;
+        return;
+      }
+    }
 
     const pendingRequest = pendingRequests.get(key);
     if (pendingRequest) {
       onDedupe?.(key);
+      storage.recordHit?.();
       const sharedRes = await pendingRequest.promise;
       const cloned = sharedRes.clone();
       ctx.res = cloned;
@@ -135,39 +206,37 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
 
     if (pendingRequests.size >= maxPending) {
       const oldestKey = pendingRequests.keys().next().value;
-      if (oldestKey) {
+      if (oldestKey !== undefined) {
         pendingRequests.delete(oldestKey);
       }
     }
 
-    const requestPromise = (async () => {
+    const entry: InFlightRequest = { promise: undefined as unknown as Promise<Response>, timestamp: Date.now(), key };
+    const requestPromise: Promise<Response> = (async () => {
       try {
-        const cachedEntry = await storage.get(key);
-        if (cachedEntry && Date.now() - cachedEntry.timestamp < maxAge) {
-          onDedupe?.(key);
-          return cachedEntry.response;
-        }
-
         await next();
         const res = ctx.res ?? ctx.response;
         if (!res) {
           throw new Error('No response received');
         }
-        await storage.set(key, {
-          response: res.clone(),
-          timestamp: Date.now()
-        });
+        if (canUseCompletedCache && res.ok) {
+          await storage.set(key, {
+            response: res.clone(),
+            timestamp: Date.now()
+          });
+        }
         return res;
       } finally {
-        pendingRequests.delete(key);
+        if (pendingRequests.get(key) === entry) {
+          pendingRequests.delete(key);
+          updatePending();
+        }
       }
     })();
 
-    pendingRequests.set(key, {
-      promise: requestPromise,
-      timestamp: now,
-      key
-    });
+    entry.promise = requestPromise;
+    pendingRequests.set(key, entry);
+    updatePending();
 
     const resolvedRes = await requestPromise;
     const callerRes = resolvedRes.clone();
@@ -177,7 +246,7 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
 }
 
 export function dedupeWithCustomKey(
-  keyGenerator: (req: Request) => string,
+  keyGenerator: (req: Request) => string | Promise<string>,
   options: Omit<DedupePluginOptions, 'keyGenerator'> = {}
 ): Middleware {
   return dedupe({
@@ -186,16 +255,22 @@ export function dedupeWithCustomKey(
   });
 }
 
+/**
+ * Deduplicate including the request body in the key.
+ *
+ * The body is read from the payload registered by the client (string, URLSearchParams, binary);
+ * stream / FormData / Blob bodies, or requests whose body was replaced by middleware, get a
+ * unique key and are never shared. In-flight sharing applies to `methods` (default: GET, HEAD,
+ * OPTIONS, POST, PUT, PATCH, DELETE); completed-response caching (`maxAge`) still only applies to
+ * safe methods.
+ */
 export function dedupeWithBody(
   options: Omit<DedupePluginOptions, 'keyGenerator'> = {}
 ): Middleware {
   return dedupe({
+    methods: ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE'],
     ...options,
-    keyGenerator: (req) => {
-      const baseKey = defaultKeyGenerator(req);
-      const bodyKey = req.body ? JSON.stringify(req.body) : '';
-      return `${baseKey}:body:${bodyKey}`;
-    }
+    keyGenerator: (req) => bodyAwareKeyGenerator(req)
   });
 }
 
@@ -215,16 +290,18 @@ export function dedupeWithHeaders(
   });
 }
 
-export function getDedupeStats(_storage: DedupeStorage): Promise<{
-  totalEntries: number;
-  pendingRequests: number;
-  cacheHits: number;
-}> {
-  return Promise.resolve({
-    totalEntries: 0,
-    pendingRequests: 0,
-    cacheHits: 0
-  });
+/**
+ * Get statistics for a dedupe storage. Pass the same storage instance to `dedupe({ storage })`.
+ * Custom storages without a `stats()` method report zeros.
+ */
+export function getDedupeStats(storage: DedupeStorage): Promise<DedupeStats> {
+  return Promise.resolve(
+    storage.stats?.() ?? {
+      totalEntries: 0,
+      pendingRequests: 0,
+      cacheHits: 0
+    }
+  );
 }
 
 export function clearDedupeCache(storage: DedupeStorage): Promise<void> {

@@ -2,7 +2,7 @@
  * Circuit breaker plugin for Advanced Client Fetch
  */
 
-import type { Middleware } from '@advanced-client-fetch/core';
+import { CircuitBreakerError, type Middleware } from '@advanced-client-fetch/core';
 
 export interface CircuitBreakerEntry {
   state: 'closed' | 'open' | 'half-open';
@@ -100,7 +100,12 @@ export function circuitBreaker(options: CircuitBreakerPluginOptions): Middleware
 
     if (info.state === 'open') {
       if (now < info.nextAttemptTime) {
-        throw new Error('Circuit breaker is open');
+        throw new CircuitBreakerError(
+          'Circuit breaker is open',
+          'open',
+          info.failureTimestamps.length,
+          info.nextAttemptTime
+        );
       }
       info.state = 'half-open';
       info.halfOpenAttempts = 1;
@@ -108,7 +113,12 @@ export function circuitBreaker(options: CircuitBreakerPluginOptions): Middleware
       onStateChange?.(key, 'half-open');
     } else if (info.state === 'half-open') {
       if (info.halfOpenAttempts >= maxHalfOpenAttempts) {
-        throw new Error('Circuit breaker is open');
+        throw new CircuitBreakerError(
+          'Circuit breaker is open',
+          'half-open',
+          info.failureTimestamps.length,
+          info.nextAttemptTime
+        );
       }
       info.halfOpenAttempts++;
       storage.set(key, info);

@@ -3,7 +3,7 @@
  * Optimized for Cloudflare Workers, Vercel Edge Functions, etc.
  */
 
-import { createClient, type Client, type ClientOptions, type Middleware } from '@advanced-client-fetch/core';
+import { createClient, VERSION, type Client, type ClientOptions, type Middleware } from '@advanced-client-fetch/core';
 import {
   retry,
   timeout,
@@ -42,7 +42,7 @@ export function createEdgeClient(options: EdgePresetOptions = {}): Client {
 
   // Set default headers
   const defaultHeaders = {
-    'User-Agent': 'advanced-client-fetch-edge/1.0.0',
+    'User-Agent': `advanced-client-fetch-edge/${VERSION}`,
     ...(clientOptions as any).headers,
   };
 
@@ -67,7 +67,7 @@ export function createEdgeClient(options: EdgePresetOptions = {}): Client {
   // Add deduplication middleware
   if (dedupeOptions) {
     const dedupeConfig = typeof dedupeOptions === 'boolean'
-      ? { maxAge: 30000 }
+      ? {}
       : dedupeOptions;
     edgeMiddleware.push(dedupe(dedupeConfig));
   }
@@ -165,7 +165,7 @@ export function createCloudflareWorkersClient(
   return createEdgeClient({
     ...options,
     headers: {
-      'User-Agent': 'advanced-client-fetch-edge/cloudflare/1.0.0',
+      'User-Agent': `advanced-client-fetch-edge/cloudflare/${VERSION}`,
       ...(options as any).headers,
     },
   } as any);
@@ -180,7 +180,7 @@ export function createVercelEdgeClient(
   return createEdgeClient({
     ...options,
     headers: {
-      'User-Agent': 'advanced-client-fetch-edge/vercel/1.0.0',
+      'User-Agent': `advanced-client-fetch-edge/vercel/${VERSION}`,
       ...(options as any).headers,
     },
   } as any);
@@ -195,7 +195,7 @@ export function createDenoDeployClient(
   return createEdgeClient({
     ...options,
     headers: {
-      'User-Agent': 'advanced-client-fetch-edge/deno/1.0.0',
+      'User-Agent': `advanced-client-fetch-edge/deno/${VERSION}`,
       ...(options as any).headers,
     },
   } as any);
@@ -210,7 +210,7 @@ export function createBunEdgeClient(
   return createEdgeClient({
     ...options,
     headers: {
-      'User-Agent': 'advanced-client-fetch-edge/bun/1.0.0',
+      'User-Agent': `advanced-client-fetch-edge/bun/${VERSION}`,
       ...(options as any).headers,
     },
   } as any);

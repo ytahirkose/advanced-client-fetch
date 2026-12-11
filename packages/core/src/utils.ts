@@ -2,7 +2,9 @@
  * Utility functions for Advanced Client Fetch
  */
 
-import type { Headers, Request, Response } from './types';
+import type { Headers, Request, Response, KeyGeneratorOptions } from './types';
+
+export type { KeyGeneratorOptions };
 
 /**
  * Check if value is a plain object
@@ -124,23 +126,20 @@ export function mergeHeaders(
 }
 
 /**
- * Normalize request body
+ * Normalize request body.
+ * Binary payloads (ArrayBuffer, typed arrays incl. Node Buffer, DataView), Blob, FormData,
+ * URLSearchParams and ReadableStream are passed through untouched; plain objects and arrays are
+ * JSON-encoded; other primitives are stringified.
  */
 export function normalizeBody(body: any, headers: Headers): BodyInit | undefined {
   if (body === null || body === undefined) {
     return undefined;
   }
-  
-  // Already a valid BodyInit
-  if (typeof body === 'string' || 
-      body instanceof ArrayBuffer || 
-      body instanceof Blob || 
-      body instanceof FormData || 
-      body instanceof URLSearchParams ||
-      body instanceof ReadableStream) {
+
+  if (typeof body === 'string' || isPassThroughBody(body)) {
     return body;
   }
-  
+
   // Plain object - stringify as JSON
   if (isPlainObject(body) || Array.isArray(body)) {
     if (!headers.has('content-type')) {
@@ -148,9 +147,70 @@ export function normalizeBody(body: any, headers: Headers): BodyInit | undefined
     }
     return JSON.stringify(body);
   }
-  
-  // Convert to string
+
+  // Convert primitives (number, boolean, bigint, ...) to string
   return String(body);
+}
+
+function isPassThroughBody(body: any): boolean {
+  return (
+    body instanceof ArrayBuffer ||
+    ArrayBuffer.isView(body) ||
+    (typeof SharedArrayBuffer !== 'undefined' && body instanceof SharedArrayBuffer) ||
+    (typeof Blob !== 'undefined' && body instanceof Blob) ||
+    (typeof FormData !== 'undefined' && body instanceof FormData) ||
+    (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) ||
+    isReadableStream(body)
+  );
+}
+
+/**
+ * Check whether a value is a WHATWG ReadableStream
+ */
+export function isReadableStream(value: any): value is ReadableStream {
+  return (
+    (typeof ReadableStream !== 'undefined' && value instanceof ReadableStream) ||
+    (value !== null && typeof value === 'object' && typeof value.getReader === 'function')
+  );
+}
+
+/**
+ * Size in bytes of a raw body value, or `undefined` when it cannot be determined synchronously
+ * (streams, FormData).
+ */
+export function getBodySize(body: unknown): number | undefined {
+  if (body === null || body === undefined) return 0;
+  if (typeof body === 'string') return new TextEncoder().encode(body).length;
+  if (body instanceof ArrayBuffer) return body.byteLength;
+  if (ArrayBuffer.isView(body)) return body.byteLength;
+  if (typeof Blob !== 'undefined' && body instanceof Blob) return body.size;
+  if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
+    return new TextEncoder().encode(body.toString()).length;
+  }
+  return undefined;
+}
+
+/**
+ * Registry of the original (pre-stream) body of requests created by the client.
+ * `Request.body` is always a ReadableStream, so key generators and size checks use this to
+ * inspect the payload synchronously without consuming it.
+ */
+const requestBodyRegistry = new WeakMap<object, BodyInit>();
+
+/**
+ * Remember the original body of a request (used by key generators / size checks)
+ */
+export function registerRequestBody(request: Request, body: BodyInit | undefined | null): void {
+  if (body !== undefined && body !== null) {
+    requestBodyRegistry.set(request, body);
+  }
+}
+
+/**
+ * Get the original body registered for a request, if known
+ */
+export function getRegisteredRequestBody(request: Request): BodyInit | undefined {
+  return requestBodyRegistry.get(request);
 }
 
 /**
@@ -187,26 +247,36 @@ export function deepMerge<T extends Record<string, any>>(target: T, ...sources: 
 }
 
 /**
- * Sleep utility
+ * Sleep utility. Rejects with the signal's reason (or an AbortError) when aborted and always
+ * removes its abort listener.
  */
 export function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
-      reject(new Error('Aborted'));
+      reject(abortReason(signal));
       return;
     }
-    
-    const timeoutId = setTimeout(resolve, ms);
-    
-    if (signal) {
-      const onAbort = () => {
-        clearTimeout(timeoutId);
-        reject(new Error('Aborted'));
-      };
-      
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
+
+    const onAbort = () => {
+      clearTimeout(timeoutId);
+      reject(abortReason(signal!));
+    };
+
+    const timeoutId = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+
+    signal?.addEventListener('abort', onAbort, { once: true });
   });
+}
+
+function abortReason(signal: AbortSignal): Error {
+  const reason = signal.reason;
+  if (reason instanceof Error) return reason;
+  const err = new Error(typeof reason === 'string' ? reason : 'Aborted');
+  err.name = 'AbortError';
+  return err;
 }
 
 /**
@@ -293,33 +363,29 @@ export function safeJSONParse(text: string): any {
 }
 
 /**
- * Clone request
+ * Clone request (keeps the registered original body when the body is not overridden)
  */
 export function cloneRequest(request: Request, overrides: RequestInit = {}): Request {
-  return new Request(request, overrides);
+  const cloned = new Request(request, overrides);
+  if (!('body' in overrides)) {
+    const body = requestBodyRegistry.get(request);
+    if (body !== undefined) requestBodyRegistry.set(cloned, body);
+  }
+  return cloned;
 }
 
 /**
- * Get request size
+ * Get request size in bytes: Content-Length if present, otherwise the size of the registered
+ * original body. Returns 0 when unknown (e.g. streams).
  */
 export function getRequestSize(request: Request): number {
-  const body = request.body;
-  if (!body) return 0;
-  
-  if (typeof body === 'string') {
-    return new TextEncoder().encode(body).length;
+  const contentLength = request.headers.get('content-length');
+  if (contentLength) {
+    const parsed = parseInt(contentLength, 10);
+    if (Number.isFinite(parsed)) return parsed;
   }
-  
-  if (body instanceof ArrayBuffer) {
-    return body.byteLength;
-  }
-  
-  if (body instanceof Blob) {
-    return body.size;
-  }
-  
-  // For other types, estimate
-  return JSON.stringify(body).length;
+  if (!request.body) return 0;
+  return getBodySize(requestBodyRegistry.get(request)) ?? 0;
 }
 
 /**
@@ -370,56 +436,66 @@ export function calculateRetryDelay(
 }
 
 /**
- * Wait for retry with abort signal support
+ * Wait for retry with abort signal support (listener is always removed)
  */
 export async function waitForRetry(delay: number, signal?: AbortSignal): Promise<void> {
-  if (delay <= 0) return;
-  
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(new Error('Aborted'));
-      return;
-    }
-    
-    const timeoutId = setTimeout(resolve, delay);
-    
-    if (signal) {
-      const onAbort = () => {
-        clearTimeout(timeoutId);
-        reject(new Error('Aborted'));
-      };
-      
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-  });
+  if (delay <= 0) {
+    if (signal?.aborted) throw abortReason(signal);
+    return;
+  }
+  return sleep(delay, signal);
 }
 
 /**
- * Create attempt-specific abort signal
+ * Create attempt-specific abort signal.
+ *
+ * The returned signal carries a `cleanup()` function (also exposed as `signal.cleanup`) that clears
+ * the timer and detaches the listener from `originalSignal`; call it when the attempt finishes.
  */
 export function createAttemptSignal(
   originalSignal: AbortSignal | undefined,
   timeoutMs: number
-): AbortSignal {
+): AbortSignal & { cleanup: () => void } {
   if (timeoutMs <= 0) {
-    return originalSignal || new AbortController().signal;
+    const signal = (originalSignal || new AbortController().signal) as AbortSignal & {
+      cleanup: () => void;
+    };
+    if (typeof signal.cleanup !== 'function') {
+      try {
+        Object.defineProperty(signal, 'cleanup', { value: () => {}, configurable: true });
+      } catch {
+        // ignore non-extensible signals
+      }
+    }
+    return signal;
   }
-  
+
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-  
-  // Clean up timeout when original signal aborts
+  const timeoutId = setTimeout(() => {
+    originalSignal?.removeEventListener('abort', onAbort);
+    controller.abort(new Error(`Attempt timeout after ${timeoutMs}ms`));
+  }, timeoutMs);
+  if (typeof (timeoutId as any).unref === 'function') {
+    (timeoutId as any).unref();
+  }
+
+  function onAbort() {
+    clearTimeout(timeoutId);
+    controller.abort(originalSignal?.reason);
+  }
+
   if (originalSignal?.aborted) {
     clearTimeout(timeoutId);
-    controller.abort();
+    controller.abort(originalSignal.reason);
   } else if (originalSignal) {
-    originalSignal.addEventListener('abort', () => {
-      clearTimeout(timeoutId);
-      controller.abort();
-    }, { once: true });
+    originalSignal.addEventListener('abort', onAbort, { once: true });
   }
-  
-  return controller.signal;
+
+  const cleanup = () => {
+    clearTimeout(timeoutId);
+    originalSignal?.removeEventListener('abort', onAbort);
+  };
+  return Object.assign(controller.signal, { cleanup });
 }
 
 /**
@@ -491,30 +567,6 @@ export function isRetryableResponse(response: Response): boolean {
 }
 
 /**
- * Key generator options
- */
-export interface KeyGeneratorOptions {
-  /** Include HTTP method in key */
-  includeMethod?: boolean;
-  /** Include request body in key */
-  includeBody?: boolean;
-  /** Include specific headers in key */
-  includeHeaders?: string[];
-  /** Include all headers in key */
-  includeAllHeaders?: boolean;
-  /** Hash algorithm to use */
-  hashAlgorithm?: 'md5' | 'sha256' | 'base64' | 'none';
-  /** Custom key prefix */
-  prefix?: string;
-  /** Custom key suffix */
-  suffix?: string;
-  /** Include query parameters */
-  includeQuery?: boolean;
-  /** Include URL fragment */
-  includeFragment?: boolean;
-}
-
-/**
  * Create a key generator with configurable options
  */
 export function createKeyGenerator(options: KeyGeneratorOptions = {}) {
@@ -523,7 +575,7 @@ export function createKeyGenerator(options: KeyGeneratorOptions = {}) {
     includeBody = false,
     includeHeaders = [],
     includeAllHeaders = false,
-    hashAlgorithm = 'md5',
+    hashAlgorithm = 'fnv',
     prefix = '',
     suffix = '',
     includeQuery = true,
@@ -570,9 +622,7 @@ export function createKeyGenerator(options: KeyGeneratorOptions = {}) {
 
     // Add body (if enabled and present)
     if (includeBody && request.body) {
-      // For body, we'll need to clone the request to read it
-      // This is expensive, so it's optional
-      key += `:body:${request.method}`; // Simplified for now
+      key += `:body:${getBodyKey(request)}`;
     }
 
     key += suffix;
@@ -595,11 +645,48 @@ function fnv1aHash(input: string): string {
   return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
 }
 
+let uniqueBodyKeyCounter = 0;
+
 /**
- * Hash a key using a cross-platform UTF-8-safe algorithm
+ * Compute a key fragment for the body of a request.
+ *
+ * Uses the original body registered by the client (string, URLSearchParams, binary). When the body
+ * cannot be inspected synchronously (streams, FormData, Blob, or requests whose body was not
+ * registered) a unique fragment is returned so that such requests are never shared/deduplicated.
  */
-export function hashKey(key: string, algorithm: 'md5' | 'sha256' | 'base64' | 'none' = 'md5'): string {
+export function getBodyKey(request: Request): string {
+  if (!request.body) return '';
+  const body = requestBodyRegistry.get(request);
+  if (typeof body === 'string') return fnv1aHash(body);
+  if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
+    return fnv1aHash(body.toString());
+  }
+  if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) {
+    const bytes =
+      body instanceof ArrayBuffer
+        ? new Uint8Array(body)
+        : new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+    let str = '';
+    for (let i = 0; i < bytes.length; i++) str += String.fromCharCode(bytes[i]);
+    return `bin:${fnv1aHash(str)}`;
+  }
+  uniqueBodyKeyCounter = (uniqueBodyKeyCounter + 1) % Number.MAX_SAFE_INTEGER;
+  return `unique:${Date.now().toString(36)}:${uniqueBodyKeyCounter}`;
+}
+
+/**
+ * Hash a key using a cross-platform UTF-8-safe algorithm.
+ *
+ * NOTE: 'md5' and 'sha256' are legacy option names kept for backward compatibility. All of
+ * 'fnv', 'md5' and 'sha256' produce the same fast, NON-cryptographic 64-bit FNV-1a based hash.
+ * Do not rely on these keys for security.
+ */
+export function hashKey(
+  key: string,
+  algorithm: 'fnv' | 'md5' | 'sha256' | 'base64' | 'none' = 'fnv'
+): string {
   switch (algorithm) {
+    case 'fnv':
     case 'md5':
     case 'sha256':
       return fnv1aHash(key);
@@ -625,7 +712,7 @@ export function hashKey(key: string, algorithm: 'md5' | 'sha256' | 'base64' | 'n
 export const defaultKeyGenerator = createKeyGenerator({
   includeMethod: true,
   includeQuery: true,
-  hashAlgorithm: 'md5',
+  hashAlgorithm: 'fnv',
 });
 
 /**
@@ -653,7 +740,7 @@ export const bodyAwareKeyGenerator = createKeyGenerator({
   includeMethod: true,
   includeQuery: true,
   includeBody: true,
-  hashAlgorithm: 'md5',
+  hashAlgorithm: 'fnv',
 });
 
 /**
@@ -664,5 +751,5 @@ export const headerAwareKeyGenerator = (authHeaders: string[] = ['authorization'
     includeMethod: true,
     includeQuery: true,
     includeHeaders: authHeaders,
-    hashAlgorithm: 'md5',
+    hashAlgorithm: 'fnv',
   });

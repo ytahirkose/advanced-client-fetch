@@ -1,5 +1,7 @@
 # 🚀 Advanced Client Fetch v1.0.0 - Initial Release
 
+> **Note (historical document):** the `@advanced-client-fetch/*` package names below were never published. Install `advanced-client-fetch` (core; plugins and presets via `advanced-client-fetch/all`) and `advanced-client-fetch-axios-adapter`. See CHANGELOG.md for current behaviour.
+
 ## 🎉 What's New
 
 Advanced Client Fetch is now officially released! The modern HTTP client that's more powerful than Axios, works across all platforms, and solves real-world problems.
@@ -46,23 +48,23 @@ Advanced Client Fetch is now officially released! The modern HTTP client that's 
 
 ```bash
 # Core package
-npm install @advanced-client-fetch/core
+npm install advanced-client-fetch
 
 # With plugins
-npm install @advanced-client-fetch/plugins
+npm install advanced-client-fetch
 
 # Platform presets
-npm install @advanced-client-fetch/presets
+npm install advanced-client-fetch
 
 # Axios adapter
-npm install @advanced-client-fetch/axios-adapter
+npm install advanced-client-fetch advanced-client-fetch-axios-adapter
 ```
 
 ## 📖 **Quick Start**
 
 ```typescript
-import { createClient } from '@advanced-client-fetch/core';
-import { retry, cache, timeout } from '@advanced-client-fetch/plugins';
+import { createClient } from 'advanced-client-fetch';
+import { retry, cache, timeout } from 'advanced-client-fetch/all';
 
 const client = createClient({
   baseURL: 'https://api.example.com',
@@ -85,7 +87,7 @@ import axios from 'axios';
 const response = await axios.get('/api/data');
 
 // After (Advanced Client Fetch Axios Adapter)
-import axios from '@advanced-client-fetch/axios-adapter';
+import axios from 'advanced-client-fetch-axios-adapter';
 const response = await axios.get('/api/data');
 // Same API, better performance!
 ```

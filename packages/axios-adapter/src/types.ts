@@ -9,20 +9,24 @@ export interface AxiosRequestConfig {
   url?: string;
   method?: string;
   baseURL?: string;
-  headers?: Record<string, string>;
+  /** Flat headers, optionally with axios-style `common` / per-method (`get`, `post`, ...) groups */
+  headers?: Record<string, any>;
   params?: Record<string, any>;
   data?: unknown;
   timeout?: number;
   signal?: AbortSignal;
-  validateStatus?: (status: number) => boolean;
+  validateStatus?: ((status: number) => boolean) | null;
   transformRequest?: ((data: unknown, headers?: Record<string, string>) => unknown)[];
   transformResponse?: ((data: unknown) => unknown)[];
-  paramsSerializer?: (params: Record<string, any>) => string;
+  paramsSerializer?:
+    | ((params: Record<string, any>) => string)
+    | { serialize?: (params: Record<string, any>) => string };
   maxRedirects?: number;
   withCredentials?: boolean;
   responseType?: 'json' | 'text' | 'blob' | 'arraybuffer' | 'stream' | 'document';
   maxContentLength?: number;
   maxBodyLength?: number;
+  /** @deprecated Not supported by the fetch-based adapter; has no effect. */
   proxy?: {
     host: string;
     port: number;
@@ -35,37 +39,57 @@ export interface AxiosRequestConfig {
     username: string;
     password: string;
   };
+  /** @deprecated Not supported by the fetch-based adapter; has no effect. */
   xsrfCookieName?: string;
+  /** @deprecated Not supported by the fetch-based adapter; has no effect. */
   xsrfHeaderName?: string;
+  /** Requires the `progress()` plugin in the adapter's `plugins` option */
   onUploadProgress?: (progressEvent: any) => void;
+  /** Requires the `progress()` plugin in the adapter's `plugins` option */
   onDownloadProgress?: (progressEvent: any) => void;
   cancelToken?: any;
+  /** @deprecated Not supported by the fetch-based adapter; has no effect. */
   adapter?: any;
+  /** @deprecated Not supported by the fetch-based adapter; has no effect. */
   decompress?: boolean;
+  /** @deprecated Not supported by the fetch-based adapter; has no effect. */
   socketPath?: string;
+  /** @deprecated Not supported by the fetch-based adapter; has no effect. */
   httpAgent?: any;
+  /** @deprecated Not supported by the fetch-based adapter; has no effect. */
   httpsAgent?: any;
+  /** @deprecated Not supported by the fetch-based adapter; has no effect. */
   family?: 4 | 6;
+  /** @deprecated Not supported by the fetch-based adapter; has no effect. */
   lookup?: any;
+  /** @deprecated Not supported by the fetch-based adapter; has no effect. */
   beforeRedirect?: (options: any, responseDetails: any) => void;
+  /** @deprecated Not supported by the fetch-based adapter; has no effect. */
   transitional?: {
     silentJSONParsing?: boolean;
     forcedJSONParsing?: boolean;
     clarifyTimeoutError?: boolean;
   };
+  /** @deprecated Not supported by the fetch-based adapter; has no effect. */
   env?: {
     FormData?: any;
   };
+  /** @deprecated Not supported by the fetch-based adapter; has no effect. */
   formSerializer?: {
     visitor?: (value: any, key: string, path: string, helpers: any) => any;
     dots?: boolean;
     metaTokens?: boolean;
     indexes?: boolean;
   };
+  /** @deprecated Not supported by the fetch-based adapter; has no effect. */
   maxRate?: number | [number, number];
+  /** @deprecated Not supported by the fetch-based adapter; has no effect. */
   onRateLimit?: (retryAfter: number, options: any) => void;
+  /** @deprecated Not supported by the fetch-based adapter; has no effect. */
   onRedirect?: (options: any, responseDetails: any) => void;
+  /** @deprecated Not supported by the fetch-based adapter; has no effect. */
   onResponse?: (response: AxiosResponse) => void;
+  /** @deprecated Not supported by the fetch-based adapter; has no effect. */
   onError?: (error: AxiosError) => void;
 }
 
@@ -83,6 +107,7 @@ export interface AxiosResponse<T = any> {
 export interface AxiosError<T = any> extends Error {
   config: AxiosRequestConfig;
   code?: string;
+  status?: number;
   request?: Request;
   response?: AxiosResponse<T>;
   isAxiosError: boolean;
@@ -95,6 +120,7 @@ export interface AxiosInstance {
   <T = any>(url: string, config?: AxiosRequestConfig): Promise<AxiosResponse<T>>;
   
   request<T = any>(config: AxiosRequestConfig): Promise<AxiosResponse<T>>;
+  request<T = any>(url: string, config?: AxiosRequestConfig): Promise<AxiosResponse<T>>;
   get<T = any>(url: string, config?: AxiosRequestConfig): Promise<AxiosResponse<T>>;
   delete<T = any>(url: string, config?: AxiosRequestConfig): Promise<AxiosResponse<T>>;
   head<T = any>(url: string, config?: AxiosRequestConfig): Promise<AxiosResponse<T>>;

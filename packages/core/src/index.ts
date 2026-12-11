@@ -5,7 +5,13 @@
 // Core exports
 export { createClient, createDefaultClient, createClientFor } from './client';
 export { compose, parallel, conditional, once, withErrorHandling, withTiming, withLogging } from './compose';
-export { combineSignals, combineTimeoutAndSignal, createTimeoutSignal } from './signal';
+export {
+  combineSignals,
+  combineSignalsWithCleanup,
+  combineTimeoutAndSignal,
+  createTimeoutSignal
+} from './signal';
+export { VERSION, DEFAULT_USER_AGENT } from './version';
 
 // Re-export types from types.ts
 export type {
@@ -34,6 +40,7 @@ export type {
 export type {
   Client,
   ClientOptions,
+  ClientResponse,
   RequestOptions,
   RetryOptions,
   RetryInfo,
@@ -88,6 +95,7 @@ export {
   ConfigurationError,
   RateLimitError,
   CircuitBreakerError,
+  SecurityError,
   // Legacy error classes (deprecated)
   AdvancedClientFetchError,
   AdvancedClientFetchAbortError,
@@ -101,6 +109,7 @@ export {
   isConfigurationError,
   isRateLimitError,
   isCircuitBreakerError,
+  isSecurityError,
   // Axios compatibility
   AxiosError,
 } from './errors';
@@ -126,6 +135,11 @@ export {
   buildURL,
   mergeHeaders,
   normalizeBody,
+  getBodySize,
+  getBodyKey,
+  isReadableStream,
+  registerRequestBody,
+  getRegisteredRequestBody,
   generateRequestId,
   deepMerge,
   sleep,
@@ -214,6 +228,7 @@ export {
   createComprehensiveSecurity,
   createEnhancedSecurity,
   createSafeClient,
+  createSecurityGuards,
   type SecurityViolation,
 } from './security';
 
@@ -225,4 +240,7 @@ export {
   formatCookie,
   createCookieJar,
   createCookieMiddleware,
+  splitSetCookieHeader,
+  getSetCookies,
+  MemoryCookieJar,
 } from './cookie-manager';

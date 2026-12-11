@@ -2,7 +2,7 @@
  * Metrics plugin for Advanced Client Fetch
  */
 
-import type { Middleware, Metrics } from '@advanced-client-fetch/core';
+import { getRequestSize, type Middleware, type Metrics } from '@advanced-client-fetch/core';
 
 export interface MetricsOptions {
   /** Callback for metrics data */
@@ -53,15 +53,13 @@ export function metrics(options: MetricsOptions = {}): Middleware {
 
   return async (ctx: any, next: any) => {
     const startTime = performance.now();
-    const _requestId = (ctx.meta as any).requestId || 'unknown';
-    
+
     // Skip if sampling
     if (Math.random() > sampling) {
       return next();
     }
 
     let error: Error | undefined;
-    let retryCount = 0;
 
     try {
       await next();
@@ -72,16 +70,30 @@ export function metrics(options: MetricsOptions = {}): Middleware {
       const endTime = performance.now();
       const duration = endTime - startTime;
 
+      const res = ctx.res ?? ctx.response;
+      const contentLength = res?.headers?.get('content-length');
+      let requestSize = ctx.meta.requestSize;
+      if (requestSize === undefined) {
+        try {
+          requestSize = getRequestSize(ctx.req);
+        } catch {
+          requestSize = undefined;
+        }
+      }
+
       const metricsData: Metrics = {
         url: ctx.req.url,
         method: ctx.req.method,
-        status: ctx.res?.status,
+        status: res?.status,
         startTime,
         endTime,
         duration,
-        retries: retryCount,
-        requestSize: ctx.meta.requestSize,
-        responseSize: ctx.meta.responseSize,
+        // Number of retries performed by the retry plugin (when metrics wraps it) or the
+        // attempt index (when metrics runs inside it)
+        retries: typeof ctx.retryCount === 'number' ? ctx.retryCount : 0,
+        requestSize,
+        responseSize:
+          ctx.meta.responseSize ?? (contentLength ? parseInt(contentLength, 10) : undefined),
         cacheHit: ctx.meta.cacheHit,
         error: error?.message,
       };
@@ -206,7 +218,7 @@ export function metricsWithHistogram(
       const key = `${data.method}:${new URL(data.url).pathname}`;
       const duration = data.duration || 0;
       
-      let bucketCounts = histogram.get(key) || new Array(buckets.length + 1).fill(0);
+      const bucketCounts = histogram.get(key) || new Array(buckets.length + 1).fill(0);
       
       // Find appropriate bucket
       let bucketIndex = buckets.length; // +Inf bucket

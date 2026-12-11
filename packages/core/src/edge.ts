@@ -4,6 +4,7 @@
 
 import { createClient } from './client';
 import type { Client, ClientOptions } from './types';
+import { VERSION } from './version';
 
 /**
  * Create a client optimized for edge runtimes
@@ -12,7 +13,7 @@ export function createEdgeClient(options: ClientOptions = {}): Client {
   return createClient({
     ...options,
     headers: {
-      'User-Agent': 'advanced-client-fetch-edge/1.0.0',
+      'User-Agent': `advanced-client-fetch-edge/${VERSION}`,
       ...options.headers,
     },
     // Edge-specific optimizations

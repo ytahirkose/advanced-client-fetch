@@ -1,4 +1,8 @@
+import { readFileSync } from 'node:fs';
 import { defineConfig } from 'tsup';
+
+// The core is published as part of the root `advanced-client-fetch` package
+const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
 
 export default defineConfig({
   entry: {
@@ -22,6 +26,9 @@ export default defineConfig({
   treeshake: true,
   target: 'es2020',
   platform: 'neutral',
+  define: {
+    __ACF_VERSION__: JSON.stringify(pkg.version)
+  },
   external: [
     'fs',
     'path',

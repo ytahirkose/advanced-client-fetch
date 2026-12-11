@@ -62,6 +62,7 @@ export {
   clearDedupeCache,
   type DedupePluginOptions,
   type DedupeStorage,
+  type DedupeStats,
   type InFlightRequest,
   MemoryDedupeStorage,
 } from './dedupe.js';
