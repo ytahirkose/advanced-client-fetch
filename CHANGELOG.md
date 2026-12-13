@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-13
+
 ### Breaking / behaviour changes (please read)
 - **`dedupe()` no longer caches completed responses by default** and only deduplicates `GET`/`HEAD`/`OPTIONS`. Previously every method (including `POST`/`PUT`) was keyed by method+URL without the body and completed responses were replayed for 30 s, so repeated writes never reached the server. New defaults: `maxAge: 0` (in-flight sharing only), `methods: ['GET','HEAD','OPTIONS']`, `maxPending: 100`. `maxAge > 0` is opt-in and only applies to safe methods and 2xx responses. All presets now use these defaults (the Node production preset no longer sets `maxAge: 60000`).
 - **`Client` typing:** every method is now typed as `Promise<ClientResponse<T>>` (`{ data, status, statusText, headers, request, config, meta }`), matching what was always returned at runtime. Code that used `(res as any).data` can use `res.data`; code that (incorrectly) typed `T` as the envelope must move the type to `data`.
