@@ -474,7 +474,7 @@ export interface NodeSslOptions {
 // Stream types
 export interface StreamOptions {
   highWaterMark?: number;
-  encoding?: BufferEncoding;
+  encoding?: string;
   objectMode?: boolean;
 }
 

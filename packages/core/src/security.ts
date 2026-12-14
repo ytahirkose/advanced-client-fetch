@@ -13,7 +13,7 @@ import type {
 } from './types';
 import { createClient } from './client';
 import { SecurityError, RateLimitError } from './errors';
-import { getRequestSize } from './utils';
+import { cloneRequest, getRequestSize } from './utils';
 
 export type { SecurityOptions, SecurityViolation, SafeClientOptions };
 
@@ -424,7 +424,7 @@ export function createSSRFProtection(options: SecurityOptions = {}): Middleware 
     let cachedBodyBuffer: ArrayBuffer | undefined;
 
     if (currentReq.redirect !== 'manual') {
-      currentReq = new Request(currentReq, { redirect: 'manual' });
+      currentReq = cloneRequest(currentReq, { redirect: 'manual' });
       ctx.req = currentReq;
       ctx.request = currentReq;
     }
@@ -617,7 +617,7 @@ export function createSecurityGuards(options: SecurityOptions = {}): Middleware 
           url,
           timestamp: Date.now()
         });
-        const updated = new Request(ctx.req, { headers });
+        const updated = cloneRequest(ctx.req, { headers });
         ctx.req = updated;
         ctx.request = updated;
       }
@@ -757,7 +757,7 @@ export function createRedirectSecurity(_options: SecurityOptions = {}): Middlewa
   return async (ctx: Context, next: () => Promise<void>) => {
     const originalHeaders = new Headers(ctx.req.headers);
     const cleanedHeaders = blockDangerousHeaders(originalHeaders);
-    const updatedReq = new Request(ctx.req, { headers: cleanedHeaders });
+    const updatedReq = cloneRequest(ctx.req, { headers: cleanedHeaders });
 
     ctx.req = updatedReq;
     ctx.request = updatedReq;
@@ -785,7 +785,7 @@ export function createSecurityMiddleware(options: SecurityOptions = {}): Middlew
     await assertResolvedAddressesSafe(ctx.req.url, options);
 
     const cleanedHeaders = cleanHopByHopHeaders(ctx.req.headers);
-    const updatedReq = new Request(ctx.req, { headers: cleanedHeaders });
+    const updatedReq = cloneRequest(ctx.req, { headers: cleanedHeaders });
     ctx.req = updatedReq;
     ctx.request = updatedReq;
 
@@ -906,7 +906,7 @@ export function createComprehensiveSecurity(options: SecurityOptions = {}): Midd
     const sanitizedHeaders = sanitizeHeaders(ctx.req.headers);
     const cleanedHeaders = cleanHopByHopHeaders(sanitizedHeaders);
 
-    const updatedReq = new Request(ctx.req, { headers: cleanedHeaders });
+    const updatedReq = cloneRequest(ctx.req, { headers: cleanedHeaders });
     ctx.req = updatedReq;
     ctx.request = updatedReq;
 

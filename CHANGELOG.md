@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-14
+
+### Fixes (`advanced-client-fetch`)
+- **Browser / Edge `.d.ts` compatibility:** replaced Node-only `BufferEncoding` in `StreamOptions` (`string`) and `Buffer` in `createHTTPSAgent` (`Uint8Array`, which `Buffer` extends) so consumers compiling without `@types/node` and `skipLibCheck: false` succeed cleanly.
+- **Security middleware body registry:** `createSecurityGuards` (`blockedHeaders`), `createSSRFProtection` (`redirect: 'manual'`), `createRedirectSecurity`, `createSecurityMiddleware`, and `createComprehensiveSecurity` now use `cloneRequest()` when rewriting `Request` objects so `getRegisteredRequestBody()` / `getRequestSize()` and `maxRequestSize` guards continue working when `Content-Length` is absent.
+- **Timeout classification:** `createAttemptSignal()` now aborts with an `Error` whose `name === 'TimeoutError'`, and `isRetryableError()` recognizes `AdvancedClientFetchAbortError` instances with `reason === 'timeout'` or `code === 'TIMEOUT_ERROR'`.
+- **Package `exports`:** updated `.` and `./all` export maps to pair ESM with `.d.ts` and CommonJS `require` with `.d.cts`, and exported `./package.json`.
+
+### Fixes (`advanced-client-fetch-axios-adapter@1.4.1`)
+- Shipped `LICENSE` alongside `dist/` and `README.md` (as declared in `files`).
+- Updated `exports` to pair `import` with `.d.ts`, `require` with `.d.cts`, and expose `./package.json`.
+
 ## [1.6.0] - 2026-12-13
 
 ### Breaking / behaviour changes (please read)

@@ -82,11 +82,11 @@ export function createHTTPSAgent(options: {
   timeout?: number;
   freeSocketTimeout?: number;
   rejectUnauthorized?: boolean;
-  ca?: string | Buffer | Array<string | Buffer>;
-  cert?: string | Buffer | Array<string | Buffer>;
-  key?: string | Buffer | Array<string | Buffer>;
+  ca?: string | Uint8Array | Array<string | Uint8Array>;
+  cert?: string | Uint8Array | Array<string | Uint8Array>;
+  key?: string | Uint8Array | Array<string | Uint8Array>;
   passphrase?: string;
-  pfx?: string | Buffer | Array<string | Buffer>;
+  pfx?: string | Uint8Array | Array<string | Uint8Array>;
 } = {}) {
   return {
     keepAlive: options.keepAlive ?? true,

@@ -27,6 +27,9 @@ import {
   getSetCookies,
   createCookieJar,
   parseCookie,
+  getRegisteredRequestBody,
+  isRetryableError,
+  AdvancedClientFetchAbortError,
   VERSION,
   type Middleware,
   type SecurityViolation
@@ -405,4 +408,53 @@ describe('per-request options wiring', () => {
 it('VERSION matches the root package version', () => {
   const pkg = JSON.parse(readFileSync(new URL('../../../../package.json', import.meta.url), 'utf8'));
   expect(VERSION).toBe(pkg.version);
+});
+
+describe('1.6.1 audit regressions', () => {
+  it('enforces maxRequestSize even after blockedHeaders rewrites Request without Content-Length', async () => {
+    const violations: SecurityViolation[] = [];
+    const client = createSafeClient({
+      blockedHeaders: ['x-secret'],
+      maxRequestSize: 10,
+      onSecurityViolation: (v) => violations.push(v),
+      transport: async () => new Response('ok')
+    });
+
+    await expect(
+      client.post('https://api.example.com/upload', '0123456789abcdef', {
+        headers: { 'x-secret': 'leak' }
+      })
+    ).rejects.toBeInstanceOf(SecurityError);
+    expect(violations.some((v) => v.type === 'size')).toBe(true);
+  });
+
+  it('createSSRFProtection preserves registered request body for downstream middleware', async () => {
+    let seenBody: unknown;
+    let seenSize = 0;
+    const inspect: Middleware = async (ctx, next) => {
+      seenBody = getRegisteredRequestBody(ctx.req);
+      seenSize = getRequestSize(ctx.req);
+      await next();
+    };
+    const client = createClient({
+      plugins: [createSSRFProtection(), inspect],
+      transport: async () => new Response('ok')
+    });
+
+    await client.post('https://api.example.com/items', { hello: 'world' });
+    expect(seenBody).toBe('{"hello":"world"}');
+    expect(seenSize).toBe(17);
+  });
+
+  it('createAttemptSignal aborts with TimeoutError reason and isRetryableError recognizes client timeout errors', async () => {
+    const attemptSignal = createAttemptSignal(undefined, 15);
+    await new Promise<void>((resolve) => {
+      attemptSignal.addEventListener('abort', () => resolve(), { once: true });
+    });
+    expect((attemptSignal.reason as Error)?.name).toBe('TimeoutError');
+    attemptSignal.cleanup();
+
+    expect(isRetryableError(new AdvancedClientFetchAbortError('timed out', 'timeout'))).toBe(true);
+    expect(isRetryableError(new AdvancedClientFetchAbortError('cancelled', 'aborted'))).toBe(false);
+  });
 });

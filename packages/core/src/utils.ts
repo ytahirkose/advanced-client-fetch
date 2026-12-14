@@ -473,7 +473,9 @@ export function createAttemptSignal(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => {
     originalSignal?.removeEventListener('abort', onAbort);
-    controller.abort(new Error(`Attempt timeout after ${timeoutMs}ms`));
+    const timeoutErr = new Error(`Attempt timeout after ${timeoutMs}ms`);
+    timeoutErr.name = 'TimeoutError';
+    controller.abort(timeoutErr);
   }, timeoutMs);
   if (typeof (timeoutId as any).unref === 'function') {
     (timeoutId as any).unref();
@@ -510,7 +512,7 @@ export function isRetryableError(error: any): boolean {
   }
   
   // Timeout errors are retryable
-  if (error.name === 'TimeoutError') {
+  if (error.name === 'TimeoutError' || error.reason === 'timeout' || error.code === 'TIMEOUT_ERROR') {
     return true;
   }
   
