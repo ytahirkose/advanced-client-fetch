@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.7.1] - 2026-12-21
+
+### Fixes (`advanced-client-fetch`)
+- **Entity decoder prototype guard (`agent-tool.ts`):** Checked own properties via `Object.prototype.hasOwnProperty.call` in `decodeHtmlEntities()` so `&toString;`, `&constructor;`, `&valueOf;`, and `&__proto__;` never leak `Object.prototype` functions into extracted text.
+- **DNS resolver resilience (`agent-tool.ts`):** Cleared rejected `dnsPromise` on transient `node:dns/promises` import failure and stripped optional IPv6 `[...]` brackets before lookup/cache key normalization.
+- **Bounded `maxBytes` / `maxChars` (`agent-tool.ts`):** Normalized negative or non-finite `maxBytes`/`maxChars` to safe defaults in `createSafeFetchTool()` so `truncateText()` cannot slice with negative bounds.
+
 ## [1.4.2] - 2026-12-21 (`advanced-client-fetch-axios-adapter`)
 
 ### Fixes (`advanced-client-fetch-axios-adapter@1.4.2`)

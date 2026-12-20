@@ -99,13 +99,24 @@ export function createNodeDnsResolver(
 
   const loadDns = () => {
     if (!dnsPromise) {
-      dnsPromise = import('node:dns/promises') as any;
+      dnsPromise = (import('node:dns/promises') as Promise<{
+        lookup: (
+          hostname: string,
+          opts: { all: true; verbatim: true }
+        ) => Promise<Array<{ address: string }>>;
+      }>).catch((err) => {
+        dnsPromise = undefined;
+        throw err;
+      });
     }
     return dnsPromise!;
   };
 
   return async (hostname: string): Promise<string[]> => {
-    const key = hostname.trim().replace(/\.+$/, '').toLowerCase();
+    const trimmed = hostname.trim();
+    const unbracketed =
+      trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed;
+    const key = unbracketed.replace(/\.+$/, '').toLowerCase();
 
     if (cache) {
       const now = Date.now();
@@ -207,7 +218,9 @@ function decodeHtmlEntities(text: string): string {
       const cp = parseInt(lower.slice(1), 10);
       return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
     }
-    return NAMED_HTML_ENTITIES[lower] ?? match;
+    return Object.prototype.hasOwnProperty.call(NAMED_HTML_ENTITIES, lower)
+      ? NAMED_HTML_ENTITIES[lower]
+      : match;
   });
 }
 
@@ -367,13 +380,22 @@ export function createSafeFetchTool(options: SafeFetchToolOptions = {}): SafeFet
   const {
     name = 'fetch_url',
     description = 'Safely fetch a public HTTP/HTTPS URL with SSRF protection, redirect validation, response byte limits, optional HTML-to-text extraction, and character truncation.',
-    maxBytes = 2 * 1024 * 1024,
+    maxBytes: rawMaxBytes = 2 * 1024 * 1024,
     timeoutMs = 15000,
-    maxChars = 20000,
+    maxChars: rawMaxChars = 20000,
     stripHtml = true,
     validateStatus = () => true,
     ...safeClientOptions
   } = options;
+
+  const maxBytes =
+    typeof rawMaxBytes === 'number' && Number.isFinite(rawMaxBytes) && rawMaxBytes >= 0
+      ? Math.floor(rawMaxBytes)
+      : 2 * 1024 * 1024;
+  const maxChars =
+    typeof rawMaxChars === 'number' && Number.isFinite(rawMaxChars) && rawMaxChars >= 0
+      ? Math.floor(rawMaxChars)
+      : 20000;
 
   const client = createSafeClient({
     ...safeClientOptions,

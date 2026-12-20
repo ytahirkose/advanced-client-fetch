@@ -107,6 +107,9 @@ describe('stripHtmlToText', () => {
     expect(stripHtmlToText(adversarial)).toBe('');
     expect(stripHtmlToText('<p>ok</p><!-- unclosed comment')).toBe('ok');
     expect(stripHtmlToText('&#999999999;')).toBe('&#999999999;');
+    expect(stripHtmlToText('&toString; &constructor; &valueOf; &__proto__;')).toBe(
+      '&toString; &constructor; &valueOf; &__proto__;'
+    );
   });
 });
 
@@ -186,6 +189,24 @@ describe('createSafeFetchTool', () => {
       text: '{"ok":true}',
       truncated: false,
       bytesRead: 11
+    });
+
+    const zeroCharsTool = createSafeFetchTool({
+      maxChars: 0,
+      transport: async () => new Response('hello world', { status: 200, headers: { 'content-type': 'text/plain' } })
+    });
+    expect(await zeroCharsTool.execute({ url: 'https://api.example.com/z' })).toMatchObject({
+      text: '',
+      truncated: true
+    });
+
+    const negCharsTool = createSafeFetchTool({
+      maxChars: -5,
+      transport: async () => new Response('hello world', { status: 200, headers: { 'content-type': 'text/plain' } })
+    });
+    expect(await negCharsTool.execute({ url: 'https://api.example.com/n' })).toMatchObject({
+      text: 'hello world',
+      truncated: false
     });
   });
 });
