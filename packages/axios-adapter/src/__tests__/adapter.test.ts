@@ -228,4 +228,45 @@ describe('advanced-client-fetch-axios-adapter', () => {
     const pkg = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
     expect(createAxiosAdapter().VERSION).toBe(pkg.version);
   });
+
+  it('merges headers case-insensitively, overrides lowercase authorization on auth, and blocks prototype keys', async () => {
+    const seen: Request[] = [];
+    const api = createAxiosAdapter({
+      baseURL: 'https://api.example.com',
+      headers: {
+        'content-type': 'text/plain',
+        'x-parent': '1',
+        common: { 'x-common': 'parent' }
+      },
+      params: { a: '1', b: 'parent' },
+      transport: async (req) => {
+        seen.push(req);
+        return new Response('ok', { status: 200 });
+      }
+    });
+
+    const poisonedHeaders = JSON.parse('{"__proto__":{"polluted":"yes"},"Content-Type":"application/json","authorization":"Bearer stale"}');
+    await api.post('/items', { ok: true }, {
+      headers: poisonedHeaders,
+      auth: { username: 'u', password: 'p' }
+    });
+
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(seen[0].headers.get('content-type')).toBe('application/json');
+    expect(seen[0].headers.get('authorization')).toBe('Basic ' + Buffer.from('u:p').toString('base64'));
+    expect(seen[0].headers.get('x-parent')).toBe('1');
+    expect(seen[0].headers.get('x-common')).toBe('parent');
+
+    // instance.create() merges headers (incl. Headers instances and method groups) & params
+    const child = api.create({
+      headers: new Headers({ 'X-Parent': '2', 'x-child': 'yes' }),
+      params: { b: 'child', c: '3' }
+    });
+    await child.get('/merged');
+    expect(seen[1].headers.get('x-parent')).toBe('2');
+    expect(seen[1].headers.get('x-child')).toBe('yes');
+    expect(seen[1].headers.get('x-common')).toBe('parent');
+    expect(seen[1].headers.get('content-type')).toBe('text/plain');
+    expect(seen[1].url).toBe('https://api.example.com/merged?a=1&b=child&c=3');
+  });
 });

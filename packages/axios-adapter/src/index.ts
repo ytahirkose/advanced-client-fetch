@@ -70,6 +70,50 @@ interface InterceptorEntry<V> {
 }
 
 const METHOD_HEADER_KEYS = ['common', 'get', 'post', 'put', 'patch', 'delete', 'head', 'options'];
+const FORBIDDEN_HEADER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function setHeaderCaseInsensitive(target: Record<string, string>, key: string, value: string): void {
+  const lower = key.toLowerCase();
+  if (FORBIDDEN_HEADER_KEYS.has(lower)) return;
+  for (const existing of Object.keys(target)) {
+    if (existing.toLowerCase() === lower && existing !== key) {
+      delete target[existing];
+    }
+  }
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true
+  });
+}
+
+function mergeRawHeaders(
+  base: AxiosRequestConfig['headers'],
+  override: AxiosRequestConfig['headers']
+): Record<string, any> {
+  const out: Record<string, any> = {};
+  const apply = (src: any) => {
+    if (!src || typeof src !== 'object') return;
+    if (typeof Headers !== 'undefined' && src instanceof Headers) {
+      src.forEach((value, key) => setHeaderCaseInsensitive(out, key, value));
+      return;
+    }
+    for (const [key, value] of Object.entries(src)) {
+      const lower = key.toLowerCase();
+      if (FORBIDDEN_HEADER_KEYS.has(lower)) continue;
+      if (METHOD_HEADER_KEYS.includes(lower) && value && typeof value === 'object') {
+        const prev = out[lower] && typeof out[lower] === 'object' ? out[lower] : {};
+        out[lower] = mergeRawHeaders(prev, value as Record<string, any>);
+      } else if (value !== undefined && value !== null && value !== false) {
+        setHeaderCaseInsensitive(out, key, String(value));
+      }
+    }
+  };
+  apply(base);
+  apply(override);
+  return out;
+}
 
 /** Flatten axios-style headers ({ common, get, post, ...flat }) for one method */
 function flattenHeaders(headers: any, method: string): Record<string, string> {
@@ -77,16 +121,17 @@ function flattenHeaders(headers: any, method: string): Record<string, string> {
   if (!headers) return result;
   if (typeof Headers !== 'undefined' && headers instanceof Headers) {
     headers.forEach((value, key) => {
-      result[key] = value;
+      setHeaderCaseInsensitive(result, key, value);
     });
     return result;
   }
   const assign = (source: any) => {
     if (!source || typeof source !== 'object') return;
     for (const [key, value] of Object.entries(source)) {
-      if (METHOD_HEADER_KEYS.includes(key.toLowerCase())) continue;
+      const lower = key.toLowerCase();
+      if (FORBIDDEN_HEADER_KEYS.has(lower) || METHOD_HEADER_KEYS.includes(lower)) continue;
       if (value === undefined || value === null || value === false) continue;
-      result[key] = String(value);
+      setHeaderCaseInsensitive(result, key, String(value));
     }
   };
   assign(headers.common);
@@ -97,14 +142,16 @@ function flattenHeaders(headers: any, method: string): Record<string, string> {
 
 function mergeConfig(defaults: AxiosRequestConfig, config: AxiosRequestConfig): AxiosRequestConfig {
   const method = (config.method || defaults.method || 'get').toLowerCase();
+  const headers = flattenHeaders(defaults.headers, method);
+  const configHeaders = flattenHeaders(config.headers, method);
+  for (const [key, value] of Object.entries(configHeaders)) {
+    setHeaderCaseInsensitive(headers, key, value);
+  }
   return {
     ...defaults,
     ...config,
     method,
-    headers: {
-      ...flattenHeaders(defaults.headers, method),
-      ...flattenHeaders(config.headers, method)
-    },
+    headers,
     params:
       defaults.params || config.params ? { ...defaults.params, ...config.params } : undefined
   };
@@ -256,9 +303,10 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
     const requestHeaders = flattenHeaders(config.headers, method);
 
     if (config.auth) {
-      requestHeaders.Authorization = encodeBasicAuth(
-        config.auth.username ?? '',
-        config.auth.password ?? ''
+      setHeaderCaseInsensitive(
+        requestHeaders,
+        'Authorization',
+        encodeBasicAuth(config.auth.username ?? '', config.auth.password ?? '')
       );
     }
 
@@ -423,7 +471,17 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
 
     defaults,
 
-    create: (config?: AxiosAdapterOptions) => createAxiosAdapter({ ...options, ...config }),
+    create: (config?: AxiosAdapterOptions) => {
+      const hasHeaders = options.headers !== undefined || config?.headers !== undefined;
+      const mergedParams =
+        options.params || config?.params ? { ...options.params, ...config?.params } : undefined;
+      return createAxiosAdapter({
+        ...options,
+        ...config,
+        ...(hasHeaders ? { headers: mergeRawHeaders(options.headers, config?.headers) } : {}),
+        ...(mergedParams ? { params: mergedParams } : {})
+      });
+    },
 
     CancelToken: {
       source: () => {

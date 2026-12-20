@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-21 (`advanced-client-fetch-axios-adapter`)
+
+### Fixes (`advanced-client-fetch-axios-adapter@1.4.2`)
+- **Case-insensitive header merging & prototype guard:** Added `setHeaderCaseInsensitive()` so `config.headers` overrides `defaults.headers` regardless of casing (e.g. `Content-Type` overrides `content-type`), `config.auth` replaces lowercase `authorization` instead of producing duplicate header keys, and `__proto__`/`constructor`/`prototype` keys are ignored.
+- **`instance.create()` merging:** Fixed `api.create(config)` so `headers` (including `Headers` instances and method groups) and `params` merge cleanly with parent options instead of overwriting them.
+- **Packaging:** Included `SECURITY.md` in published `advanced-client-fetch-axios-adapter` tarball `files`.
+
 ## [1.7.0] - 2026-12-21
 
 ### Features (`advanced-client-fetch`)
