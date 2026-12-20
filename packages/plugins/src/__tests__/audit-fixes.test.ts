@@ -344,3 +344,84 @@ describe('metrics, progress, xsrf', () => {
     expect(seen[2].headers.get('x-csrf')).toBe('tok=1');
   });
 });
+
+describe('1.7.0 plugin audit regressions', () => {
+  it('cache respects comma-separated Vary: * and does not confuse s-maxage with max-age', async () => {
+    let calls = 0;
+    const client = createClient({
+      plugins: [cache({ ttl: 60_000 })],
+      transport: async (req) => {
+        calls++;
+        if (req.url.endsWith('/vary-list')) {
+          return new Response(`v${calls}`, { headers: { vary: 'Accept-Encoding, *' } });
+        }
+        return new Response(`m${calls}`, {
+          headers: { 'cache-control': 's-maxage=0, max-age=60' }
+        });
+      }
+    });
+
+    await client.get('https://api.example.com/vary-list');
+    await client.get('https://api.example.com/vary-list');
+    expect(calls).toBe(2);
+
+    await client.get('https://api.example.com/smaxage');
+    await client.get('https://api.example.com/smaxage');
+    expect(calls).toBe(3);
+  });
+
+  it('retry matches methods case-insensitively and cancels unused template body streams', async () => {
+    let calls = 0;
+    const client = createClient({
+      plugins: [retry({ retries: 1, minDelay: 1, maxDelay: 1, methods: ['post' as any] })],
+      transport: async (req) => {
+        calls++;
+        await req.text();
+        return new Response('x', { status: calls === 1 ? 503 : 200 });
+      }
+    });
+    const res = await client.post('https://api.example.com/p', { ok: true });
+    expect(res.status).toBe(200);
+    expect(calls).toBe(2);
+  });
+
+  it('timeout does not trigger unhandledRejection when next() rejects after timeout wins', async () => {
+    const { timeout } = await import('../timeout');
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const client = createClient({
+        plugins: [timeout({ timeout: 10 })],
+        transport: () =>
+          new Promise((_resolve, reject) => {
+            setTimeout(() => reject(new Error('late failure')), 30);
+          })
+      });
+      await expect(client.get('https://api.example.com/slow')).rejects.toThrow();
+      await new Promise((r) => setTimeout(r, 60));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('proxy bypass enforces dot boundary for *.example.com patterns', async () => {
+    const { proxy } = await import('../proxy');
+    const seen: unknown[] = [];
+    const client = createClient({
+      plugins: [
+        proxy({ proxy: { host: 'proxy.local', port: 8080 }, bypass: ['*.example.com'] }),
+        async (ctx, next) => {
+          seen.push(ctx.state.proxy);
+          await next();
+        }
+      ],
+      transport: async () => new Response('ok')
+    });
+    await client.get('https://sub.example.com/a');
+    await client.get('https://evil-example.com/b');
+    expect(seen[0]).toBeUndefined();
+    expect(seen[1]).toEqual({ host: 'proxy.local', port: 8080 });
+  });
+});

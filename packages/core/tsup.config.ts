@@ -44,6 +44,8 @@ export default defineConfig({
     'zlib',
     'net',
     'tls',
-    'dns'
+    'dns',
+    'node:dns',
+    'node:dns/promises'
   ]
 });

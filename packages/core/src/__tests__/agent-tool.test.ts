@@ -1,0 +1,191 @@
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import {
+  createNodeDnsResolver,
+  createSafeFetchTool,
+  stripHtmlToText,
+  SecurityError,
+  ValidationError
+} from '../index';
+
+const mockLookup = vi.fn();
+
+vi.mock('node:dns/promises', () => ({
+  lookup: (...args: unknown[]) => mockLookup(...args)
+}));
+
+afterEach(() => {
+  vi.useRealTimers();
+  mockLookup.mockReset();
+});
+
+describe('createNodeDnsResolver', () => {
+  it('calls lookup(hostname, { all: true, verbatim: true }) and returns all addresses', async () => {
+    mockLookup.mockResolvedValueOnce([
+      { address: '93.184.216.34', family: 4 },
+      { address: '2606:2800:220:1:248:1893:25c8:1946', family: 6 }
+    ]);
+
+    const resolve = createNodeDnsResolver();
+    const addresses = await resolve('Example.COM.');
+    expect(addresses).toEqual(['93.184.216.34', '2606:2800:220:1:248:1893:25c8:1946']);
+    expect(mockLookup).toHaveBeenCalledWith('example.com', { all: true, verbatim: true });
+  });
+
+  it('defaults to ttlMs: 0 (no caching) and supports TTL cache with maxEntries eviction', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1000);
+
+    mockLookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
+    const noCache = createNodeDnsResolver();
+    await noCache('a.example.com');
+    await noCache('a.example.com');
+    expect(mockLookup).toHaveBeenCalledTimes(2);
+
+    mockLookup.mockClear();
+    const cached = createNodeDnsResolver({ ttlMs: 500, maxEntries: 2 });
+    const first = await cached('a.example.com');
+    first.push('mutated'); // returned copy must not pollute cache
+    expect(await cached('a.example.com.')).toEqual(['93.184.216.34']);
+    expect(mockLookup).toHaveBeenCalledTimes(1);
+
+    await cached('b.example.com');
+    await cached('c.example.com'); // evicts a.example.com
+    expect(mockLookup).toHaveBeenCalledTimes(3);
+
+    await cached('a.example.com'); // evicted -> lookup again
+    expect(mockLookup).toHaveBeenCalledTimes(4);
+
+    vi.advanceTimersByTime(600); // expire cache
+    await cached('a.example.com');
+    expect(mockLookup).toHaveBeenCalledTimes(5);
+  });
+
+  it('does not cache rejected DNS lookups', async () => {
+    mockLookup
+      .mockRejectedValueOnce(new Error('ENOTFOUND'))
+      .mockResolvedValueOnce([{ address: '93.184.216.34', family: 4 }]);
+
+    const resolve = createNodeDnsResolver({ ttlMs: 5000 });
+    await expect(resolve('flaky.example.com')).rejects.toThrow('ENOTFOUND');
+    expect(await resolve('flaky.example.com')).toEqual(['93.184.216.34']);
+    expect(mockLookup).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('stripHtmlToText', () => {
+  it('strips scripts, styles, noscript, comments, and tags, decodes entities once, and collapses whitespace', () => {
+    const html = `
+      <!doctype html>
+      <html>
+        <head>
+          <style>.hidden { display: none; }</style>
+          <script type="text/javascript">window.secret = "x > y";</script>
+          <noscript>Enable JS</noscript>
+        </head>
+        <body>
+          <!-- secret comment -->
+          <h1>Hello &amp; Welcome</h1>
+          <p data-attr="1 > 0">Tom &amp; Jerry &lt;3&gt; &#169; &#x2014; &quot;quoted&quot; &amp;lt;script&amp;gt;</p>
+          <div>Line 1<br/>Line 2</div>
+          <span>1 < 2</span>
+        </body>
+      </html>
+    `;
+    const text = stripHtmlToText(html);
+    expect(text).not.toContain('display: none');
+    expect(text).not.toContain('window.secret');
+    expect(text).not.toContain('Enable JS');
+    expect(text).not.toContain('secret comment');
+    expect(text).toContain('Hello & Welcome');
+    expect(text).toContain('Tom & Jerry <3> © — "quoted" &lt;script&gt;');
+    expect(text).toContain('Line 1\nLine 2');
+    expect(text).toContain('1 < 2');
+  });
+
+  it('handles unclosed script/style tags and malformed inputs in linear time', () => {
+    const adversarial = '<script>'.repeat(2000) + 'hidden payload';
+    expect(stripHtmlToText(adversarial)).toBe('');
+    expect(stripHtmlToText('<p>ok</p><!-- unclosed comment')).toBe('ok');
+    expect(stripHtmlToText('&#999999999;')).toBe('&#999999999;');
+  });
+});
+
+describe('createSafeFetchTool', () => {
+  it('exposes agent tool metadata and extracts clean text with truncation and byte counts', async () => {
+    const tool = createSafeFetchTool({
+      maxChars: 12,
+      transport: async (req) => {
+        if (req.url === 'https://docs.example.com/start') {
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'https://docs.example.com/page' }
+          });
+        }
+        return new Response(
+          '<html><body><script>evil()</script><p>Hello World! Extra text here.</p></body></html>',
+          {
+            status: 200,
+            headers: { 'content-type': 'text/html; charset=utf-8' }
+          }
+        );
+      }
+    });
+
+    expect(tool.name).toBe('fetch_url');
+    expect(tool.inputSchema.required).toEqual(['url']);
+
+    const result = await tool.execute({ url: 'https://docs.example.com/start' });
+    expect(result.url).toBe('https://docs.example.com/page');
+    expect(result.status).toBe(200);
+    expect(result.contentType).toContain('text/html');
+    expect(result.text).toBe('Hello World!');
+    expect(result.truncated).toBe(true);
+    expect(result.bytesRead).toBeGreaterThan(0);
+    expect(JSON.parse(JSON.stringify(result))).toEqual(result);
+  });
+
+  it('blocks SSRF targets, DNS rebinding via resolveHost, invalid inputs, and oversized responses', async () => {
+    const transport = vi.fn(async (req: Request) => {
+      if (req.url.endsWith('/huge')) {
+        return new Response('a'.repeat(100), { status: 200 });
+      }
+      if (req.url.endsWith('/404')) {
+        return new Response('missing', {
+          status: 404,
+          headers: { 'content-type': 'text/plain' }
+        });
+      }
+      return new Response('{"ok":true}', {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    });
+
+    const tool = createSafeFetchTool({
+      maxBytes: 50,
+      resolveHost: async (host) =>
+        host === 'rebind.example.com' ? ['169.254.169.254'] : ['93.184.216.34'],
+      transport
+    });
+
+    await expect(tool.execute({ url: '' })).rejects.toBeInstanceOf(ValidationError);
+    await expect(tool.execute({ url: 'http://127.0.0.1/admin' })).rejects.toBeInstanceOf(SecurityError);
+    await expect(tool.execute({ url: 'https://rebind.example.com/' })).rejects.toBeInstanceOf(
+      SecurityError
+    );
+    await expect(tool.execute({ url: 'https://api.example.com/huge' })).rejects.toBeInstanceOf(
+      SecurityError
+    );
+
+    const notFound = await tool.execute({ url: 'https://api.example.com/404' });
+    expect(notFound).toMatchObject({ status: 404, text: 'missing', truncated: false, bytesRead: 7 });
+
+    const jsonRes = await tool.execute({ url: 'https://api.example.com/data' });
+    expect(jsonRes).toMatchObject({
+      status: 200,
+      text: '{"ok":true}',
+      truncated: false,
+      bytesRead: 11
+    });
+  });
+});

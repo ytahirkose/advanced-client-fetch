@@ -97,11 +97,21 @@ export class CancelToken implements CancelToken {
 
   static race(requests: Array<{ cancelToken?: CancelToken }>): CancelToken {
     return new CancelToken((cancel) => {
-      requests.forEach(({ cancelToken }) => {
+      const unsubs: Array<() => void> = [];
+      const cleanup = () => {
+        for (const unsub of unsubs) unsub();
+        unsubs.length = 0;
+      };
+      for (const { cancelToken } of requests) {
         if (cancelToken) {
-          cancelToken.subscribe((reason) => cancel(reason.message));
+          unsubs.push(
+            cancelToken.subscribe((reason) => {
+              cleanup();
+              cancel(reason.message);
+            })
+          );
         }
-      });
+      }
     });
   }
 }
@@ -118,9 +128,19 @@ export function isCancel(value: any): value is CancelError {
  */
 export function raceCancelTokens(...tokens: CancelToken[]): CancelToken {
   return new CancelToken((cancel) => {
-    tokens.forEach(token => {
-      token.subscribe((reason) => cancel(reason.message));
-    });
+    const unsubs: Array<() => void> = [];
+    const cleanup = () => {
+      for (const unsub of unsubs) unsub();
+      unsubs.length = 0;
+    };
+    for (const token of tokens) {
+      unsubs.push(
+        token.subscribe((reason) => {
+          cleanup();
+          cancel(reason.message);
+        })
+      );
+    }
   });
 }
 
@@ -128,16 +148,22 @@ export function raceCancelTokens(...tokens: CancelToken[]): CancelToken {
  * Create a cancel token that cancels after a timeout
  */
 export function timeoutCancelToken(timeout: number): CancelToken {
-  return new CancelToken((cancel) => {
-    const timer = setTimeout(() => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const token = new CancelToken((cancel) => {
+    timer = setTimeout(() => {
       cancel(`Request timeout after ${timeout}ms`);
     }, timeout);
-    
-    // Clean up timer if token is canceled before timeout
-    const unsubscribe = () => clearTimeout(timer);
-    // Note: This is a simplified implementation
-    // In a real implementation, you'd need to track the timer cleanup
+    if (typeof (timer as any).unref === 'function') {
+      (timer as any).unref();
+    }
   });
+  token.subscribe(() => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  });
+  return token;
 }
 
 export default CancelToken;

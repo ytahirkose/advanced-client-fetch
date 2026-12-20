@@ -1,0 +1,532 @@
+/**
+ * Bounded Server-Sent Events (SSE) and NDJSON streaming parsers.
+ * Enforces byte and event limits to protect callers (including LLM/AI agent streams)
+ * against unbounded memory consumption on malformed or infinite streams.
+ */
+
+import { AdvancedClientFetchAbortError, SecurityError, ValidationError } from './errors';
+
+export interface SSEEvent {
+  /** Event payload (`data:` lines joined by `\n`) */
+  data: string;
+  /** Event name (`event:` field, if specified) */
+  event?: string;
+  /** Event ID (`id:` field, if specified; values containing NUL are ignored per spec) */
+  id?: string;
+  /** Reconnection delay in ms (`retry:` field, if valid non-negative integer) */
+  retry?: number;
+}
+
+export interface SSEParseOptions {
+  /** Maximum bytes buffered per event or line before throwing SecurityError (default: 1048576 / 1 MiB) */
+  maxEventBytes?: number;
+  /** Maximum number of events yielded before throwing SecurityError (default: unlimited) */
+  maxEvents?: number;
+  /** AbortSignal to cancel reading the stream */
+  signal?: AbortSignal;
+  /** Stop cleanly without yielding when receiving `data: [DONE]` (default: true) */
+  stopOnDone?: boolean;
+}
+
+export interface NDJSONParseOptions {
+  /** Maximum bytes allowed per JSON line before throwing SecurityError (default: 1048576 / 1 MiB) */
+  maxLineBytes?: number;
+  /** Maximum number of JSON records yielded before throwing SecurityError (default: unlimited) */
+  maxEvents?: number;
+  /** AbortSignal to cancel reading the stream */
+  signal?: AbortSignal;
+  /** Skip lines that fail JSON.parse instead of throwing ValidationError (default: false) */
+  ignoreInvalidLines?: boolean;
+}
+
+const DEFAULT_MAX_BYTES = 1024 * 1024;
+const BYTE_CR = 0x0d;
+const BYTE_LF = 0x0a;
+const BYTE_COLON = 0x3a;
+const BYTE_SPACE = 0x20;
+const BOM_0 = 0xef;
+const BOM_1 = 0xbb;
+const BOM_2 = 0xbf;
+
+function createStreamAbortError(signal: AbortSignal): Error {
+  const reason = signal.reason;
+  if (reason instanceof Error) return reason;
+  return new AdvancedClientFetchAbortError(
+    typeof reason === 'string' ? reason : 'Stream aborted',
+    'aborted',
+    signal
+  );
+}
+
+function concatBytes(chunks: Uint8Array[], totalLength: number): Uint8Array {
+  if (chunks.length === 0 || totalLength === 0) return new Uint8Array(0);
+  if (chunks.length === 1) return chunks[0];
+  const merged = new Uint8Array(totalLength);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged;
+}
+
+function stripLeadingBOM(bytes: Uint8Array): Uint8Array {
+  if (bytes.byteLength >= 3 && bytes[0] === BOM_0 && bytes[1] === BOM_1 && bytes[2] === BOM_2) {
+    return bytes.subarray(3);
+  }
+  return bytes;
+}
+
+function normalizeLimit(value: number | undefined, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (!Number.isFinite(value) || value < 0) {
+    throw new ValidationError(`Invalid stream limit: ${value}`, 'limit', value);
+  }
+  return Math.floor(value);
+}
+
+function parseField(line: string): [string, string] {
+  const colonIdx = line.indexOf(':');
+  if (colonIdx === -1) return [line, ''];
+  const field = line.slice(0, colonIdx);
+  let value = line.slice(colonIdx + 1);
+  if (value.charCodeAt(0) === BYTE_SPACE) {
+    value = value.slice(1);
+  }
+  return [field, value];
+}
+
+function createAbortWatcher(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  signal?: AbortSignal
+): { abortPromise?: Promise<never>; cleanup: () => void } {
+  if (!signal) {
+    return { cleanup: () => {} };
+  }
+  let onAbort: (() => void) | undefined;
+  const abortPromise = new Promise<never>((_, reject) => {
+    onAbort = () => {
+      const err = createStreamAbortError(signal);
+      // Reject before cancelling so the abort error deterministically wins Promise.race
+      // over reader.read() resolving with { done: true } on cancellation.
+      reject(err);
+      reader.cancel(err).catch(() => {});
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  abortPromise.catch(() => {});
+  return {
+    abortPromise,
+    cleanup: () => {
+      if (onAbort) {
+        signal.removeEventListener('abort', onAbort);
+        onAbort = undefined;
+      }
+    }
+  };
+}
+
+/**
+ * Parse a Server-Sent Events (`text/event-stream`) `ReadableStream<Uint8Array>`.
+ *
+ * - Supports `data:`, `event:`, `id:`, `retry:`, comment lines (`:`), multi-line `data:`
+ *   joined with `\n`, and `\r\n` / `\r` / `\n` line endings (including chunk-split `\r\n`).
+ * - Enforces `maxEventBytes` (raw UTF-8 bytes per line and per accumulated event) before decoding.
+ * - Stops cleanly on `data: [DONE]` when `stopOnDone` is `true` (default).
+ * - Always cancels the reader and removes abort listeners on abort, early `break`, or error.
+ */
+export async function* parseSSEStream(
+  stream: ReadableStream<Uint8Array>,
+  options: SSEParseOptions = {}
+): AsyncGenerator<SSEEvent> {
+  const maxEventBytes = normalizeLimit(options.maxEventBytes, DEFAULT_MAX_BYTES);
+  const maxEvents =
+    options.maxEvents !== undefined ? normalizeLimit(options.maxEvents, Infinity) : undefined;
+  const signal = options.signal;
+  const stopOnDone = options.stopOnDone !== false;
+
+  if (signal?.aborted) {
+    const err = createStreamAbortError(signal);
+    await stream.cancel(err).catch(() => {});
+    throw err;
+  }
+
+  const reader = stream.getReader();
+  const watcher = createAbortWatcher(reader, signal);
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+
+  let finished = false;
+  let isFirstLine = true;
+  let skipNextLF = false;
+  let lineChunks: Uint8Array[] = [];
+  let lineBytes = 0;
+  let lineIsComment = false;
+  let eventBytes = 0;
+
+  let dataLines: string[] = [];
+  let hasData = false;
+  let eventType: string | undefined;
+  let lastEventId: string | undefined;
+  let retryMs: number | undefined;
+  let eventCount = 0;
+
+  const dispatchEvent = (): { done: boolean; event?: SSEEvent } => {
+    eventBytes = 0;
+    if (!hasData) {
+      eventType = undefined;
+      retryMs = undefined;
+      return { done: false };
+    }
+    const data = dataLines.join('\n');
+    dataLines = [];
+    hasData = false;
+
+    const currentType = eventType;
+    const currentRetry = retryMs;
+    eventType = undefined;
+    retryMs = undefined;
+
+    if (stopOnDone && data === '[DONE]') {
+      return { done: true };
+    }
+
+    if (maxEvents !== undefined && eventCount >= maxEvents) {
+      throw new SecurityError(
+        `SSE stream exceeded maxEvents limit of ${maxEvents}`,
+        'size'
+      );
+    }
+
+    const evt: SSEEvent = { data };
+    if (currentType !== undefined) evt.event = currentType;
+    if (lastEventId !== undefined) evt.id = lastEventId;
+    if (currentRetry !== undefined) evt.retry = currentRetry;
+    eventCount++;
+    return { done: false, event: evt };
+  };
+
+  const processLine = (): { done: boolean; event?: SSEEvent } => {
+    let rawLine = concatBytes(lineChunks, lineBytes);
+    const currentLineBytes = rawLine.byteLength;
+    const wasComment = lineIsComment;
+    lineChunks = [];
+    lineBytes = 0;
+    lineIsComment = false;
+
+    if (isFirstLine) {
+      rawLine = stripLeadingBOM(rawLine);
+      isFirstLine = false;
+    }
+
+    if (rawLine.byteLength === 0) {
+      return dispatchEvent();
+    }
+
+    if (wasComment) {
+      return { done: false };
+    }
+
+    eventBytes += currentLineBytes;
+    if (eventBytes > maxEventBytes) {
+      throw new SecurityError(
+        `SSE event exceeded maxEventBytes limit of ${maxEventBytes} bytes`,
+        'size'
+      );
+    }
+
+    const line = decoder.decode(rawLine);
+    const [field, value] = parseField(line);
+
+    switch (field) {
+      case 'data':
+        dataLines.push(value);
+        hasData = true;
+        break;
+      case 'event':
+        eventType = value;
+        break;
+      case 'id':
+        if (!value.includes('\0')) {
+          lastEventId = value;
+        }
+        break;
+      case 'retry':
+        if (/^\d+$/.test(value)) {
+          const parsed = Number(value);
+          if (Number.isSafeInteger(parsed) && parsed >= 0) {
+            retryMs = parsed;
+          }
+        }
+        break;
+      default:
+        // Ignore unknown fields per EventSource spec
+        break;
+    }
+
+    return { done: false };
+  };
+
+  try {
+    for (;;) {
+      const readPromise = reader.read();
+      readPromise.catch(() => {});
+      const { done, value } = watcher.abortPromise
+        ? await Promise.race([readPromise, watcher.abortPromise])
+        : await readPromise;
+
+      if (done) {
+        finished = true;
+        if (signal?.aborted) {
+          throw createStreamAbortError(signal);
+        }
+        break;
+      }
+
+      if (!value || value.byteLength === 0) continue;
+
+      let start = 0;
+      const len = value.byteLength;
+
+      for (let i = 0; i < len; i++) {
+        const byte = value[i];
+        if (skipNextLF) {
+          skipNextLF = false;
+          if (byte === BYTE_LF) {
+            start = i + 1;
+            continue;
+          }
+        }
+
+        if (lineBytes === 0 && i === start && byte === BYTE_COLON) {
+          lineIsComment = true;
+        }
+
+        if (byte === BYTE_CR || byte === BYTE_LF) {
+          if (i > start) {
+            const slice = value.subarray(start, i);
+            const nextLineBytes = lineBytes + slice.byteLength;
+            if (
+              nextLineBytes > maxEventBytes ||
+              (!lineIsComment && eventBytes + nextLineBytes > maxEventBytes)
+            ) {
+              throw new SecurityError(
+                `SSE event exceeded maxEventBytes limit of ${maxEventBytes} bytes`,
+                'size'
+              );
+            }
+            lineChunks.push(slice);
+            lineBytes = nextLineBytes;
+          }
+
+          if (byte === BYTE_CR) {
+            skipNextLF = true;
+          }
+          start = i + 1;
+
+          const result = processLine();
+          if (result.event !== undefined) {
+            yield result.event;
+          }
+          if (result.done) {
+            return;
+          }
+        }
+      }
+
+      if (start < len) {
+        const slice = value.subarray(start, len);
+        const nextLineBytes = lineBytes + slice.byteLength;
+        if (
+          nextLineBytes > maxEventBytes ||
+          (!lineIsComment && eventBytes + nextLineBytes > maxEventBytes)
+        ) {
+          throw new SecurityError(
+            `SSE event exceeded maxEventBytes limit of ${maxEventBytes} bytes`,
+            'size'
+          );
+        }
+        lineChunks.push(slice);
+        lineBytes = nextLineBytes;
+      }
+    }
+  } finally {
+    watcher.cleanup();
+    if (!finished) {
+      await reader.cancel().catch(() => {});
+    }
+    try {
+      reader.releaseLock();
+    } catch {
+      // already released
+    }
+  }
+}
+
+/**
+ * Parse a newline-delimited JSON (`application/x-ndjson`) `ReadableStream<Uint8Array>`.
+ *
+ * - Enforces `maxLineBytes` (raw UTF-8 bytes per line) before decoding/JSON parsing.
+ * - Handles `\r\n`, `\r`, and `\n` line endings (including chunk-split `\r\n`).
+ * - Skips blank/whitespace-only lines and parses a final trailing line at EOF even without `\n`.
+ * - Always cancels the reader and removes abort listeners on abort, early `break`, or error.
+ */
+export async function* parseNDJSONStream<T = unknown>(
+  stream: ReadableStream<Uint8Array>,
+  options: NDJSONParseOptions = {}
+): AsyncGenerator<T> {
+  const maxLineBytes = normalizeLimit(options.maxLineBytes, DEFAULT_MAX_BYTES);
+  const maxEvents =
+    options.maxEvents !== undefined ? normalizeLimit(options.maxEvents, Infinity) : undefined;
+  const signal = options.signal;
+  const ignoreInvalidLines = options.ignoreInvalidLines === true;
+
+  if (signal?.aborted) {
+    const err = createStreamAbortError(signal);
+    await stream.cancel(err).catch(() => {});
+    throw err;
+  }
+
+  const reader = stream.getReader();
+  const watcher = createAbortWatcher(reader, signal);
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
+
+  let finished = false;
+  let isFirstLine = true;
+  let skipNextLF = false;
+  let lineChunks: Uint8Array[] = [];
+  let lineBytes = 0;
+  let eventCount = 0;
+
+  const parseCurrentLine = (): { hasValue: boolean; value?: T } => {
+    let rawLine = concatBytes(lineChunks, lineBytes);
+    lineChunks = [];
+    lineBytes = 0;
+
+    if (isFirstLine) {
+      rawLine = stripLeadingBOM(rawLine);
+      isFirstLine = false;
+    }
+
+    if (rawLine.byteLength === 0) {
+      return { hasValue: false };
+    }
+
+    const line = decoder.decode(rawLine).trim();
+    if (line.length === 0) {
+      return { hasValue: false };
+    }
+
+    let parsed: T;
+    try {
+      parsed = JSON.parse(line) as T;
+    } catch (error) {
+      if (ignoreInvalidLines) {
+        return { hasValue: false };
+      }
+      throw new ValidationError(
+        `Invalid NDJSON line: ${(error as Error).message}`,
+        'ndjson',
+        line.slice(0, 128)
+      );
+    }
+
+    if (maxEvents !== undefined && eventCount >= maxEvents) {
+      throw new SecurityError(
+        `NDJSON stream exceeded maxEvents limit of ${maxEvents}`,
+        'size'
+      );
+    }
+
+    eventCount++;
+    return { hasValue: true, value: parsed };
+  };
+
+  try {
+    for (;;) {
+      const readPromise = reader.read();
+      readPromise.catch(() => {});
+      const { done, value } = watcher.abortPromise
+        ? await Promise.race([readPromise, watcher.abortPromise])
+        : await readPromise;
+
+      if (done) {
+        finished = true;
+        if (signal?.aborted) {
+          throw createStreamAbortError(signal);
+        }
+        break;
+      }
+
+      if (!value || value.byteLength === 0) continue;
+
+      let start = 0;
+      const len = value.byteLength;
+
+      for (let i = 0; i < len; i++) {
+        const byte = value[i];
+        if (skipNextLF) {
+          skipNextLF = false;
+          if (byte === BYTE_LF) {
+            start = i + 1;
+            continue;
+          }
+        }
+
+        if (byte === BYTE_CR || byte === BYTE_LF) {
+          if (i > start) {
+            const slice = value.subarray(start, i);
+            const nextLineBytes = lineBytes + slice.byteLength;
+            if (nextLineBytes > maxLineBytes) {
+              throw new SecurityError(
+                `NDJSON line exceeded maxLineBytes limit of ${maxLineBytes} bytes`,
+                'size'
+              );
+            }
+            lineChunks.push(slice);
+            lineBytes = nextLineBytes;
+          }
+
+          if (byte === BYTE_CR) {
+            skipNextLF = true;
+          }
+          start = i + 1;
+
+          const result = parseCurrentLine();
+          if (result.hasValue) {
+            yield result.value as T;
+          }
+        }
+      }
+
+      if (start < len) {
+        const slice = value.subarray(start, len);
+        const nextLineBytes = lineBytes + slice.byteLength;
+        if (nextLineBytes > maxLineBytes) {
+          throw new SecurityError(
+            `NDJSON line exceeded maxLineBytes limit of ${maxLineBytes} bytes`,
+            'size'
+          );
+        }
+        lineChunks.push(slice);
+        lineBytes = nextLineBytes;
+      }
+    }
+
+    if (lineBytes > 0) {
+      const result = parseCurrentLine();
+      if (result.hasValue) {
+        yield result.value as T;
+      }
+    }
+  } finally {
+    watcher.cleanup();
+    if (!finished) {
+      await reader.cancel().catch(() => {});
+    }
+    try {
+      reader.releaseLock();
+    } catch {
+      // already released
+    }
+  }
+}

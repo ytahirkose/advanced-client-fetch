@@ -42,6 +42,8 @@ export type {
   ClientOptions,
   ClientResponse,
   RequestOptions,
+  SSERequestOptions,
+  NDJSONRequestOptions,
   RetryOptions,
   RetryInfo,
   CacheOptions,
@@ -244,3 +246,24 @@ export {
   getSetCookies,
   MemoryCookieJar,
 } from './cookie-manager';
+
+// Bounded SSE & NDJSON streaming exports
+export {
+  parseSSEStream,
+  parseNDJSONStream,
+  type SSEEvent,
+  type SSEParseOptions,
+  type NDJSONParseOptions,
+} from './streaming';
+
+// AI agent tool & Node DNS resolver exports
+export {
+  createNodeDnsResolver,
+  createSafeFetchTool,
+  stripHtmlToText,
+  type NodeDnsResolverOptions,
+  type SafeFetchToolOptions,
+  type SafeFetchToolInput,
+  type SafeFetchToolResult,
+  type SafeFetchTool,
+} from './agent-tool';

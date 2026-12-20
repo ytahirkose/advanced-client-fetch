@@ -148,7 +148,10 @@ export function isAborted(signal?: AbortSignal): boolean {
  */
 export function createDelayedSignal(delay: number): AbortSignal {
   const controller = new AbortController();
-  setTimeout(() => controller.abort(), delay);
+  const id = setTimeout(() => controller.abort(), delay);
+  if (typeof (id as any).unref === 'function') {
+    (id as any).unref();
+  }
   return controller.signal;
 }
 

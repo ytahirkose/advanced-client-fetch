@@ -1,7 +1,7 @@
 {
   "name": "advanced-client-fetch",
-  "version": "1.6.1",
-  "description": "SSRF-hardened universal HTTP client for AI agents, webhooks, and modern apps with redirect-hop validation, retry/dedupe/cache plugins, and zero runtime dependencies.",
+  "version": "1.7.0",
+  "description": "SSRF-hardened universal HTTP client for AI agents, webhooks, and modern apps with redirect-hop validation, bounded SSE/NDJSON streaming, fetch_url tool, retry/dedupe/cache plugins, and zero runtime dependencies.",
   "type": "module",
   "private": false,
   "main": "./dist/index.cjs",
@@ -28,11 +28,16 @@
         "default": "./dist/all.cjs"
       }
     },
+    "./llms.txt": "./llms.txt",
     "./package.json": "./package.json"
   },
   "sideEffects": false,
   "files": [
     "dist",
+    "llms.txt",
+    "AGENTS.md",
+    "SECURITY.md",
+    "skills",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"
@@ -82,7 +87,14 @@
     "cloudflare",
     "vercel",
     "serverless",
-    "microservice"
+    "microservice",
+    "sse",
+    "ndjson",
+    "streaming",
+    "ssrf",
+    "ai-agent",
+    "llm",
+    "dns-rebinding"
   ],
   "author": {
     "name": "Yasar Tahir Kose",

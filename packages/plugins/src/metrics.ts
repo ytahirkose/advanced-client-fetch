@@ -177,7 +177,18 @@ export function metricsWithAggregation(
     ...options,
     onMetrics: (data) => {
       const now = Date.now();
-      const key = `${data.method}:${new URL(data.url).pathname}`;
+      let pathname = data.url;
+      try {
+        pathname = new URL(data.url).pathname;
+      } catch {
+        // Keep raw url when unparseable
+      }
+      const key = `${data.method}:${pathname}`;
+
+      if (aggregatedMetrics.size > 1000) {
+        const oldest = aggregatedMetrics.keys().next().value;
+        if (oldest !== undefined) aggregatedMetrics.delete(oldest);
+      }
       
       let aggregated = aggregatedMetrics.get(key);
       if (!aggregated || now - aggregated.lastReset > windowSize) {
@@ -215,8 +226,19 @@ export function metricsWithHistogram(
   return metrics({
     ...options,
     onMetrics: (data) => {
-      const key = `${data.method}:${new URL(data.url).pathname}`;
+      let pathname = data.url;
+      try {
+        pathname = new URL(data.url).pathname;
+      } catch {
+        // Keep raw url when unparseable
+      }
+      const key = `${data.method}:${pathname}`;
       const duration = data.duration || 0;
+
+      if (histogram.size > 1000 && !histogram.has(key)) {
+        const oldest = histogram.keys().next().value;
+        if (oldest !== undefined) histogram.delete(oldest);
+      }
       
       const bucketCounts = histogram.get(key) || new Array(buckets.length + 1).fill(0);
       

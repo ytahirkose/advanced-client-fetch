@@ -11,8 +11,11 @@ import type {
   Transport,
   ResponseType,
   HttpMethod,
-  Middleware
+  Middleware,
+  SSERequestOptions,
+  NDJSONRequestOptions
 } from './types';
+import { parseSSEStream, parseNDJSONStream, type SSEEvent } from './streaming';
 import { compose } from './compose';
 import {
   buildURL,
@@ -95,7 +98,7 @@ export function createClient(options: ClientOptions = {}): Client {
 
       const combined = combineTimeoutAndSignal(
         requestOptions.signal || signal,
-        requestOptions.timeout || timeout
+        requestOptions.timeout ?? timeout
       );
       cleanup = combined.cleanup;
       const combinedSignal = combined.signal;
@@ -301,6 +304,85 @@ export function createClient(options: ClientOptions = {}): Client {
     };
   };
 
+  const createStreamError = (res: ClientResponse<any>): Error => {
+    const status = res.status;
+    const message = `Request failed with status ${status}`;
+    const requestId = res.meta?.requestId as string | undefined;
+    if (status >= 400 && status < 500) {
+      return new ClientError(message, status, res.request, undefined, undefined, requestId);
+    }
+    if (status >= 500) {
+      return new ServerError(message, status, res.request, undefined, undefined, requestId);
+    }
+    return new AdvancedClientFetchError(
+      message,
+      status,
+      res.request,
+      undefined,
+      undefined,
+      requestId
+    );
+  };
+
+  async function* sse(url: string, sseOptions: SSERequestOptions = {}): AsyncGenerator<SSEEvent> {
+    const { maxEventBytes, maxEvents, stopOnDone, signal: reqSignal, ...rest } = sseOptions;
+    const effectiveSignal = reqSignal ?? signal;
+    const res = await request<ReadableStream<Uint8Array> | null>({
+      ...rest,
+      url,
+      headers: mergeHeaders({ Accept: 'text/event-stream' }, rest.headers),
+      responseType: 'stream',
+      ...(effectiveSignal ? { signal: effectiveSignal } : {})
+    });
+
+    if (res.status < 200 || res.status >= 300) {
+      await res.data?.cancel().catch(() => {});
+      throw createStreamError(res);
+    }
+
+    if (!res.data) {
+      return;
+    }
+
+    yield* parseSSEStream(res.data, {
+      ...(maxEventBytes !== undefined ? { maxEventBytes } : {}),
+      ...(maxEvents !== undefined ? { maxEvents } : {}),
+      ...(stopOnDone !== undefined ? { stopOnDone } : {}),
+      ...(effectiveSignal ? { signal: effectiveSignal } : {})
+    });
+  }
+
+  async function* ndjson<T = unknown>(
+    url: string,
+    ndjsonOptions: NDJSONRequestOptions = {}
+  ): AsyncGenerator<T> {
+    const { maxLineBytes, maxEvents, ignoreInvalidLines, signal: reqSignal, ...rest } = ndjsonOptions;
+    const effectiveSignal = reqSignal ?? signal;
+    const res = await request<ReadableStream<Uint8Array> | null>({
+      ...rest,
+      url,
+      headers: mergeHeaders({ Accept: 'application/x-ndjson' }, rest.headers),
+      responseType: 'stream',
+      ...(effectiveSignal ? { signal: effectiveSignal } : {})
+    });
+
+    if (res.status < 200 || res.status >= 300) {
+      await res.data?.cancel().catch(() => {});
+      throw createStreamError(res);
+    }
+
+    if (!res.data) {
+      return;
+    }
+
+    yield* parseNDJSONStream<T>(res.data, {
+      ...(maxLineBytes !== undefined ? { maxLineBytes } : {}),
+      ...(maxEvents !== undefined ? { maxEvents } : {}),
+      ...(ignoreInvalidLines !== undefined ? { ignoreInvalidLines } : {}),
+      ...(effectiveSignal ? { signal: effectiveSignal } : {})
+    });
+  }
+
   return Object.assign(request, {
     request,
     get: createMethod('GET'),
@@ -314,7 +396,9 @@ export function createClient(options: ClientOptions = {}): Client {
     text: createResponseHelper('text'),
     blob: createResponseHelper('blob'),
     arrayBuffer: createResponseHelper('arrayBuffer'),
-    stream: createResponseHelper('stream')
+    stream: createResponseHelper('stream'),
+    sse,
+    ndjson
   }) as Client;
 }
 
@@ -404,12 +488,16 @@ const defaultValidateStatus = (status: number): boolean => {
  */
 async function readLimitedBody(response: Response, maxBytes: number): Promise<Response> {
   const contentLength = response.headers.get('content-length');
-  if (contentLength && parseInt(contentLength, 10) > maxBytes) {
-    throw new ValidationError(
-      `Response size ${contentLength} exceeds maxContentLength of ${maxBytes} bytes`,
-      'maxContentLength',
-      parseInt(contentLength, 10)
-    );
+  if (contentLength) {
+    const parsed = parseInt(contentLength, 10);
+    if (Number.isFinite(parsed) && parsed > maxBytes) {
+      await response.body?.cancel().catch(() => {});
+      throw new ValidationError(
+        `Response size ${contentLength} exceeds maxContentLength of ${maxBytes} bytes`,
+        'maxContentLength',
+        parsed
+      );
+    }
   }
   if (!response.body) return response;
 
@@ -449,17 +537,44 @@ async function readLimitedBody(response: Response, maxBytes: number): Promise<Re
  */
 async function readErrorBody(response: Response, maxBytes?: number): Promise<unknown> {
   if (!response.body || response.bodyUsed) return undefined;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   try {
     const clone = response.clone();
     const contentLength = clone.headers.get('content-length');
-    const limit = maxBytes ?? 1024 * 1024;
-    if (contentLength && parseInt(contentLength, 10) > limit) {
-      await clone.body?.cancel().catch(() => {});
-      return undefined;
+    const limit = maxBytes !== undefined && maxBytes >= 0 ? maxBytes : 1024 * 1024;
+    if (contentLength) {
+      const parsed = parseInt(contentLength, 10);
+      if (Number.isFinite(parsed) && parsed > limit) {
+        // Do not await tee-branch cancel: it stays pending until error.response.body is consumed/cancelled.
+        clone.body?.cancel().catch(() => {});
+        return undefined;
+      }
     }
-    const text = await clone.text();
+    if (!clone.body) return undefined;
+    reader = clone.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) {
+        // Do not await tee-branch cancel: it waits for the original response branch.
+        reader.cancel().catch(() => {});
+        return undefined;
+      }
+      chunks.push(value);
+    }
+    if (total === 0) return undefined;
+    const bytes = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    const text = new TextDecoder('utf-8').decode(bytes);
     if (!text) return undefined;
-    const contentType = clone.headers.get('content-type') || '';
+    const contentType = (clone.headers.get('content-type') || '').toLowerCase();
     if (contentType.includes('json')) {
       try {
         return JSON.parse(text);
@@ -469,7 +584,14 @@ async function readErrorBody(response: Response, maxBytes?: number): Promise<unk
     }
     return text;
   } catch {
+    reader?.cancel().catch(() => {});
     return undefined;
+  } finally {
+    try {
+      reader?.releaseLock();
+    } catch {
+      // ignore
+    }
   }
 }
 
@@ -489,12 +611,16 @@ async function handleResponse<T>(
   if (maxContentLength !== undefined && maxContentLength >= 0) {
     if (responseType === 'stream' || responseType === 'document') {
       const contentLength = response.headers.get('content-length');
-      if (contentLength && parseInt(contentLength, 10) > maxContentLength) {
-        throw new ValidationError(
-          `Response size ${contentLength} exceeds maxContentLength of ${maxContentLength} bytes`,
-          'maxContentLength',
-          parseInt(contentLength, 10)
-        );
+      if (contentLength) {
+        const parsed = parseInt(contentLength, 10);
+        if (Number.isFinite(parsed) && parsed > maxContentLength) {
+          await response.body?.cancel().catch(() => {});
+          throw new ValidationError(
+            `Response size ${contentLength} exceeds maxContentLength of ${maxContentLength} bytes`,
+            'maxContentLength',
+            parsed
+          );
+        }
       }
     } else {
       response = await readLimitedBody(response, maxContentLength);
@@ -518,7 +644,7 @@ async function handleResponse<T>(
       case 'document':
         return response as T;
       default: {
-        const contentType = response.headers.get('content-type');
+        const contentType = response.headers.get('content-type')?.toLowerCase();
         if (contentType?.includes('application/json') || contentType?.includes('+json')) {
           const text = await response.text();
           return (text ? JSON.parse(text) : undefined) as T;

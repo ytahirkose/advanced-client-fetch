@@ -38,12 +38,17 @@ export function proxy(options: ProxyPluginOptions = {}): Middleware {
 
     if (proxyConfig) {
       const url = new URL(req.url);
+      const normalizedHost = url.hostname.replace(/\.+$/, '').toLowerCase();
       const shouldBypass = bypass.some((pattern: string) => {
-        if (pattern.startsWith('*.')) {
-          const domain = pattern.slice(2);
-          return url.hostname.endsWith(domain);
+        const normalizedPattern = pattern.replace(/\.+$/, '').toLowerCase();
+        if (normalizedPattern.startsWith('*.')) {
+          const domain = normalizedPattern.slice(2);
+          return domain.length > 0 && normalizedHost.endsWith(`.${domain}`);
         }
-        return url.hostname === pattern || url.hostname.endsWith('.' + pattern);
+        return (
+          normalizedHost === normalizedPattern ||
+          normalizedHost.endsWith(`.${normalizedPattern}`)
+        );
       });
 
       if (!shouldBypass) {

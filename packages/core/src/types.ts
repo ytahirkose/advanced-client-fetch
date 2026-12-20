@@ -220,6 +220,16 @@ type ClientResult<T> = Promise<ClientResponse<T>>;
  * `.data`. (Up to 1.5.0 the methods were typed as `Promise<T>` although the runtime value was
  * always the envelope.)
  */
+import type { SSEEvent, SSEParseOptions, NDJSONParseOptions } from './streaming';
+
+export interface SSERequestOptions
+  extends Omit<RequestOptions, 'url' | 'responseType'>,
+    SSEParseOptions {}
+
+export interface NDJSONRequestOptions
+  extends Omit<RequestOptions, 'url' | 'responseType'>,
+    NDJSONParseOptions {}
+
 export interface Client {
   <T = any>(options: RequestOptions): ClientResult<T>;
   request<T = any>(options: RequestOptions): ClientResult<T>;
@@ -235,6 +245,8 @@ export interface Client {
   blob<T = Blob>(url: string, options?: Omit<RequestOptions, 'url' | 'responseType'>): ClientResult<T>;
   arrayBuffer<T = ArrayBuffer>(url: string, options?: Omit<RequestOptions, 'url' | 'responseType'>): ClientResult<T>;
   stream<T = ReadableStream<Uint8Array> | null>(url: string, options?: Omit<RequestOptions, 'url' | 'responseType'>): ClientResult<T>;
+  sse(url: string, options?: SSERequestOptions): AsyncGenerator<SSEEvent>;
+  ndjson<T = unknown>(url: string, options?: NDJSONRequestOptions): AsyncGenerator<T>;
 }
 
 export interface ClientOptions {

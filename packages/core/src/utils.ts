@@ -53,8 +53,8 @@ export function buildURL(
   let fullURL: string;
   
   if (typeof url === 'string') {
-    // Check if URL is absolute
-    if (url.startsWith('http://') || url.startsWith('https://') || url.startsWith('//')) {
+    // Check if URL is absolute (including non-http schemes so SSRF guards see them as schemes, not relative paths)
+    if (isAbsoluteURL(url) || /^(?:[a-z][a-z0-9+.-]*:\/\/|data:|javascript:|vbscript:|blob:|about:|file:)/i.test(url)) {
       fullURL = url;
     } else if (baseURL) {
       // Combine base URL with relative path
@@ -223,26 +223,30 @@ export function generateRequestId(): string {
   return `req_${timestamp}_${randomStr}`;
 }
 
+const UNSAFE_MERGE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /**
- * Deep merge objects
+ * Deep merge objects (own enumerable keys only; blocks prototype pollution keys)
  */
 export function deepMerge<T extends Record<string, any>>(target: T, ...sources: Partial<T>[]): T {
   const result = { ...target };
-  
+
   for (const source of sources) {
     if (!source) continue;
-    
-    for (const key in source) {
-      if (source[key] !== undefined) {
-        if (isPlainObject(source[key]) && isPlainObject(result[key])) {
-          result[key] = deepMerge(result[key], source[key] as any);
+
+    for (const key of Object.keys(source)) {
+      if (UNSAFE_MERGE_KEYS.has(key)) continue;
+      const sourceVal = source[key];
+      if (sourceVal !== undefined) {
+        if (isPlainObject(sourceVal) && isPlainObject(result[key])) {
+          (result as Record<string, any>)[key] = deepMerge(result[key], sourceVal as any);
         } else {
-          result[key] = source[key] as any;
+          (result as Record<string, any>)[key] = sourceVal as any;
         }
       }
     }
   }
-  
+
   return result;
 }
 
@@ -303,19 +307,26 @@ export function calculateBackoffDelay(
  * Parse Retry-After header
  */
 export function parseRetryAfter(retryAfter: string): number {
-  const value = parseInt(retryAfter, 10);
-  
-  // If it's a number, treat as seconds
-  if (!isNaN(value)) {
-    return value * 1000;
+  const trimmed = retryAfter.trim();
+  // Only treat plain non-negative numbers as delay-seconds (avoids misparsing ISO dates like "2026-...")
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const value = Number(trimmed);
+    if (Number.isFinite(value) && value >= 0) {
+      return value * 1000;
+    }
   }
-  
+
+  // Reject negative numeric delays before falling through to Date parsing (V8 parses "-5" as a year).
+  if (/^-\d/.test(trimmed)) {
+    return 1000;
+  }
+
   // Try to parse as HTTP date
-  const date = new Date(retryAfter);
+  const date = new Date(trimmed);
   if (!isNaN(date.getTime())) {
     return Math.max(0, date.getTime() - Date.now());
   }
-  
+
   // Default to 1 second
   return 1000;
 }
@@ -379,13 +390,18 @@ export function cloneRequest(request: Request, overrides: RequestInit = {}): Req
  * original body. Returns 0 when unknown (e.g. streams).
  */
 export function getRequestSize(request: Request): number {
+  const registeredSize = request.body ? getBodySize(requestBodyRegistry.get(request)) : 0;
   const contentLength = request.headers.get('content-length');
   if (contentLength) {
-    const parsed = parseInt(contentLength, 10);
-    if (Number.isFinite(parsed)) return parsed;
+    const trimmed = contentLength.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        return Math.max(parsed, registeredSize ?? 0);
+      }
+    }
   }
-  if (!request.body) return 0;
-  return getBodySize(requestBodyRegistry.get(request)) ?? 0;
+  return registeredSize ?? 0;
 }
 
 /**
@@ -394,9 +410,15 @@ export function getRequestSize(request: Request): number {
 export function getResponseSize(response: Response): number {
   const contentLength = response.headers.get('content-length');
   if (contentLength) {
-    return parseInt(contentLength, 10);
+    const trimmed = contentLength.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isFinite(parsed) && parsed >= 0) {
+        return parsed;
+      }
+    }
   }
-  
+
   // Estimate size when content-length is missing
   return 1000; // Default estimate
 }

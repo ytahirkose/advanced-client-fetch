@@ -1,0 +1,130 @@
+# advanced-client-fetch
+
+> SSRF-hardened universal HTTP client for AI agents, webhooks, and modern apps. Zero runtime dependencies. Node 18+, Browsers, Edge, Deno, and Bun.
+
+## Entry Points
+
+- `advanced-client-fetch`: Core client, typed errors, SSRF guards (`createSafeClient`, `createSSRFProtection`, `validateUrlForSSRF`, `isSafeUrl`, `isPrivateIP`, `isLocalhost`), `createNodeDnsResolver`, `createSafeFetchTool`, `stripHtmlToText`, bounded SSE/NDJSON parsers (`parseSSEStream`, `parseNDJSONStream`), cookie jar, signal utilities.
+- `advanced-client-fetch/all`: Everything in core plus middleware plugins (`retry`, `timeout`, `cache`, `cacheWithSWR`, `dedupe`, `rateLimit`, `circuitBreaker`, `metrics`, `progress`, `xsrf`) and platform presets (`createNodeClient`, `createEdgeClient`, `createBrowserClient`, `createDenoClient`, `createBunClient`).
+- `advanced-client-fetch/llms.txt`: This file.
+- Separate package `advanced-client-fetch-axios-adapter`: Drop-in Axios-compatible adapter.
+
+All `Client` methods resolve to `ClientResponse<T>`: `{ data, status, statusText, headers, config, request, meta }`.
+
+## Recipes
+
+### SSRF-Hardened Client (Server-Side)
+
+```ts
+import { createSafeClient, createNodeDnsResolver } from 'advanced-client-fetch';
+
+const safe = createSafeClient({
+  timeout: 5000,
+  maxRedirects: 5,
+  maxResponseSize: 5 * 1024 * 1024,
+  resolveHost: createNodeDnsResolver({ ttlMs: 0 }),
+  onSecurityViolation: (v) => console.warn(v.type, v.url)
+});
+
+const { data, status } = await safe.get('https://api.example.com/public');
+```
+
+### AI Agent `fetch_url` Tool
+
+```ts
+import { createSafeFetchTool, createNodeDnsResolver } from 'advanced-client-fetch';
+
+const fetchUrlTool = createSafeFetchTool({
+  resolveHost: createNodeDnsResolver(),
+  allowedHosts: ['docs.example.com'], // optional
+  maxBytes: 2 * 1024 * 1024,
+  timeoutMs: 15_000,
+  maxChars: 20_000,
+  stripHtml: true
+});
+
+// Tool descriptor: { name: 'fetch_url', description, inputSchema, execute }
+const res = await fetchUrlTool.execute({ url: 'https://docs.example.com/guide' });
+// -> { url, status, contentType, text, truncated, bytesRead }
+```
+
+### Bounded SSE Streaming (OpenAI / LLM Streams)
+
+```ts
+import { createClient } from 'advanced-client-fetch';
+
+const client = createClient({ baseURL: 'https://api.openai.com' });
+for await (const evt of client.sse('/v1/chat/completions', {
+  method: 'POST',
+  headers: { authorization: `Bearer ${apiKey}` },
+  body: { model: 'gpt-4o-mini', stream: true, messages: [] },
+  maxEventBytes: 1024 * 1024,
+  maxEvents: 1000,
+  stopOnDone: true
+})) {
+  console.log(evt.event, evt.data);
+}
+```
+
+### Bounded NDJSON Streaming
+
+```ts
+import { createClient } from 'advanced-client-fetch';
+
+const client = createClient();
+for await (const row of client.ndjson<{ id: string }>('https://api.example.com/events.ndjson', {
+  maxLineBytes: 1024 * 1024,
+  maxEvents: 500,
+  ignoreInvalidLines: false
+})) {
+  console.log(row.id);
+}
+```
+
+### Standalone Stream Parsers
+
+```ts
+import { parseSSEStream, parseNDJSONStream } from 'advanced-client-fetch';
+
+for await (const evt of parseSSEStream(response.body!, { maxEventBytes: 65536, signal })) {
+  // evt: { data, event?, id?, retry? }
+}
+for await (const item of parseNDJSONStream<MyType>(response.body!, { maxLineBytes: 65536, signal })) {
+  // item: MyType
+}
+```
+
+### Resilient Client with Plugins
+
+```ts
+import { createClient } from 'advanced-client-fetch';
+import { retry, cacheWithSWR, dedupe, rateLimit, circuitBreaker } from 'advanced-client-fetch/all';
+
+const api = createClient({
+  baseURL: 'https://api.example.com',
+  plugins: [
+    retry({ retries: 3, respectRetryAfter: true }),
+    circuitBreaker({ failureThreshold: 5, window: 60_000, resetTimeout: 30_000 }),
+    rateLimit({ requests: 100, window: 60_000, algorithm: 'sliding-window' }),
+    dedupe(),
+    cacheWithSWR({ ttl: 30_000, staleTtl: 60_000 })
+  ]
+});
+```
+
+## Key Errors
+
+- `SecurityError` (`type`: `'ssrf' | 'redirect' | 'header' | 'size' | 'rate_limit' | 'validator'`, `url`)
+- `RateLimitError` (HTTP `429`, `retryAfter`, `limit`, `remaining`)
+- `CircuitBreakerError` (`state`, `failureCount`, `nextAttempt`)
+- `ClientError` (`4xx`, `data` holds parsed error body, `response` remains readable)
+- `ServerError` (`5xx`, `data` holds parsed error body)
+- `NetworkError` (transport failures, original error in `cause`)
+- `ValidationError` (invalid URL/request, `maxBodyLength`, `maxContentLength`, invalid NDJSON line)
+- `TimeoutError` / `AdvancedClientFetchAbortError` (check with `isTimeoutError(err)` / `isAbortError(err)`)
+
+## Security Caveats
+
+- Without `resolveHost`, only IP-literal hostnames are checked; pass `createNodeDnsResolver()` in Node.js to verify resolved A/AAAA records on the initial URL and every redirect hop.
+- Even with `resolveHost`, `fetch()` performs its own DNS lookup afterwards (small TOCTOU window); pin resolved IPs in a custom `transport` for airtight defense.
+- Browsers return opaque responses for `redirect: 'manual'`, so `createSafeClient` rejects redirects there; run SSRF-sensitive fetches server-side.

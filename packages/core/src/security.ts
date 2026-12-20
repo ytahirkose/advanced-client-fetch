@@ -13,7 +13,7 @@ import type {
 } from './types';
 import { createClient } from './client';
 import { SecurityError, RateLimitError } from './errors';
-import { cloneRequest, getRequestSize } from './utils';
+import { cloneRequest, getRequestSize, registerRequestBody } from './utils';
 
 export type { SecurityOptions, SecurityViolation, SafeClientOptions };
 
@@ -110,6 +110,18 @@ function normalizeHostname(hostname: string): string {
       if (groups[6] === 0 && groups[7] === 1) {
         return '::1';
       }
+      return groupsToIPv4(groups[6], groups[7]);
+    }
+
+    // Normalize RFC 2765 SIIT IPv4-translated IPv6 (::ffff:0:0:0/96 -> 0:0:0:0:ffff:0:w.x.y.z)
+    if (
+      groups[0] === 0 &&
+      groups[1] === 0 &&
+      groups[2] === 0 &&
+      groups[3] === 0 &&
+      groups[4] === 0xffff &&
+      groups[5] === 0
+    ) {
       return groupsToIPv4(groups[6], groups[7]);
     }
 
@@ -365,6 +377,8 @@ async function assertResolvedAddressesSafe(url: string, options: SecurityOptions
 
   for (const address of addresses) {
     if (
+      typeof address !== 'string' ||
+      !isIPLiteral(address) ||
       (!options.allowPrivateIPs && isPrivateIP(address)) ||
       (!options.allowLocalhost && isLocalhost(address))
     ) {
@@ -430,111 +444,134 @@ export function createSSRFProtection(options: SecurityOptions = {}): Middleware 
     }
 
     let redirectCount = 0;
-
-    while (true) {
-      await next();
-
-      const res = ctx.res ?? ctx.response;
-      if (res && res.type === 'opaqueredirect') {
-        throw reportViolation(options, {
-          type: 'redirect',
-          message:
-            'SSRF protection: received an opaque redirect. Browsers do not expose redirect targets ' +
-            'for redirect: "manual", so the redirect cannot be validated. Use validateRedirects: false ' +
-            'in browsers or perform the request server-side.',
-          url: currentReq.url
-        });
+    const releaseReplaySource = () => {
+      if (replaySource && !replaySource.bodyUsed) {
+        // Non-blocking: replaySource is a tee branch of currentReq.body, so awaiting cancel()
+        // would deadlock if a transport/mock never consumed currentReq.body.
+        replaySource.body?.cancel().catch(() => {});
       }
-      if (!res || !REDIRECT_STATUSES.has(res.status)) {
-        return;
-      }
+    };
 
-      const location = res.headers.get('location');
-      if (!location) {
-        return;
-      }
+    try {
+      while (true) {
+        await next();
 
-      if (redirectCount >= maxRedirects) {
-        throw reportViolation(options, {
-          type: 'redirect',
-          message: `SSRF protection: Maximum redirects (${maxRedirects}) exceeded`,
-          url: currentReq.url
-        });
-      }
-
-      let nextUrl: string;
-      try {
-        nextUrl = new URL(location, currentReq.url).toString();
-      } catch {
-        throw reportViolation(options, {
-          type: 'redirect',
-          message: `Invalid redirect location: ${location}`,
-          url: currentReq.url
-        });
-      }
-
-      await assertUrlAllowed(nextUrl, options, true);
-
-      // Release the redirect response body before following
-      try {
-        await res.body?.cancel();
-      } catch {
-        // ignore
-      }
-
-      redirectCount++;
-
-      const currentMethod = currentReq.method.toUpperCase();
-      const shouldSwitchToGet =
-        res.status === 303 || ((res.status === 301 || res.status === 302) && currentMethod === 'POST');
-      const nextMethod =
-        res.status === 303 && currentMethod === 'HEAD'
-          ? 'HEAD'
-          : shouldSwitchToGet
-            ? 'GET'
-            : currentMethod;
-      const preserveBody = !shouldSwitchToGet && nextMethod !== 'GET' && nextMethod !== 'HEAD';
-
-      const isCrossOrigin = new URL(currentReq.url).origin !== new URL(nextUrl).origin;
-      const nextHeaders = new Headers(currentReq.headers);
-      if (isCrossOrigin) {
-        for (const headerName of CROSS_ORIGIN_STRIP_HEADERS) {
-          nextHeaders.delete(headerName);
+        const res = ctx.res ?? ctx.response;
+        if (res && res.type === 'opaqueredirect') {
+          await res.body?.cancel().catch(() => {});
+          throw reportViolation(options, {
+            type: 'redirect',
+            message:
+              'SSRF protection: received an opaque redirect. Browsers do not expose redirect targets ' +
+              'for redirect: "manual", so the redirect cannot be validated. Use validateRedirects: false ' +
+              'in browsers or perform the request server-side.',
+            url: currentReq.url
+          });
         }
-      }
-      if (!preserveBody) {
-        nextHeaders.delete('content-length');
-        nextHeaders.delete('content-type');
-      }
-
-      let nextBody: BodyInit | undefined;
-      if (preserveBody && replaySource) {
-        if (cachedBodyBuffer === undefined) {
-          cachedBodyBuffer = await replaySource.arrayBuffer();
+        if (!res || !REDIRECT_STATUSES.has(res.status)) {
+          return;
         }
-        nextBody = cachedBodyBuffer;
+
+        const location = res.headers.get('location');
+        if (!location) {
+          return;
+        }
+
+        if (redirectCount >= maxRedirects) {
+          await res.body?.cancel().catch(() => {});
+          throw reportViolation(options, {
+            type: 'redirect',
+            message: `SSRF protection: Maximum redirects (${maxRedirects}) exceeded`,
+            url: currentReq.url
+          });
+        }
+
+        let nextUrl: string;
+        try {
+          nextUrl = new URL(location, currentReq.url).toString();
+        } catch {
+          await res.body?.cancel().catch(() => {});
+          throw reportViolation(options, {
+            type: 'redirect',
+            message: `Invalid redirect location: ${location}`,
+            url: currentReq.url
+          });
+        }
+
+        try {
+          await assertUrlAllowed(nextUrl, options, true);
+        } catch (err) {
+          await res.body?.cancel().catch(() => {});
+          throw err;
+        }
+
+        // Release the redirect response body before following
+        try {
+          await res.body?.cancel();
+        } catch {
+          // ignore
+        }
+
+        redirectCount++;
+
+        const currentMethod = currentReq.method.toUpperCase();
+        const shouldSwitchToGet =
+          res.status === 303 || ((res.status === 301 || res.status === 302) && currentMethod === 'POST');
+        const nextMethod =
+          res.status === 303 && currentMethod === 'HEAD'
+            ? 'HEAD'
+            : shouldSwitchToGet
+              ? 'GET'
+              : currentMethod;
+        const preserveBody = !shouldSwitchToGet && nextMethod !== 'GET' && nextMethod !== 'HEAD';
+
+        const isCrossOrigin = new URL(currentReq.url).origin !== new URL(nextUrl).origin;
+        const nextHeaders = new Headers(currentReq.headers);
+        if (isCrossOrigin) {
+          for (const headerName of CROSS_ORIGIN_STRIP_HEADERS) {
+            nextHeaders.delete(headerName);
+          }
+        }
+        if (!preserveBody) {
+          nextHeaders.delete('content-length');
+          nextHeaders.delete('content-type');
+          releaseReplaySource();
+        }
+
+        let nextBody: ArrayBuffer | undefined;
+        if (preserveBody && replaySource) {
+          if (cachedBodyBuffer === undefined) {
+            cachedBodyBuffer = await replaySource.arrayBuffer();
+          }
+          nextBody = cachedBodyBuffer.slice(0);
+        }
+
+        const nextCredentials: RequestCredentials | undefined =
+          currentReq.credentials === 'include' && isCrossOrigin
+            ? 'omit'
+            : currentReq.credentials;
+
+        const hopReq = new Request(nextUrl, {
+          method: nextMethod,
+          headers: nextHeaders,
+          ...(nextBody !== undefined ? { body: nextBody } : {}),
+          redirect: 'manual',
+          signal: ctx.signal ?? currentReq.signal,
+          ...(nextCredentials ? { credentials: nextCredentials } : {})
+        });
+        if (nextBody !== undefined) {
+          registerRequestBody(hopReq, nextBody);
+        }
+
+        currentReq = hopReq;
+        ctx.req = hopReq;
+        ctx.request = hopReq;
+        ctx.res = undefined;
+        ctx.response = undefined;
+        ctx.error = undefined;
       }
-
-      const nextCredentials: RequestCredentials | undefined =
-        currentReq.credentials === 'include' && isCrossOrigin
-          ? 'omit'
-          : currentReq.credentials;
-
-      const hopReq = new Request(nextUrl, {
-        method: nextMethod,
-        headers: nextHeaders,
-        ...(nextBody !== undefined ? { body: nextBody } : {}),
-        redirect: 'manual',
-        signal: ctx.signal ?? currentReq.signal,
-        ...(nextCredentials ? { credentials: nextCredentials } : {})
-      });
-
-      currentReq = hopReq;
-      ctx.req = hopReq;
-      ctx.request = hopReq;
-      ctx.res = undefined;
-      ctx.response = undefined;
-      ctx.error = undefined;
+    } finally {
+      releaseReplaySource();
     }
   };
 }
@@ -549,12 +586,16 @@ function limitResponseBody(
   url: string
 ): Response {
   const contentLength = res.headers.get('content-length');
-  if (contentLength && parseInt(contentLength, 10) > maxBytes) {
-    throw reportViolation(options, {
-      type: 'size',
-      message: `Response size ${contentLength} exceeds maximum allowed size of ${maxBytes} bytes`,
-      url
-    });
+  if (contentLength) {
+    const parsed = parseInt(contentLength, 10);
+    if (Number.isFinite(parsed) && parsed > maxBytes) {
+      res.body?.cancel().catch(() => {});
+      throw reportViolation(options, {
+        type: 'size',
+        message: `Response size ${contentLength} exceeds maximum allowed size of ${maxBytes} bytes`,
+        url
+      });
+    }
   }
   if (!res.body) return res;
 
@@ -872,6 +913,7 @@ export function createResponseSizeValidation(maxSize: number = 50 * 1024 * 1024)
     await next();
 
     if (ctx.res && !validateResponseSize(ctx.res, maxSize)) {
+      ctx.res.body?.cancel().catch(() => {});
       throw new SecurityError(
         `Response size exceeds maximum allowed size of ${maxSize} bytes`,
         'size',
@@ -895,7 +937,11 @@ export function createComprehensiveSecurity(options: SecurityOptions = {}): Midd
     }
     await assertResolvedAddressesSafe(ctx.req.url, options);
 
-    if (options.maxRequestSize && !validateRequestSize(ctx.req, options.maxRequestSize)) {
+    if (
+      options.maxRequestSize !== undefined &&
+      options.maxRequestSize >= 0 &&
+      getRequestSize(ctx.req) > options.maxRequestSize
+    ) {
       throw reportViolation(options, {
         type: 'size',
         message: 'Request size exceeds maximum allowed size',
@@ -914,9 +960,11 @@ export function createComprehensiveSecurity(options: SecurityOptions = {}): Midd
 
     if (
       ctx.res &&
-      options.maxResponseSize &&
+      options.maxResponseSize !== undefined &&
+      options.maxResponseSize >= 0 &&
       !validateResponseSize(ctx.res, options.maxResponseSize)
     ) {
+      ctx.res.body?.cancel().catch(() => {});
       throw reportViolation(options, {
         type: 'size',
         message: 'Response size exceeds maximum allowed size',
@@ -946,9 +994,11 @@ export function createEnhancedSecurity(options: SecurityOptions = {}): Middlewar
       const clientId = ctx.req.headers.get('x-forwarded-for') || 'unknown';
       const now = Date.now();
 
-      for (const [entryKey, timestamps] of rateLimitStore.entries()) {
-        if (timestamps.length === 0 || now - timestamps[timestamps.length - 1] >= rateLimitWindow) {
-          rateLimitStore.delete(entryKey);
+      if (rateLimitStore.size > 1000) {
+        for (const [entryKey, timestamps] of rateLimitStore.entries()) {
+          if (timestamps.length === 0 || now - timestamps[timestamps.length - 1] >= rateLimitWindow) {
+            rateLimitStore.delete(entryKey);
+          }
         }
       }
 

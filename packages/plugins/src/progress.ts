@@ -118,7 +118,8 @@ export function progress(options: ProgressPluginOptions = {}): Middleware {
 
     if (enableDownloadProgress && res && res.body && (downloadCb || onProgress)) {
       const contentLength = res.headers.get('content-length');
-      const total = contentLength ? parseInt(contentLength, 10) || 0 : 0;
+      const parsedLength = contentLength ? parseInt(contentLength, 10) : 0;
+      const total = Number.isFinite(parsedLength) && parsedLength > 0 ? parsedLength : 0;
       const progressStream = trackStream(res.body, total, debounceInterval, (event) => {
         downloadCb?.(event);
         onProgress?.(event, 'download');

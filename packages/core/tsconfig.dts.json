@@ -54,6 +54,8 @@
     "src/lazy-loading.ts",
     "src/cookie-manager.ts",
     "src/security.ts",
+    "src/streaming.ts",
+    "src/agent-tool.ts",
     "src/version.ts"
   ],
   "exclude": ["node_modules", "dist", "**/*.test.ts", "**/*.spec.ts", "**/__tests__/**/*"]

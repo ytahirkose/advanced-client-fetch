@@ -290,17 +290,23 @@ function calculateTTL(response: Response, defaultTTL: number): number {
     return 0;
   }
 
-  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/);
+  const maxAgeMatch = cacheControl.match(/(?:^|,\s*)max-age=(\d+)/);
   if (maxAgeMatch) {
     return parseInt(maxAgeMatch[1], 10) * 1000;
   }
 
-  const sMaxAgeMatch = cacheControl.match(/s-maxage=(\d+)/);
+  const sMaxAgeMatch = cacheControl.match(/(?:^|,\s*)s-maxage=(\d+)/);
   if (sMaxAgeMatch) {
     return parseInt(sMaxAgeMatch[1], 10) * 1000;
   }
 
   return defaultTTL;
+}
+
+function hasVaryWildcard(response: Response): boolean {
+  const vary = response.headers.get('vary');
+  if (!vary) return false;
+  return vary.split(',').some((part) => part.trim() === '*');
 }
 
 function stampResponseWithTimestamp(res: Response, timestamp: number = Date.now()): Response {
@@ -414,7 +420,7 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
     const res = ctx.res ?? ctx.response;
     if (!res) return;
 
-    if (isCacheable(res) && res.headers.get('vary')?.trim() !== '*') {
+    if (isCacheable(res) && !hasVaryWildcard(res)) {
       const responseWithTimestamp = stampResponseWithTimestamp(res);
       await storage.set(cacheKey, responseWithTimestamp.clone(), totalTtl);
       ctx.res = responseWithTimestamp;
@@ -496,7 +502,7 @@ export function cacheWithCustomTTL(
     const res = ctx.res ?? ctx.response;
     if (!res) return;
 
-    if (res.ok && res.headers.get('vary')?.trim() !== '*') {
+    if (res.ok && !hasVaryWildcard(res)) {
       const customTtl = ttlCalculator(res);
       if (customTtl > 0) {
         await storage.set(cacheKey, res.clone(), customTtl);

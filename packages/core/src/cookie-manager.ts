@@ -230,9 +230,14 @@ export class MemoryCookieJar implements CookieJar {
         return false;
       }
       
-      // Check path
+      // Check path on a segment boundary per RFC 6265 §5.1.4
       if (cookie.path) {
-        if (!pathname.startsWith(cookie.path)) {
+        const matchesPath =
+          pathname === cookie.path ||
+          (cookie.path.endsWith('/')
+            ? pathname.startsWith(cookie.path)
+            : pathname.startsWith(`${cookie.path}/`));
+        if (!matchesPath) {
           return false;
         }
       }
@@ -286,6 +291,15 @@ export class MemoryCookieJar implements CookieJar {
     
     if (!cookie) {
       return;
+    }
+
+    // Reject Set-Cookie whose Domain attribute does not domain-match the request host (RFC 6265 §5.3)
+    if (cookie.domain) {
+      const requestHost = domainKey.replace(/\.+$/, '').toLowerCase();
+      const cookieDomain = cookie.domain.replace(/^\./, '').replace(/\.+$/, '').toLowerCase();
+      if (requestHost !== cookieDomain && !requestHost.endsWith(`.${cookieDomain}`)) {
+        return;
+      }
     }
     
     if (!this.cookies.has(domainKey)) {
@@ -428,8 +442,16 @@ export function createDomainCookieMiddleware(
       const url = new URL(ctx.req.url);
       const hostname = url.hostname;
       
-      // Check if domain is allowed
-      if (!allowedDomains.some(domain => hostname.includes(domain))) {
+      // Check if domain is allowed (exact match or label-boundary subdomain match)
+      const normalizedHost = hostname.replace(/\.+$/, '').toLowerCase();
+      const isAllowed = allowedDomains.some((domain) => {
+        const normalizedDomain = domain.replace(/^\./, '').replace(/\.+$/, '').toLowerCase();
+        return (
+          normalizedDomain.length > 0 &&
+          (normalizedHost === normalizedDomain || normalizedHost.endsWith(`.${normalizedDomain}`))
+        );
+      });
+      if (!isAllowed) {
         await next();
         return;
       }

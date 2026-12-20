@@ -58,8 +58,12 @@ export function timeout(options: TimeoutPluginOptions = {}): Middleware {
       }
     });
 
+    const nextPromise = next();
+    // Prevent unhandled rejections if the timeout wins the race and next() rejects later
+    nextPromise.catch(() => {});
+
     try {
-      await Promise.race([next(), timeoutPromise]);
+      await Promise.race([nextPromise, timeoutPromise]);
     } finally {
       if (timer !== undefined) {
         clearTimeout(timer);

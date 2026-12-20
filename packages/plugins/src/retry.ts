@@ -109,7 +109,7 @@ export function retry(options: RetryPluginOptions = {}): Middleware {
     }
 
     const method = (ctx.req.method || 'GET').toUpperCase() as HttpMethod;
-    if (!config.methods.includes(method)) {
+    if (!config.methods.some((m) => m.toUpperCase() === method)) {
       return next();
     }
 
@@ -123,7 +123,8 @@ export function retry(options: RetryPluginOptions = {}): Middleware {
 
     const remainingTime = () => (deadline === undefined ? Infinity : deadline - Date.now());
 
-    while (attempt < maxAttempts) {
+    try {
+      while (attempt < maxAttempts) {
       if (outerSignal?.aborted) {
         throw outerSignal.reason instanceof Error
           ? outerSignal.reason
@@ -216,6 +217,11 @@ export function retry(options: RetryPluginOptions = {}): Middleware {
       } finally {
         attemptSignal?.cleanup();
         ctx.signal = outerSignal;
+      }
+    }
+    } finally {
+      if (template.body && !template.bodyUsed) {
+        template.body.cancel().catch(() => {});
       }
     }
   };

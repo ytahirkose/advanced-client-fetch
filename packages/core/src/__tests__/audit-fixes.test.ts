@@ -4,7 +4,9 @@ import {
   createClient,
   createSafeClient,
   createSSRFProtection,
+  createComprehensiveSecurity,
   isPrivateIP,
+  isLocalhost,
   validateUrlForSSRF,
   SecurityError,
   ValidationError,
@@ -15,10 +17,14 @@ import {
   isTimeoutError,
   normalizeBody,
   getRequestSize,
+  getResponseSize,
   registerRequestBody,
   bodyAwareKeyGenerator,
   defaultKeyGenerator,
   hashKey,
+  deepMerge,
+  parseRetryAfter,
+  buildURL,
   sleep,
   waitForRetry,
   createAttemptSignal,
@@ -30,10 +36,13 @@ import {
   getRegisteredRequestBody,
   isRetryableError,
   AdvancedClientFetchAbortError,
+  CancelToken,
+  raceCancelTokens,
   VERSION,
   type Middleware,
   type SecurityViolation
 } from '../index';
+import { createDomainCookieMiddleware } from '../cookie-manager';
 
 const json = (body: unknown, init: ResponseInit = {}) =>
   new Response(JSON.stringify(body), {
@@ -456,5 +465,191 @@ describe('1.6.1 audit regressions', () => {
 
     expect(isRetryableError(new AdvancedClientFetchAbortError('timed out', 'timeout'))).toBe(true);
     expect(isRetryableError(new AdvancedClientFetchAbortError('cancelled', 'aborted'))).toBe(false);
+  });
+});
+
+describe('1.7.0 audit regressions', () => {
+  it('blocks RFC 2765 IPv4-translated IPv6 (::ffff:0:0:0/96) and fails closed on non-IP resolveHost entries', async () => {
+    expect(isPrivateIP('::ffff:0:127.0.0.1')).toBe(true);
+    expect(isPrivateIP('0:0:0:0:ffff:0:169.254.169.254')).toBe(true);
+    expect(isLocalhost('::ffff:0:127.0.0.1')).toBe(true);
+    expect(validateUrlForSSRF('http://[::ffff:0:10.0.0.1]/secret')).toBe(false);
+
+    const transport = vi.fn(async () => new Response('ok'));
+    const client = createSafeClient({
+      resolveHost: async () => ['not-an-ip'],
+      transport
+    });
+    await expect(client.get('https://api.example.com/')).rejects.toBeInstanceOf(SecurityError);
+    expect(transport).not.toHaveBeenCalled();
+  });
+
+  it('cancels response bodies on rejected redirects and oversized Content-Length, and handles maxRequestSize: 0', async () => {
+    let cancelledRedirect = false;
+    const redirClient = createSafeClient({
+      transport: async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            cancel() {
+              cancelledRedirect = true;
+            }
+          }),
+          { status: 302, headers: { location: 'http://127.0.0.1/private' } }
+        )
+    });
+    await expect(redirClient.get('https://api.example.com/go')).rejects.toBeInstanceOf(SecurityError);
+    expect(cancelledRedirect).toBe(true);
+
+    let cancelledBig = false;
+    const bigClient = createSafeClient({
+      maxResponseSize: 10,
+      transport: async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            cancel() {
+              cancelledBig = true;
+            }
+          }),
+          { status: 200, headers: { 'content-length': '9999' } }
+        )
+    });
+    await expect(bigClient.get('https://api.example.com/big')).rejects.toBeInstanceOf(SecurityError);
+    expect(cancelledBig).toBe(true);
+
+    const zeroClient = createClient({
+      plugins: [createComprehensiveSecurity({ maxRequestSize: 0 })],
+      transport: async () => new Response('ok')
+    });
+    await expect(zeroClient.post('https://api.example.com/', 'x')).rejects.toBeInstanceOf(
+      SecurityError
+    );
+  });
+
+  it('re-registers request body on 307 redirects and allows timeout: 0 override', async () => {
+    let hopSize = 0;
+    const client = createSafeClient({
+      timeout: 5000,
+      plugins: [
+        async (ctx, next) => {
+          if (ctx.req.url.endsWith('/hop')) {
+            hopSize = getRequestSize(ctx.req);
+          }
+          await next();
+        }
+      ],
+      transport: async (req) => {
+        if (req.url.endsWith('/start')) {
+          return new Response(null, { status: 307, headers: { location: '/hop' } });
+        }
+        return new Response(await req.text(), { status: 200 });
+      }
+    });
+
+    const res = await client.post('https://api.example.com/start', 'hello', { timeout: 0 });
+    expect(res.data).toBe('hello');
+    expect(hopSize).toBe(5);
+  });
+
+  it('prevents deepMerge prototype pollution and hardens parseRetryAfter, getRequestSize, getResponseSize, and buildURL', () => {
+    const merged = deepMerge({ a: 1 } as Record<string, any>, JSON.parse('{"__proto__":{"polluted":true},"b":2}'));
+    expect(merged.b).toBe(2);
+    expect(({} as any).polluted).toBeUndefined();
+
+    expect(parseRetryAfter('2020-01-01T00:00:00Z')).toBe(0);
+    expect(parseRetryAfter('5')).toBe(5000);
+    expect(parseRetryAfter('-5')).toBe(1000);
+
+    const spoofed = new Request('https://api.example.com/', {
+      method: 'POST',
+      headers: { 'content-length': '2' },
+      body: '0123456789'
+    });
+    registerRequestBody(spoofed, '0123456789');
+    expect(getRequestSize(spoofed)).toBe(10);
+    expect(getResponseSize(new Response('ok', { headers: { 'content-length': '-5' } }))).toBe(1000);
+
+    expect(buildURL('https://api.example.com', 'file:///etc/passwd')).toBe('file:///etc/passwd');
+    expect(buildURL('https://api.example.com', 'javascript:alert(1)')).toBe('javascript:alert(1)');
+    expect(buildURL('https://api.example.com', '/users')).toBe('https://api.example.com/users');
+  });
+
+  it('hardens cookies against domain spoofing and path prefix confusion', async () => {
+    const jar = createCookieJar();
+    // Reject unrelated Domain attribute
+    await jar.set('https://evil.com/', 'stolen=1; Domain=victim.com');
+    expect(await jar.get('https://evil.com/')).toBe('');
+
+    // Enforce RFC 6265 path segment boundary
+    await jar.set('https://example.com/api', 'tok=1; Path=/api');
+    expect(await jar.get('https://example.com/api')).toBe('tok=1');
+    expect(await jar.get('https://example.com/api/v1')).toBe('tok=1');
+    expect(await jar.get('https://example.com/api-admin')).toBe('');
+
+    // Domain middleware uses label boundary, not substring includes()
+    const seen: Array<string | null> = [];
+    const client = createClient({
+      plugins: [createDomainCookieMiddleware(jar, ['example.com'])],
+      transport: async (req) => {
+        seen.push(req.headers.get('cookie'));
+        return new Response('ok', { headers: { 'set-cookie': 's=1; Path=/' } });
+      }
+    });
+    await client.get('https://evil-example.com/');
+    expect(await jar.get('https://evil-example.com/')).toBe('');
+    await client.get('https://example.com/');
+    await client.get('https://example.com/');
+    expect(seen[2]).toContain('s=1');
+  });
+
+  it('bounds readErrorBody when Content-Length is missing and parses uppercase Content-Type', async () => {
+    let cancelledErrorBody = false;
+    const client = createClient({
+      transport: async (req) => {
+        if (req.url.endsWith('/err-huge')) {
+          let sent = 0;
+          return new Response(
+            new ReadableStream<Uint8Array>(
+              {
+                pull(c) {
+                  if (sent++ < 2) {
+                    c.enqueue(new Uint8Array(64));
+                  } else {
+                    c.close();
+                  }
+                },
+                cancel() {
+                  cancelledErrorBody = true;
+                }
+              },
+              new CountQueuingStrategy({ highWaterMark: 0 })
+            ),
+            { status: 500 }
+          );
+        }
+        return new Response('{"ok":true}', {
+          status: 200,
+          headers: { 'content-type': 'APPLICATION/JSON' }
+        });
+      }
+    });
+
+    const err = await client.get('https://api.example.com/err-huge', { maxContentLength: 32 }).catch((e) => e);
+    expect(err).toBeInstanceOf(ServerError);
+    expect(err.data).toBeUndefined();
+    // Cancelling error.response.body completes tee cancellation and invokes underlying cancel()
+    await err.response.body?.cancel();
+    expect(cancelledErrorBody).toBe(true);
+
+    const upper = await client.get('https://api.example.com/upper');
+    expect(upper.data).toEqual({ ok: true });
+  });
+
+  it('raceCancelTokens cleans up losing listeners', () => {
+    const a = CancelToken.source();
+    const b = CancelToken.source();
+    const raced = raceCancelTokens(a.token, b.token);
+    a.cancel('first');
+    expect((raced as any).reason?.message).toBe('first');
+    expect(((b.token as any)._listeners as Set<unknown>).size).toBe(0);
   });
 });

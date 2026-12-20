@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-21
+
+### Features (`advanced-client-fetch`)
+- **Bounded SSE & NDJSON streaming (`streaming.ts`):**
+  - Added `parseSSEStream(stream, options?)` with `data:`, `event:`, `id:` (ignoring NUL), `retry:`, comment lines (`:`), multi-line `data:` joining, `\r\n`/`\r`/`\n` (including chunk-split `\r\n`), UTF-8 BOM stripping, `maxEventBytes` (default `1 MiB` enforced on raw UTF-8 bytes before decoding), `maxEvents`, `signal`, and `stopOnDone` (default `true` for `data: [DONE]`). Always cancels the reader and detaches abort listeners on abort, early `break`, or error.
+  - Added `parseNDJSONStream<T>(stream, options?)` with `maxLineBytes` (default `1 MiB`), `maxEvents`, `signal`, `ignoreInvalidLines` (default `false`), and trailing-line flushing at EOF.
+  - Added `client.sse(url, options?)` and `client.ndjson<T>(url, options?)` on `Client` (setting `Accept: text/event-stream` / `application/x-ndjson`, `responseType: 'stream'`, validating `2xx` status, and forwarding `signal`).
+- **AI Agent Safe Fetch Tool & Node DNS Resolver (`agent-tool.ts`):**
+  - Added `createNodeDnsResolver({ ttlMs?, maxEntries? })` using dynamic `await import('node:dns/promises')` (`lookup(hostname, { all: true, verbatim: true })`) with optional bounded LRU TTL cache (disabled by default, `ttlMs: 0`). Externalized `node:dns` and `node:dns/promises` in `tsup.config.ts` so browser/Edge bundles stay clean.
+  - Added `createSafeFetchTool(options?)` returning an agent-ready `fetch_url` tool (`{ name, description, inputSchema, execute }`) powered by `createSafeClient` with SSRF protection, `maxBytes` (default `2 MiB`), `timeoutMs` (default `15000`), linear-time HTML-to-text conversion (`stripHtmlToText`), `maxChars` truncation (default `20000`, surrogate-safe), and JSON-serializable `{ url, status, contentType, text, truncated, bytesRead }` output.
+- **AI discoverability & trust files:** added `llms.txt` (exported as `./llms.txt`), `AGENTS.md`, `SECURITY.md`, and `skills/advanced-client-fetch/SKILL.md`.
+
+### Security & Bug Fixes (`advanced-client-fetch`)
+- **SSRF (`security.ts`):** decoded RFC 2765 SIIT IPv4-translated IPv6 (`::ffff:0:0:0/96`); failed closed when `resolveHost` returns non-IP strings; released `replaySource` request stream tees in `finally` (and on non-body redirects); cancelled response bodies on rejected redirects (`opaqueredirect`, `maxRedirects`, invalid `location`, failed hop SSRF check) and oversized `Content-Length` responses; copied `cachedBodyBuffer` via `.slice(0)` and re-registered hop request bodies on `307`/`308` redirects.
+- **Security guards (`security.ts`):** fixed `createComprehensiveSecurity` to ignore falsy `maxRequestSize: 0` / `maxResponseSize: 0`, check `getRequestSize(ctx.req)` instead of `Content-Length` only, and cancel oversized response bodies; bounded `createEnhancedSecurity` per-request map pruning to `size > 1000`.
+- **Core client (`client.ts`):** changed `requestOptions.timeout || timeout` to `requestOptions.timeout ?? timeout` so `timeout: 0` disables a client default timeout; cancelled response bodies when `maxContentLength` is exceeded; bounded `readErrorBody` streaming reads when `Content-Length` is missing/spoofed; lowercased `Content-Type` before auto-detection.
+- **Utilities (`utils.ts`):** blocked prototype-pollution keys (`__proto__`, `constructor`, `prototype`) and inherited keys in `deepMerge`; prevented `parseRetryAfter` from misparsing ISO dates or negative values as delay-seconds; hardened `getRequestSize` / `getResponseSize` against negative/spoofed `Content-Length`; recognized non-http(s) URI schemes in `buildURL` so `baseURL` cannot mask `file://`/`gopher://`/`javascript:` URLs.
+- **Cookies (`cookie-manager.ts`):** fixed `createDomainCookieMiddleware` substring domain matching vulnerability to require exact/label-boundary matching; enforced RFC 6265 path segment boundary matching in `MemoryCookieJar`; rejected `Set-Cookie` headers whose `Domain` does not domain-match the request host.
+- **Timers & cancellation (`signal.ts`, `cancel-token.ts`):** `.unref()`'d `createDelayedSignal` and `timeoutCancelToken` timers; cleaned up loser subscriptions in `CancelToken.race` and `raceCancelTokens`.
+- **Plugins (`cache.ts`, `retry.ts`, `timeout.ts`, `proxy.ts`, `metrics.ts`, `progress.ts`):** anchored `Cache-Control` `max-age`/`s-maxage` regexes and checked comma-separated `Vary: *` tokens; released unused `retry()` `template` body tees and matched `methods` case-insensitively; prevented unhandled rejections on losing `next()` promises in `timeout()`; fixed `*.example.com` dot-boundary matching in `proxy()` `bypass`; guarded `new URL()` and bounded map size in `metrics()` aggregation/histogram; clamped negative `Content-Length` in `progress()`.
+
 ## [1.6.1] - 2026-12-14
 
 ### Fixes (`advanced-client-fetch`)
