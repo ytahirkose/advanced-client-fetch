@@ -13,7 +13,9 @@ import type {
   HttpMethod,
   Middleware,
   SSERequestOptions,
-  NDJSONRequestOptions
+  NDJSONRequestOptions,
+  FetchOptions,
+  StandardSchemaV1
 } from './types';
 import { parseSSEStream, parseNDJSONStream, type SSEEvent } from './streaming';
 import { compose } from './compose';
@@ -58,7 +60,9 @@ export function createClient(options: ClientOptions = {}): Client {
     withCredentials = false,
     interceptors = {},
     maxRedirects: clientMaxRedirects,
-    cookies
+    cookies,
+    allowAbsoluteUrls: clientAllowAbsoluteUrls = true,
+    fetchOptions: clientFetchOptions
   } = options;
 
   const allMiddleware: Middleware[] = [...plugins];
@@ -72,11 +76,18 @@ export function createClient(options: ClientOptions = {}): Client {
     const requestId = generateRequestId();
     let req: Request | undefined;
     let cleanup: (() => void) | undefined;
+    let clearTimer: (() => void) | undefined;
 
     try {
       let url: string;
       try {
-        url = buildURL(baseURL, requestOptions.url, requestOptions.query, paramsSerializer);
+        url = buildURL(
+          baseURL,
+          requestOptions.url,
+          requestOptions.query,
+          paramsSerializer,
+          requestOptions.allowAbsoluteUrls ?? clientAllowAbsoluteUrls
+        );
       } catch (error) {
         throw new ValidationError((error as Error).message, 'url', requestOptions.url);
       }
@@ -101,6 +112,7 @@ export function createClient(options: ClientOptions = {}): Client {
         requestOptions.timeout ?? timeout
       );
       cleanup = combined.cleanup;
+      clearTimer = combined.clearTimer;
       const combinedSignal = combined.signal;
 
       const useCredentials = requestOptions.withCredentials ?? withCredentials;
@@ -136,6 +148,7 @@ export function createClient(options: ClientOptions = {}): Client {
         }
       }
       const initialReq: Request = req;
+      const fetchOptions = mergeFetchOptions(clientFetchOptions, requestOptions.fetchOptions);
 
       const startTime = performance.now();
       const perRequestMeta: Record<string, any> = {};
@@ -183,7 +196,9 @@ export function createClient(options: ClientOptions = {}): Client {
           context.request = activeReq;
 
           try {
-            const res = await transport(activeReq);
+            const res = fetchOptions
+              ? await transport(activeReq, fetchOptions)
+              : await transport(activeReq);
             context.res = res;
             context.response = res;
           } catch (error) {
@@ -230,12 +245,32 @@ export function createClient(options: ClientOptions = {}): Client {
         }
       }
 
-      const data = await handleResponse<T>(
+      let data: T = await handleResponse<T>(
         finalResponse,
         finalRequest,
         requestOptions.responseType,
         requestOptions.maxContentLength
       );
+
+      if (requestOptions.schema) {
+        data = (await validateWithSchema(requestOptions.schema, data)) as T;
+      }
+
+      // The body of a streamed/raw response is read after this function returns. Keep the caller's
+      // AbortSignal linked to the underlying fetch until the body is finished (otherwise aborting
+      // after the headers arrived would no longer cancel the download). The timeout itself only
+      // covers the time until the response headers, as before.
+      if (cleanup) {
+        if (isReadableStream(data)) {
+          clearTimer?.();
+          data = attachStreamCleanup(data as unknown as ReadableStream<Uint8Array>, cleanup) as T;
+          cleanup = undefined;
+        } else if (data instanceof Response && data.body && !data.bodyUsed) {
+          // Raw Response: the listener is `once` and released when the caller's signal is GC'd.
+          clearTimer?.();
+          cleanup = undefined;
+        }
+      }
       const endTime = performance.now();
       const duration = endTime - startTime;
 
@@ -402,6 +437,95 @@ export function createClient(options: ClientOptions = {}): Client {
   }) as Client;
 }
 
+const CONTROLLED_FETCH_KEYS = ['method', 'headers', 'body', 'signal', 'redirect'];
+
+/**
+ * Shallow-merge client and request `fetchOptions`, dropping keys the client controls itself.
+ */
+function mergeFetchOptions(
+  base: FetchOptions | undefined,
+  override: FetchOptions | undefined
+): FetchOptions | undefined {
+  if (!base && !override) return undefined;
+  const merged: Record<string, unknown> = { ...base, ...override };
+  for (const key of CONTROLLED_FETCH_KEYS) delete merged[key];
+  return Object.keys(merged).length > 0 ? (merged as FetchOptions) : undefined;
+}
+
+/**
+ * Run a Standard Schema v1 validator and return its output value, or throw a ValidationError
+ * describing the issues.
+ */
+async function validateWithSchema(schema: StandardSchemaV1, value: unknown): Promise<unknown> {
+  const standard = schema?.['~standard'];
+  if (!standard || typeof standard.validate !== 'function') {
+    throw new ValidationError(
+      'schema must implement the Standard Schema v1 interface (`~standard.validate`)',
+      'schema',
+      undefined
+    );
+  }
+  const result = await standard.validate(value);
+  if (result.issues) {
+    const summary = result.issues
+      .slice(0, 5)
+      .map((issue) => {
+        const path = (issue.path ?? [])
+          .map((p) => String(typeof p === 'object' && p !== null ? (p as { key: PropertyKey }).key : p))
+          .join('.');
+        return path ? `${path}: ${issue.message}` : issue.message;
+      })
+      .join('; ');
+    throw new ValidationError(
+      `Response failed schema validation: ${summary}`,
+      'schema',
+      result.issues
+    );
+  }
+  return (result as { value: unknown }).value;
+}
+
+/**
+ * Wrap a body stream so that `cleanup` runs exactly once when the stream ends, errors or is
+ * cancelled by the consumer.
+ */
+function attachStreamCleanup(
+  stream: ReadableStream<Uint8Array>,
+  cleanup: () => void
+): ReadableStream<Uint8Array> {
+  const reader = stream.getReader();
+  let finished = false;
+  const finish = () => {
+    if (!finished) {
+      finished = true;
+      cleanup();
+    }
+  };
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        try {
+          const { done, value } = await reader.read();
+          if (done) {
+            finish();
+            controller.close();
+            return;
+          }
+          controller.enqueue(value);
+        } catch (error) {
+          finish();
+          controller.error(error);
+        }
+      },
+      cancel(reason) {
+        finish();
+        return reader.cancel(reason);
+      }
+    },
+    { highWaterMark: 0 }
+  );
+}
+
 /**
  * Convert an aborted signal / AbortError into a typed abort error.
  * Timeouts are detected from the signal's reason (TimeoutError), never from message text.
@@ -445,9 +569,12 @@ function normalizeTransportError(error: unknown, request: Request): Error {
 /**
  * Default transport function
  */
-const defaultTransport: Transport = async (request: Request): Promise<Response> => {
+const defaultTransport: Transport = async (
+  request: Request,
+  fetchOptions?: FetchOptions
+): Promise<Response> => {
   try {
-    return await fetch(request);
+    return await (fetchOptions ? fetch(request, fetchOptions as RequestInit) : fetch(request));
   } catch (error) {
     const err = error as Error;
     if (request.signal?.aborted || err?.name === 'AbortError') {

@@ -5,7 +5,8 @@
 
 import type { SafeClientOptions } from './types';
 import { createSafeClient } from './security';
-import { SecurityError, ValidationError } from './errors';
+import { SecurityError, ValidationError, TimeoutError } from './errors';
+import { combineSignalsWithCleanup } from './signal';
 
 export interface NodeDnsResolverOptions {
   /** Cache TTL in milliseconds (default: 0 = disabled, always resolves fresh to avoid stale DNS) */
@@ -22,7 +23,7 @@ export interface SafeFetchToolOptions
   description?: string;
   /** Maximum response body size in bytes (default: 2 * 1024 * 1024 / 2 MiB) */
   maxBytes?: number;
-  /** Request timeout in milliseconds (default: 15000) */
+  /** Deadline in milliseconds for the whole call: connection, headers and body (default: 15000) */
   timeoutMs?: number;
   /** Maximum returned character count after HTML stripping (default: 20000) */
   maxChars?: number;
@@ -32,6 +33,17 @@ export interface SafeFetchToolOptions
 
 export interface SafeFetchToolInput {
   url: string;
+}
+
+/**
+ * Per-call options for {@link SafeFetchTool.execute}. Both spellings are accepted so the tool can be
+ * passed straight to runtimes that hand an `abortSignal` (e.g. the Vercel AI SDK) or a `signal`.
+ */
+export interface SafeFetchToolCallOptions {
+  /** Abort this call */
+  signal?: AbortSignal;
+  /** Alias of `signal` (Vercel AI SDK naming) */
+  abortSignal?: AbortSignal;
 }
 
 export interface SafeFetchToolResult {
@@ -57,7 +69,12 @@ export interface SafeFetchTool {
     readonly required: readonly ['url'];
     readonly additionalProperties: false;
   };
-  execute(input: SafeFetchToolInput): Promise<SafeFetchToolResult>;
+  /**
+   * Fetch `input.url`. Rejects with `SecurityError` (blocked URL/redirect, size limit),
+   * `TimeoutError`-flavoured abort errors (`timeoutMs` covers headers AND body), `ValidationError`
+   * (bad input) or `NetworkError`. Non-2xx statuses resolve normally with their `status`.
+   */
+  execute(input: SafeFetchToolInput, callOptions?: SafeFetchToolCallOptions): Promise<SafeFetchToolResult>;
 }
 
 interface DnsCacheEntry {
@@ -385,6 +402,7 @@ export function createSafeFetchTool(options: SafeFetchToolOptions = {}): SafeFet
     maxChars: rawMaxChars = 20000,
     stripHtml = true,
     validateStatus = () => true,
+    signal: defaultSignal,
     ...safeClientOptions
   } = options;
 
@@ -397,9 +415,13 @@ export function createSafeFetchTool(options: SafeFetchToolOptions = {}): SafeFet
       ? Math.floor(rawMaxChars)
       : 20000;
 
+  const deadlineMs =
+    typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 0;
+
+  // The deadline is enforced per call below (it must cover the body read, not only the headers).
   const client = createSafeClient({
     ...safeClientOptions,
-    timeout: timeoutMs,
+    timeout: 0,
     maxResponseSize: maxBytes,
     validateStatus
   });
@@ -419,14 +441,62 @@ export function createSafeFetchTool(options: SafeFetchToolOptions = {}): SafeFet
       additionalProperties: false
     } as const,
 
-    async execute(input: SafeFetchToolInput): Promise<SafeFetchToolResult> {
+    async execute(
+      input: SafeFetchToolInput,
+      callOptions: SafeFetchToolCallOptions = {}
+    ): Promise<SafeFetchToolResult> {
       if (!input || typeof input.url !== 'string' || input.url.trim().length === 0) {
         throw new ValidationError('fetch_url requires a non-empty string url', 'url', input?.url);
       }
 
-      const res = await client.get<ReadableStream<Uint8Array> | null>(input.url.trim(), {
-        responseType: 'stream'
+      const deadline = new AbortController();
+      const timer =
+        deadlineMs > 0
+          ? setTimeout(() => deadline.abort(new TimeoutError(deadlineMs, deadline.signal)), deadlineMs)
+          : undefined;
+      if (timer && typeof (timer as any).unref === 'function') (timer as any).unref();
+      const combined = combineSignalsWithCleanup(
+        deadline.signal,
+        defaultSignal,
+        callOptions.signal ?? callOptions.abortSignal
+      );
+      const signal = combined.signal;
+      let onAbort: (() => void) | undefined;
+      const aborted = new Promise<never>((_, reject) => {
+        onAbort = () => reject(signal.reason ?? new TimeoutError(deadlineMs, signal));
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, { once: true });
       });
+      aborted.catch(() => {});
+
+      try {
+        return await fetchAndExtract(input.url.trim(), signal, aborted);
+      } finally {
+        if (timer) clearTimeout(timer);
+        if (onAbort) signal.removeEventListener('abort', onAbort);
+        combined.cleanup();
+      }
+    }
+  };
+
+  async function fetchAndExtract(
+    url: string,
+    signal: AbortSignal,
+    aborted: Promise<never>
+  ): Promise<SafeFetchToolResult> {
+      const pending = client.get<ReadableStream<Uint8Array> | null>(url, {
+        responseType: 'stream',
+        signal
+      });
+      // If the deadline wins the race, make sure a late response is released and a late rejection
+      // is not reported as unhandled.
+      pending.then(
+        (late) => {
+          if (signal.aborted) late.data?.cancel().catch(() => {});
+        },
+        () => {}
+      );
+      const res = await Promise.race([pending, aborted]);
 
       const contentType = res.headers['content-type'] ?? '';
       let bytesRead = 0;
@@ -437,7 +507,9 @@ export function createSafeFetchTool(options: SafeFetchToolOptions = {}): SafeFet
         let doneReading = false;
         try {
           for (;;) {
-            const { done, value } = await reader.read();
+            const read = reader.read();
+            read.catch(() => {});
+            const { done, value } = await Promise.race([read, aborted]);
             if (done) {
               doneReading = true;
               break;
@@ -456,7 +528,8 @@ export function createSafeFetchTool(options: SafeFetchToolOptions = {}): SafeFet
           }
         } finally {
           if (!doneReading) {
-            await reader.cancel().catch(() => {});
+            // Not awaited: a stalled source must not block the rejection.
+            reader.cancel().catch(() => {});
           }
           try {
             reader.releaseLock();
@@ -494,6 +567,66 @@ export function createSafeFetchTool(options: SafeFetchToolOptions = {}): SafeFet
         truncated: truncatedResult.truncated,
         bytesRead
       };
+  }
+}
+
+/** Any tool shaped like `{ name, description, inputSchema }` (MCP tool definition shape) */
+export interface ToolDefinitionLike {
+  name: string;
+  description: string;
+  inputSchema: object;
+}
+
+/** Tool definition in the Anthropic Messages API shape (`tools: [...]`) */
+export interface AnthropicToolDefinition {
+  name: string;
+  description: string;
+  input_schema: object;
+}
+
+/** Tool definition in the OpenAI Chat Completions `tools: [...]` shape */
+export interface OpenAIToolDefinition {
+  type: 'function';
+  function: {
+    name: string;
+    description: string;
+    parameters: object;
+    strict?: boolean;
+  };
+}
+
+/**
+ * Convert a tool (e.g. from {@link createSafeFetchTool}) to the Anthropic Messages API `tools`
+ * entry shape. The MCP tool shape (`{ name, description, inputSchema }`) is the tool itself.
+ *
+ * @example
+ * ```ts
+ * const fetchUrl = createSafeFetchTool();
+ * await anthropic.messages.create({ model, max_tokens: 1024, messages, tools: [toAnthropicTool(fetchUrl)] });
+ * // on a tool_use block: const result = await fetchUrl.execute(block.input);
+ * ```
+ */
+export function toAnthropicTool(tool: ToolDefinitionLike): AnthropicToolDefinition {
+  return { name: tool.name, description: tool.description, input_schema: tool.inputSchema };
+}
+
+/**
+ * Convert a tool (e.g. from {@link createSafeFetchTool}) to the OpenAI Chat Completions `tools`
+ * entry shape (`{ type: 'function', function: { name, description, parameters } }`).
+ * Pass `strict: true` only when the schema satisfies OpenAI strict-mode rules (the built-in
+ * `fetch_url` schema does).
+ */
+export function toOpenAITool(
+  tool: ToolDefinitionLike,
+  options: { strict?: boolean } = {}
+): OpenAIToolDefinition {
+  return {
+    type: 'function',
+    function: {
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.inputSchema,
+      ...(options.strict !== undefined ? { strict: options.strict } : {})
     }
   };
 }

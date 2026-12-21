@@ -242,6 +242,19 @@ export function isLocalhost(ip: string): boolean {
 }
 
 /**
+ * Address policy shared by URL validation, `resolveHost` checks and `createSafeLookup`:
+ * loopback / unspecified addresses (`127.0.0.0/8`, `::1`, `0.0.0.0`, `::`, `localhost`) are governed
+ * by `allowLocalhost` only; every other private/reserved range by `allowPrivateIPs`.
+ */
+export function isDisallowedAddress(
+  host: string,
+  options: { allowPrivateIPs?: boolean; allowLocalhost?: boolean } = {}
+): boolean {
+  if (isLocalhost(host)) return !options.allowLocalhost;
+  return !options.allowPrivateIPs && isPrivateIP(host);
+}
+
+/**
  * Validate URL for SSRF protection
  */
 export function validateUrlForSSRF(url: string, options: SecurityOptions = {}): boolean {
@@ -266,11 +279,7 @@ export function validateUrlForSSRF(url: string, options: SecurityOptions = {}): 
       return false;
     }
 
-    if (!options.allowPrivateIPs && isPrivateIP(hostname)) {
-      return false;
-    }
-
-    if (!options.allowLocalhost && isLocalhost(hostname)) {
+    if (isDisallowedAddress(hostname, options)) {
       return false;
     }
 
@@ -349,6 +358,14 @@ function isIPLiteral(hostname: string): boolean {
 }
 
 /**
+ * `true` when `value` is an IPv4 or IPv6 address literal (brackets, zone IDs and IPv4-mapped forms
+ * accepted). Hostnames return `false`.
+ */
+export function isIPAddress(value: string): boolean {
+  return typeof value === 'string' && isIPLiteral(value);
+}
+
+/**
  * Resolve a hostname with the user-supplied hook and verify every address.
  */
 async function assertResolvedAddressesSafe(url: string, options: SecurityOptions): Promise<void> {
@@ -379,8 +396,7 @@ async function assertResolvedAddressesSafe(url: string, options: SecurityOptions
     if (
       typeof address !== 'string' ||
       !isIPLiteral(address) ||
-      (!options.allowPrivateIPs && isPrivateIP(address)) ||
-      (!options.allowLocalhost && isLocalhost(address))
+      isDisallowedAddress(address, options)
     ) {
       throw reportViolation(options, {
         type: 'ssrf',

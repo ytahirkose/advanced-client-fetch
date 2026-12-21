@@ -38,6 +38,8 @@ export const VERSION: string =
 
 export interface AxiosAdapterOptions extends Omit<ClientOptions, 'headers' | 'paramsSerializer' | 'validateStatus'> {
   baseURL?: string;
+  /** See {@link AxiosRequestConfig.allowAbsoluteUrls} (default: true) */
+  allowAbsoluteUrls?: boolean;
   timeout?: number;
   headers?: AxiosRequestConfig['headers'];
   validateStatus?: ((status: number) => boolean) | null;
@@ -161,9 +163,13 @@ function isAbsolute(url: string): boolean {
   return /^([a-z][a-z\d+\-.]*:)?\/\//i.test(url);
 }
 
-function combineURL(baseURL: string | undefined, url: string | undefined): string {
+function combineURL(
+  baseURL: string | undefined,
+  url: string | undefined,
+  allowAbsoluteUrls = true
+): string {
   const target = url ?? '';
-  if (!baseURL || isAbsolute(target)) return target;
+  if (!baseURL || (allowAbsoluteUrls && isAbsolute(target))) return target;
   if (!target) return baseURL;
   return `${baseURL.replace(/\/+$/, '')}/${target.replace(/^\/+/, '')}`;
 }
@@ -199,7 +205,7 @@ function serializeParams(
 
 /** Build the final URL (baseURL + url + params), as axios getUri does */
 function buildFullURL(config: AxiosRequestConfig): string {
-  const url = combineURL(config.baseURL, config.url);
+  const url = combineURL(config.baseURL, config.url, config.allowAbsoluteUrls !== false);
   const query = serializeParams(config.params, config.paramsSerializer);
   if (!query) return url;
   const hashIndex = url.indexOf('#');
@@ -234,6 +240,7 @@ function mapResponseType(responseType: AxiosRequestConfig['responseType']): Resp
 export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdapterInstance {
   const {
     baseURL,
+    allowAbsoluteUrls,
     timeout,
     headers,
     validateStatus,
@@ -265,6 +272,7 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
     headers: headers ? { ...(headers as any) } : {},
     timeout: timeout ?? 0,
     baseURL,
+    ...(allowAbsoluteUrls !== undefined ? { allowAbsoluteUrls } : {}),
     validateStatus:
       validateStatus === undefined
         ? (status: number) => status >= 200 && status < 300

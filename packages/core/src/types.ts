@@ -189,7 +189,48 @@ export interface RequestOptions {
   onError?: (error: Error) => void;
   /** Include credentials (cookies) on cross-site Fetch requests */
   withCredentials?: boolean;
+  /**
+   * Per-request override of {@link ClientOptions.allowAbsoluteUrls}.
+   */
+  allowAbsoluteUrls?: boolean;
+  /**
+   * Extra `fetch()` init options for this request, shallow-merged over `ClientOptions.fetchOptions`.
+   * See {@link FetchOptions}.
+   */
+  fetchOptions?: FetchOptions;
+  /**
+   * Validate the parsed response body with any Standard Schema v1 validator (Zod 3.24+, Valibot,
+   * ArkType, Effect Schema, ...). On failure the request rejects with a `ValidationError` whose
+   * `value` holds the schema issues. On success `data` is the schema's output value.
+   * Types are not inferred from the schema: pass the type argument, e.g. `get<z.infer<typeof S>>()`.
+   */
+  schema?: StandardSchemaV1;
 }
+
+/**
+ * Minimal structural type of a Standard Schema v1 validator (https://standardschema.dev).
+ * Declared here so the package keeps zero dependencies.
+ */
+export interface StandardSchemaV1<Input = unknown, Output = Input> {
+  readonly '~standard': {
+    readonly version: 1;
+    readonly vendor: string;
+    readonly validate: (
+      value: unknown
+    ) => StandardSchemaV1Result<Output> | Promise<StandardSchemaV1Result<Output>>;
+    readonly types?: { readonly input: Input; readonly output: Output } | undefined;
+  };
+}
+
+/** Result of a Standard Schema v1 `validate()` call */
+export type StandardSchemaV1Result<Output> =
+  | { readonly value: Output; readonly issues?: undefined }
+  | {
+      readonly issues: ReadonlyArray<{
+        readonly message: string;
+        readonly path?: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }> | undefined;
+      }>;
+    };
 
 /**
  * Response envelope resolved by every `Client` method.
@@ -283,11 +324,39 @@ export interface ClientOptions {
    * Intended for server-side runtimes; browsers manage cookies themselves.
    */
   cookies?: boolean | CookieJar;
+  /**
+   * When `false`, request URLs are always resolved below `baseURL`: absolute, protocol-relative and
+   * other-scheme URLs passed to a method are treated as paths. Use it whenever a path can come
+   * from user or LLM input, so default headers (e.g. `Authorization`) can never be sent to another
+   * host. Default: `true` (an absolute URL replaces `baseURL`, as in axios/fetch).
+   */
+  allowAbsoluteUrls?: boolean;
+  /** Extra `fetch()` init options for every request (see {@link FetchOptions}) */
+  fetchOptions?: FetchOptions;
 }
+
+/**
+ * Extra options forwarded to `fetch(request, fetchOptions)` by the default transport, e.g. an
+ * undici `dispatcher` (proxy, connection pool, DNS-pinning `lookup`), `cache`, `mode`, `keepalive`,
+ * `priority`, `referrerPolicy`, `integrity`, or framework extensions such as Next.js `next`.
+ *
+ * Keys the client controls itself (`method`, `headers`, `body`, `signal`, `redirect`) are ignored so
+ * that timeouts, abort signals and the SSRF redirect validation cannot be bypassed.
+ */
+export type FetchOptions = Omit<RequestInit, 'method' | 'headers' | 'body' | 'signal' | 'redirect'> & {
+  /** Node.js / undici dispatcher (e.g. `new Agent({ connect: { lookup: createSafeLookup() } })`) */
+  dispatcher?: unknown;
+  [key: string]: unknown;
+};
 
 // Transport and middleware types
 export interface Transport {
-  (request: Request): Promise<Response>;
+  /**
+   * @param request - the fully prepared Request
+   * @param fetchOptions - merged client/request `fetchOptions` (may be undefined). Custom transports
+   *   may ignore it.
+   */
+  (request: Request, fetchOptions?: FetchOptions): Promise<Response>;
 }
 
 export interface Middleware {
@@ -404,9 +473,13 @@ export interface SecurityOptions {
   maxResponseSize?: number;
   /** Alias of `maxRequestSize` (the smaller of the two wins) */
   maxBodySize?: number;
-  /** Allow private / reserved IP literals */
+  /** Allow private / reserved IP addresses other than loopback (RFC 1918, link-local, ULA, ...) */
   allowPrivateIPs?: boolean;
-  /** Allow localhost */
+  /**
+   * Allow loopback / unspecified hosts: `localhost`, `*.localhost`, `127.0.0.0/8`, `::1`, `0.0.0.0`,
+   * `::`. Independent of `allowPrivateIPs` (since 1.8.0; before, `127.0.0.1` also needed
+   * `allowPrivateIPs`).
+   */
   allowLocalhost?: boolean;
   /** Enable a per-host sliding-window rate limit inside the security middleware */
   enableRateLimiting?: boolean;

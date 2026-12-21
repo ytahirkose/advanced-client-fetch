@@ -76,12 +76,20 @@ export function combineSignals(...signals: (AbortSignal | undefined)[]): AbortSi
 }
 
 /**
- * Combine timeout and abort signal
+ * Combine an optional caller signal with an optional timeout.
+ *
+ * `cleanup()` clears the timer AND detaches the listener from the caller's signal; call it once the
+ * request (including any body you still read) is finished. `clearTimer()` only stops the timer.
  */
 export function combineTimeoutAndSignal(
   signal?: AbortSignal,
   timeout?: number
-): { signal: AbortSignal; cleanup: (() => void) | undefined } {
+): {
+  signal: AbortSignal;
+  cleanup: (() => void) | undefined;
+  /** Stop the timeout timer only, keeping the link to the caller's signal (used for streamed bodies). */
+  clearTimer?: () => void;
+} {
   if (!timeout || timeout <= 0) {
     return { signal: signal || new AbortController().signal, cleanup: undefined };
   }
@@ -118,7 +126,7 @@ export function combineTimeoutAndSignal(
     cleanup = () => clearTimeout(timeoutId);
   }
 
-  return { signal: controller.signal, cleanup };
+  return { signal: controller.signal, cleanup, clearTimer: () => clearTimeout(timeoutId) };
 }
 
 /**

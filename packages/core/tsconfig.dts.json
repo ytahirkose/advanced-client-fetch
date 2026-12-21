@@ -56,6 +56,7 @@
     "src/security.ts",
     "src/streaming.ts",
     "src/agent-tool.ts",
+    "src/dns-guard.ts",
     "src/version.ts"
   ],
   "exclude": ["node_modules", "dist", "**/*.test.ts", "**/*.spec.ts", "**/__tests__/**/*"]

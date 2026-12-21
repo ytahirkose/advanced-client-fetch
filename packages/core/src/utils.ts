@@ -38,21 +38,32 @@ export function isIdempotentMethod(method: string): boolean {
 }
 
 /**
- * Build URL from base URL and path
+ * Build the request URL from `baseURL`, `url` and `query`.
+ *
+ * By default an absolute `url` (or protocol-relative `//host`) replaces `baseURL`. Pass
+ * `allowAbsoluteUrls = false` to always resolve `url` below `baseURL` (use this when the path can
+ * come from user input, so default headers such as `Authorization` cannot be sent to another host).
  */
 export function buildURL(
-  baseURL?: string, 
-  url?: string | URL, 
+  baseURL?: string,
+  url?: string | URL,
   query?: Record<string, any>,
-  paramsSerializer?: (params: Record<string, any>) => string
+  paramsSerializer?: (params: Record<string, any>) => string,
+  allowAbsoluteUrls: boolean = true
 ): string {
   if (!url) {
     throw new Error('URL is required');
   }
-  
+
   let fullURL: string;
-  
-  if (typeof url === 'string') {
+
+  if (baseURL && !allowAbsoluteUrls) {
+    // Untrusted paths can never escape baseURL (absolute / protocol-relative / other-scheme URLs
+    // are treated as a path below baseURL, as axios does with `allowAbsoluteUrls: false`).
+    const raw = typeof url === 'string' ? url : url.toString();
+    const base = baseURL.endsWith('/') ? baseURL.slice(0, -1) : baseURL;
+    fullURL = `${base}/${raw.replace(/^\/+/, '')}`;
+  } else if (typeof url === 'string') {
     // Check if URL is absolute (including non-http schemes so SSRF guards see them as schemes, not relative paths)
     if (isAbsoluteURL(url) || /^(?:[a-z][a-z0-9+.-]*:\/\/|data:|javascript:|vbscript:|blob:|about:|file:)/i.test(url)) {
       fullURL = url;

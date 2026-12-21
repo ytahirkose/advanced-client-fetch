@@ -9,6 +9,11 @@ export interface AxiosRequestConfig {
   url?: string;
   method?: string;
   baseURL?: string;
+  /**
+   * When `false`, `url` is always appended to `baseURL` even if it is absolute or protocol-relative
+   * (axios >= 1.8 option). Use it when `url` can come from user input. Default: `true`.
+   */
+  allowAbsoluteUrls?: boolean;
   /** Flat headers, optionally with axios-style `common` / per-method (`get`, `post`, ...) groups */
   headers?: Record<string, any>;
   params?: Record<string, any>;

@@ -48,6 +48,9 @@ export type {
   RetryInfo,
   CacheOptions,
   Transport,
+  FetchOptions,
+  StandardSchemaV1,
+  StandardSchemaV1Result,
   Context,
   Middleware,
   Interceptor,
@@ -221,6 +224,8 @@ export {
   isPrivateIP,
   isLocalhost,
   isSafeUrl,
+  isIPAddress,
+  isDisallowedAddress,
   validateUrlForSSRF,
   cleanHopByHopHeaders,
   blockDangerousHeaders,
@@ -256,14 +261,32 @@ export {
   type NDJSONParseOptions,
 } from './streaming';
 
+// Connect-time (DNS-rebinding safe) SSRF guard for Node.js sockets
+export {
+  createSafeLookup,
+  type SafeLookup,
+  type SafeLookupOptions,
+  type LookupAddress,
+  type LookupCallback,
+  type LookupFunction,
+  type LookupOptions,
+  type NodeLikeError,
+} from './dns-guard';
+
 // AI agent tool & Node DNS resolver exports
 export {
   createNodeDnsResolver,
   createSafeFetchTool,
   stripHtmlToText,
+  toAnthropicTool,
+  toOpenAITool,
+  type ToolDefinitionLike,
+  type AnthropicToolDefinition,
+  type OpenAIToolDefinition,
   type NodeDnsResolverOptions,
   type SafeFetchToolOptions,
   type SafeFetchToolInput,
+  type SafeFetchToolCallOptions,
   type SafeFetchToolResult,
   type SafeFetchTool,
 } from './agent-tool';
