@@ -16,6 +16,8 @@ vi.mock('node:dns/promises', () => ({
 afterEach(() => {
   vi.useRealTimers();
   mockLookup.mockReset();
+  // createSafeFetchTool resolves DNS by default on Node: answer with a public address
+  mockLookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
 });
 
 describe('createNodeDnsResolver', () => {
@@ -106,7 +108,7 @@ describe('stripHtmlToText', () => {
     const adversarial = '<script>'.repeat(2000) + 'hidden payload';
     expect(stripHtmlToText(adversarial)).toBe('');
     expect(stripHtmlToText('<p>ok</p><!-- unclosed comment')).toBe('ok');
-    expect(stripHtmlToText('&#999999999;')).toBe('&#999999999;');
+    expect(stripHtmlToText('&#999999999;')).toBe('\ufffd');
     expect(stripHtmlToText('&toString; &constructor; &valueOf; &__proto__;')).toBe(
       '&toString; &constructor; &valueOf; &__proto__;'
     );
@@ -208,5 +210,27 @@ describe('createSafeFetchTool', () => {
       text: 'hello world',
       truncated: false
     });
+  });
+});
+
+describe('createSafeFetchTool DNS default (second review pass)', () => {
+  it('B3: resolves DNS by default on Node and blocks names that point at loopback', async () => {
+    mockLookup.mockResolvedValue([{ address: '127.0.0.1', family: 4 }]);
+    let transportCalls = 0;
+    const tool = createSafeFetchTool({
+      transport: async () => {
+        transportCalls++;
+        return new Response('INTERNAL-SECRET');
+      }
+    });
+    await expect(tool.execute({ url: 'http://localtest.me/secret' })).rejects.toBeInstanceOf(SecurityError);
+    expect(transportCalls).toBe(0);
+    expect(mockLookup).toHaveBeenCalledWith('localtest.me', { all: true, verbatim: true });
+
+    const optedOut = createSafeFetchTool({
+      resolveHost: false,
+      transport: async () => new Response('ok', { headers: { 'content-type': 'text/plain' } })
+    });
+    await expect(optedOut.execute({ url: 'http://localtest.me/' })).resolves.toMatchObject({ text: 'ok' });
   });
 });

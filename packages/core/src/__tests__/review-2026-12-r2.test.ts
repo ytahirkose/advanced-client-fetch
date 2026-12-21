@@ -16,3 +16,24 @@ describe('second review pass (2026-12-22): runtime', () => {
     expect(res.data).toEqual({ ok: true });
   });
 });
+
+import { stripHtmlToText } from '../index';
+
+describe('second review pass (2026-12-22): fetch tool', () => {
+  it('B2: stripHtmlToText stays linear with many raw-text tags', () => {
+    const html = '<script></script>'.repeat(Math.ceil((2 * 1024 * 1024) / 17));
+    const started = performance.now();
+    expect(stripHtmlToText(html)).toBe('');
+    expect(performance.now() - started).toBeLessThan(1500);
+    expect(stripHtmlToText('a<SCRIPT>x</ScRiPt >b<style>y</style/x>c')).toBe('a b c');
+  });
+
+  it('B23: unquoted apostrophes, closing tags with a slash, invalid code points', () => {
+    expect(stripHtmlToText("<img alt=Don't src=x.png> Important <p>Second para</p>")).toBe(
+      'Important\nSecond para'
+    );
+    expect(stripHtmlToText('<script>a</script/x>c')).toBe('c');
+    expect(stripHtmlToText('a&#0;b&#55296;c')).toBe('a\ufffdb\ufffdc');
+    expect(stripHtmlToText('<a href="x>y">link</a>')).toBe('link');
+  });
+});

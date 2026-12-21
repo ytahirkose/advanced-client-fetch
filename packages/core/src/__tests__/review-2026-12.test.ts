@@ -91,6 +91,7 @@ describe('createSafeFetchTool deadline (review 2026-12)', () => {
   it('timeoutMs covers the body: a server that stalls after the headers is aborted', async () => {
     let cancelled = false;
     const tool = createSafeFetchTool({
+      resolveHost: async () => ['93.184.216.34'],
       timeoutMs: 80,
       transport: async () =>
         new Response(hangingBody(() => (cancelled = true), 'partial'), {
@@ -109,6 +110,7 @@ describe('createSafeFetchTool deadline (review 2026-12)', () => {
 
   it('accepts a per-call abortSignal (Vercel AI SDK style)', async () => {
     const tool = createSafeFetchTool({
+      resolveHost: async () => ['93.184.216.34'],
       transport: async () =>
         new Response(hangingBody(() => {}), { headers: { 'content-type': 'text/plain' } })
     });

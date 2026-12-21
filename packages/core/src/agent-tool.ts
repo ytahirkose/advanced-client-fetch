@@ -16,7 +16,17 @@ export interface NodeDnsResolverOptions {
 }
 
 export interface SafeFetchToolOptions
-  extends Omit<SafeClientOptions, 'maxResponseSize' | 'timeout'> {
+  extends Omit<SafeClientOptions, 'maxResponseSize' | 'timeout' | 'resolveHost'> {
+  /**
+   * Resolve hostnames before every request and redirect hop; every resolved address must be
+   * public. Default on Node.js / Bun / Deno: {@link createNodeDnsResolver}() (so names such as
+   * `localtest.me` that resolve to loopback are blocked). Elsewhere (browsers, Edge) there is no
+   * DNS API and only IP-literal hosts are checked. Pass `false` to disable the DNS check.
+   *
+   * The check happens before fetch performs its own lookup; for connect-time (DNS-rebinding-safe)
+   * protection on Node.js also pass `fetchOptions: { dispatcher }` built with `createSafeLookup()`.
+   */
+  resolveHost?: SafeClientOptions['resolveHost'] | false;
   /** Tool name exposed to the agent runtime (default: 'fetch_url') */
   name?: string;
   /** Tool description exposed to the agent runtime */
@@ -174,6 +184,12 @@ export function createNodeDnsResolver(
   };
 }
 
+/** True on runtimes that provide `node:dns/promises` (Node.js, Bun, Deno's Node compatibility). */
+function hasNodeDns(): boolean {
+  const proc = (globalThis as { process?: { versions?: { node?: string } } }).process;
+  return typeof proc?.versions?.node === 'string';
+}
+
 const NAMED_HTML_ENTITIES: Record<string, string> = {
   amp: '&',
   lt: '<',
@@ -227,13 +243,12 @@ const BLOCK_TAGS = new Set([
 function decodeHtmlEntities(text: string): string {
   return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, entity: string) => {
     const lower = entity.toLowerCase();
-    if (lower.startsWith('#x')) {
-      const cp = parseInt(lower.slice(2), 16);
-      return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
-    }
     if (lower.startsWith('#')) {
-      const cp = parseInt(lower.slice(1), 10);
-      return Number.isInteger(cp) && cp >= 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : match;
+      const cp = lower.startsWith('#x') ? parseInt(lower.slice(2), 16) : parseInt(lower.slice(1), 10);
+      if (!Number.isInteger(cp) || cp < 0) return match;
+      // As in HTML: NUL, surrogates and out-of-range code points become U+FFFD.
+      if (cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) return '\ufffd';
+      return String.fromCodePoint(cp);
     }
     return Object.prototype.hasOwnProperty.call(NAMED_HTML_ENTITIES, lower)
       ? NAMED_HTML_ENTITIES[lower]
@@ -244,43 +259,44 @@ function decodeHtmlEntities(text: string): string {
 function findTagEnd(html: string, start: number): number {
   const len = html.length;
   let quote = 0;
+  // Last non-whitespace character outside quotes: a quote only opens an attribute value right
+  // after `=` (so `alt=Don't` does not swallow the rest of the document, as in browsers).
+  let prev = 0;
   for (let i = start; i < len; i++) {
     const ch = html.charCodeAt(i);
     if (quote !== 0) {
-      if (ch === quote) quote = 0;
-    } else if (ch === 34 || ch === 39) {
+      if (ch === quote) {
+        quote = 0;
+        prev = ch;
+      }
+    } else if ((ch === 34 || ch === 39) && prev === 61 /* = */) {
       quote = ch;
     } else if (ch === 62) {
       return i;
+    } else if (ch !== 32 && ch !== 9 && ch !== 10 && ch !== 13 && ch !== 12) {
+      prev = ch;
     }
   }
   return -1;
 }
 
+/** One sticky-free, case-insensitive matcher per raw-text tag (`</script`, `</style`, ...). */
+const CLOSING_RAW_TAG: Record<string, RegExp> = {
+  script: /<\/script(?=[\s/>])/gi,
+  style: /<\/style(?=[\s/>])/gi,
+  noscript: /<\/noscript(?=[\s/>])/gi
+};
+
 function findClosingRawTag(html: string, from: number, tagName: string): number {
-  const lower = html.toLowerCase();
-  const needle = `</${tagName}`;
-  let idx = from;
-  while (idx < lower.length) {
-    const pos = lower.indexOf(needle, idx);
-    if (pos === -1) return html.length;
-    const after = pos + needle.length;
-    const nextCode = after < lower.length ? lower.charCodeAt(after) : -1;
-    // Match `</script>`, `</script >`, `</script\n>`, etc. (not `</scripting>`)
-    if (
-      nextCode === 62 ||
-      nextCode === 32 ||
-      nextCode === 9 ||
-      nextCode === 10 ||
-      nextCode === 13 ||
-      nextCode === 12
-    ) {
-      const end = html.indexOf('>', after);
-      return end === -1 ? html.length : end + 1;
-    }
-    idx = after;
-  }
-  return html.length;
+  // Linear: a case-insensitive search from `from` (the whole document is never lowercased again
+  // for every raw-text tag, which made many `<script>` tags quadratic).
+  const re = CLOSING_RAW_TAG[tagName];
+  if (!re) return html.length;
+  re.lastIndex = from;
+  const match = re.exec(html);
+  if (!match) return html.length;
+  const end = html.indexOf('>', match.index + match[0].length);
+  return end === -1 ? html.length : end + 1;
 }
 
 /**
@@ -403,8 +419,14 @@ export function createSafeFetchTool(options: SafeFetchToolOptions = {}): SafeFet
     stripHtml = true,
     validateStatus = () => true,
     signal: defaultSignal,
+    resolveHost: resolveHostOption,
     ...safeClientOptions
   } = options;
+
+  const resolveHost =
+    resolveHostOption === false
+      ? undefined
+      : resolveHostOption ?? (hasNodeDns() ? createNodeDnsResolver() : undefined);
 
   const maxBytes =
     typeof rawMaxBytes === 'number' && Number.isFinite(rawMaxBytes) && rawMaxBytes >= 0
@@ -421,6 +443,7 @@ export function createSafeFetchTool(options: SafeFetchToolOptions = {}): SafeFet
   // The deadline is enforced per call below (it must cover the body read, not only the headers).
   const client = createSafeClient({
     ...safeClientOptions,
+    ...(resolveHost ? { resolveHost } : {}),
     timeout: 0,
     maxResponseSize: maxBytes,
     validateStatus
