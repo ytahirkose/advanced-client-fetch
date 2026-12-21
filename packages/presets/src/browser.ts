@@ -13,6 +13,7 @@ import {
   type DedupePluginOptions,
   type MetricsOptions as MetricsPluginOptions
 } from '@advanced-client-fetch/plugins';
+import { toHeaderRecord } from './headers.js';
 
 export interface BrowserPresetOptions extends Omit<ClientOptions, 'timeout'> {
   /** Enable retry middleware */
@@ -43,7 +44,7 @@ export function createBrowserClient(options: BrowserPresetOptions = {}): Client 
   // No default User-Agent in browsers: it is a non-CORS-safelisted header and would force a
   // preflight on every cross-origin request.
   const defaultHeaders = {
-    ...((clientOptions as any).headers || {}),
+    ...toHeaderRecord((clientOptions as any).headers),
   };
 
   const browserMiddleware: Middleware[] = [];
@@ -96,12 +97,12 @@ export function createBrowserClient(options: BrowserPresetOptions = {}): Client 
  */
 export function createMinimalBrowserClient(baseURL?: string, options: BrowserPresetOptions = {}): Client {
   return createBrowserClient({
-    ...options,
     baseURL,
     retry: false,
     timeout: false,
     dedupe: false,
     metrics: false,
+    ...options,
   } as any);
 }
 
@@ -110,11 +111,11 @@ export function createMinimalBrowserClient(baseURL?: string, options: BrowserPre
  */
 export function createFullBrowserClient(options: BrowserPresetOptions = {}): Client {
   return createBrowserClient({
-    ...options,
     retry: true,
     timeout: 30000,
     dedupe: true,
     metrics: true,
+    ...options,
   });
 }
 
@@ -123,11 +124,11 @@ export function createFullBrowserClient(options: BrowserPresetOptions = {}): Cli
  */
 export function createSPAClient(options: BrowserPresetOptions = {}): Client {
   return createBrowserClient({
-    ...options,
     retry: { retries: 2, minDelay: 100, maxDelay: 1000 },
     timeout: 10000,
     dedupe: true,
     metrics: true,
+    ...options,
   });
 }
 
@@ -136,11 +137,11 @@ export function createSPAClient(options: BrowserPresetOptions = {}): Client {
  */
 export function createPWAClient(options: BrowserPresetOptions = {}): Client {
   return createBrowserClient({
-    ...options,
     retry: { retries: 3, minDelay: 100, maxDelay: 2000 },
     timeout: 15000,
     dedupe: true,
     metrics: true,
+    ...options,
   });
 }
 
@@ -215,7 +216,6 @@ export function createDevelopmentBrowserClient(
   options: Omit<BrowserPresetOptions, 'retry' | 'timeout' | 'dedupe' | 'metrics'> = {}
 ): Client {
   return createBrowserClient({
-    ...options,
     retry: {
       retries: 2,
       minDelay: 50,
@@ -227,6 +227,7 @@ export function createDevelopmentBrowserClient(
     metrics: {
       enabled: true,
     },
+    ...options,
   });
 }
 
@@ -237,7 +238,6 @@ export function createProductionBrowserClient(
   options: Omit<BrowserPresetOptions, 'retry' | 'timeout' | 'dedupe' | 'metrics'> = {}
 ): Client {
   return createBrowserClient({
-    ...options,
     retry: {
       retries: 3,
       minDelay: 100,
@@ -249,6 +249,7 @@ export function createProductionBrowserClient(
     metrics: {
       enabled: true,
     },
+    ...options,
   });
 }
 
@@ -259,11 +260,11 @@ export function createTestBrowserClient(
   options: Omit<BrowserPresetOptions, 'retry' | 'timeout' | 'dedupe' | 'metrics'> = {}
 ): Client {
   return createBrowserClient({
-    ...options,
     retry: false,
     timeout: 5000,
     dedupe: false,
     metrics: false,
+    ...options,
   });
 }
 
@@ -274,14 +275,14 @@ export function createMobileBrowserClient(
   options: BrowserPresetOptions = {}
 ): Client {
   return createBrowserClient({
-    ...options,
-    headers: {
-      ...(options as any).headers,
-    },
     retry: { retries: 2, minDelay: 200, maxDelay: 2000 },
     timeout: 20000,
     dedupe: true,
     metrics: true,
+    ...options,
+    headers: {
+      ...toHeaderRecord((options as any).headers),
+    },
   } as any);
 }
 
@@ -292,14 +293,14 @@ export function createDesktopBrowserClient(
   options: BrowserPresetOptions = {}
 ): Client {
   return createBrowserClient({
-    ...options,
-    headers: {
-      ...(options as any).headers,
-    },
     retry: { retries: 3, minDelay: 100, maxDelay: 2000 },
     timeout: 30000,
     dedupe: true,
     metrics: true,
+    ...options,
+    headers: {
+      ...toHeaderRecord((options as any).headers),
+    },
   } as any);
 }
 
@@ -310,14 +311,14 @@ export function createWebWorkerClient(
   options: BrowserPresetOptions = {}
 ): Client {
   return createBrowserClient({
-    ...options,
-    headers: {
-      ...(options as any).headers,
-    },
     retry: { retries: 2, minDelay: 100, maxDelay: 1000 },
     timeout: 15000,
     dedupe: true,
     metrics: false,
+    ...options,
+    headers: {
+      ...toHeaderRecord((options as any).headers),
+    },
   } as any);
 }
 
@@ -328,14 +329,14 @@ export function createServiceWorkerClient(
   options: BrowserPresetOptions = {}
 ): Client {
   return createBrowserClient({
-    ...options,
-    headers: {
-      ...(options as any).headers,
-    },
     retry: { retries: 1, minDelay: 100, maxDelay: 500 },
     timeout: 10000,
     dedupe: true,
     metrics: false,
+    ...options,
+    headers: {
+      ...toHeaderRecord((options as any).headers),
+    },
   } as any);
 }
 

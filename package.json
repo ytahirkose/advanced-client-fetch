@@ -43,7 +43,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "pnpm -r build && tsup",
+    "build": "pnpm -r build && node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsup",
     "build:core": "pnpm --filter @advanced-client-fetch/core build",
     "build:plugins": "pnpm --filter @advanced-client-fetch/plugins build",
     "build:presets": "pnpm --filter @advanced-client-fetch/presets build",

@@ -19,8 +19,14 @@ export interface CircuitBreakerPluginOptions {
   window: number;
   /** Time to wait before trying again (ms) */
   resetTimeout: number;
-  /** Key generator for circuit breaking */
+  /**
+   * Key generator for circuit breaking. Default (since 1.8.0): the request origin
+   * (`https://api.example.com`), i.e. one circuit per upstream service. Use
+   * `keyGenerator: (req) => req.url` for the previous per-URL behaviour.
+   */
   keyGenerator?: (req: Request) => string;
+  /** Maximum number of tracked circuits; healthy (closed, failure-free) circuits are dropped first (default: 1000) */
+  maxEntries?: number;
   /** Callback when circuit state changes */
   onStateChange?: (key: string, state: 'closed' | 'open' | 'half-open') => void;
   /** Predicate to determine if an HTTP response counts as a failure (default: res.status >= 500) */
@@ -35,6 +41,14 @@ export interface CircuitBreakerPluginOptions {
 
 const defaultIsFailure = (response: Response): boolean => response.status >= 500;
 
+function defaultCircuitKey(req: Request): string {
+  try {
+    return new URL(req.url).origin;
+  } catch {
+    return req.url;
+  }
+}
+
 /**
  * Create circuit breaker middleware
  */
@@ -43,7 +57,8 @@ export function circuitBreaker(options: CircuitBreakerPluginOptions): Middleware
     failureThreshold,
     window,
     resetTimeout,
-    keyGenerator = (req: Request) => req.url,
+    keyGenerator = defaultCircuitKey,
+    maxEntries = 1000,
     onStateChange,
     isFailure = defaultIsFailure,
     halfOpenMaxAttempts = 1,
@@ -58,12 +73,44 @@ export function circuitBreaker(options: CircuitBreakerPluginOptions): Middleware
   const storage = customStorage ?? new Map<string, CircuitBreakerEntry>();
   const maxHalfOpenAttempts = Math.max(1, halfOpenMaxAttempts);
 
-  const recordFailure = (info: CircuitBreakerEntry, key: string, failureTime: number): void => {
+  const remember = (key: string, info: CircuitBreakerEntry): void => {
+    if (!storage.has(key) && storage.size >= maxEntries) {
+      // Evict healthy circuits first, then the oldest entry
+      for (const [k, v] of storage) {
+        if (v.state === 'closed') {
+          storage.delete(k);
+          break;
+        }
+      }
+      if (storage.size >= maxEntries) {
+        const oldest = storage.keys().next().value;
+        if (oldest !== undefined) storage.delete(oldest);
+      }
+    }
+    storage.set(key, info);
+  };
+
+  const recordFailure = (
+    info: CircuitBreakerEntry,
+    key: string,
+    failureTime: number,
+    isProbe: boolean
+  ): void => {
     info.lastFailureTime = failureTime;
     info.failureTimestamps = info.failureTimestamps.filter((t) => failureTime - t <= window);
     info.failureTimestamps.push(failureTime);
 
+    if (info.state === 'open') {
+      // A request admitted before the circuit opened finished late: just record it
+      storage.set(key, info);
+      return;
+    }
+
     if (info.state === 'half-open') {
+      if (!isProbe) {
+        storage.set(key, info);
+        return;
+      }
       info.state = 'open';
       info.nextAttemptTime = failureTime + resetTimeout;
       info.halfOpenAttempts = 0;
@@ -76,10 +123,10 @@ export function circuitBreaker(options: CircuitBreakerPluginOptions): Middleware
       info.state = 'open';
       info.nextAttemptTime = failureTime + resetTimeout;
       info.halfOpenAttempts = 0;
-      storage.set(key, info);
+      remember(key, info);
       onStateChange?.(key, 'open');
     } else {
-      storage.set(key, info);
+      remember(key, info);
     }
   };
 
@@ -98,6 +145,7 @@ export function circuitBreaker(options: CircuitBreakerPluginOptions): Middleware
       };
     }
 
+    let isProbe = false;
     if (info.state === 'open') {
       if (now < info.nextAttemptTime) {
         throw new CircuitBreakerError(
@@ -111,6 +159,7 @@ export function circuitBreaker(options: CircuitBreakerPluginOptions): Middleware
       info.halfOpenAttempts = 1;
       storage.set(key, info);
       onStateChange?.(key, 'half-open');
+      isProbe = true;
     } else if (info.state === 'half-open') {
       if (info.halfOpenAttempts >= maxHalfOpenAttempts) {
         throw new CircuitBreakerError(
@@ -122,6 +171,7 @@ export function circuitBreaker(options: CircuitBreakerPluginOptions): Middleware
       }
       info.halfOpenAttempts++;
       storage.set(key, info);
+      isProbe = true;
     }
 
     try {
@@ -129,19 +179,24 @@ export function circuitBreaker(options: CircuitBreakerPluginOptions): Middleware
 
       const res = ctx.res ?? ctx.response;
       if (res && isFailure(res)) {
-        recordFailure(info, key, Date.now());
+        recordFailure(info, key, Date.now(), isProbe);
         return;
       }
 
-      if (info.state === 'half-open') {
+      if (info.state === 'half-open' && isProbe) {
         info.state = 'closed';
         info.failureTimestamps = [];
         info.halfOpenAttempts = 0;
-        storage.set(key, info);
+        // Healthy again: nothing worth remembering
+        storage.delete(key);
         onStateChange?.(key, 'closed');
+      } else if (info.state === 'closed' && storage.get(key) === info) {
+        const cutoff = Date.now() - window;
+        info.failureTimestamps = info.failureTimestamps.filter((t) => t >= cutoff);
+        if (info.failureTimestamps.length === 0) storage.delete(key);
       }
     } catch (error) {
-      recordFailure(info, key, Date.now());
+      recordFailure(info, key, Date.now(), isProbe);
       throw error;
     }
   };

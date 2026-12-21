@@ -1,25 +1,32 @@
 import { readFileSync } from 'node:fs';
-import { defineConfig } from 'tsup';
+import { defineConfig, type Options } from 'tsup';
 
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 
-export default defineConfig({
-  entry: {
-    index: 'src/index.ts',
-    all: 'src/all.ts'
-  },
+const NODE_BUILTINS = [
+  'fs',
+  'path',
+  'url',
+  'util',
+  'crypto',
+  'stream',
+  'events',
+  'buffer',
+  'os',
+  'http',
+  'https',
+  'zlib',
+  'net',
+  'tls',
+  'dns',
+  'node:dns',
+  'node:dns/promises'
+];
+
+const shared: Options = {
   format: ['esm', 'cjs'],
-  dts: {
-    compilerOptions: {
-      strict: false,
-      skipLibCheck: true,
-      composite: false,
-      noUnusedLocals: false,
-      noUnusedParameters: false
-    }
-  },
   sourcemap: false,
-  clean: true,
+  clean: false,
   splitting: false,
   minify: true,
   treeshake: true,
@@ -33,23 +40,52 @@ export default defineConfig({
       js: format === 'cjs' ? '.cjs' : '.js'
     };
   },
-  external: [
-    'fs',
-    'path',
-    'url',
-    'util',
-    'crypto',
-    'stream',
-    'events',
-    'buffer',
-    'os',
-    'http',
-    'https',
-    'zlib',
-    'net',
-    'tls',
-    'dns',
-    'node:dns',
-    'node:dns/promises'
-  ]
-});
+  external: NODE_BUILTINS
+};
+
+/**
+ * `advanced-client-fetch/all` must NOT carry its own copy of core: otherwise error classes
+ * (`instanceof RateLimitError`), the request-body registry and other module state differ between
+ * `advanced-client-fetch` and `advanced-client-fetch/all`. Core imports in the `all` build are
+ * rewritten to the published `./index.js` / `./index.cjs` entry and kept external.
+ */
+const shareCoreWithIndexEntry = {
+  name: 'share-core-with-index-entry',
+  setup(build: any) {
+    // tsup may hand esbuild `format: 'esm'` and convert to CJS later; the output extension is reliable.
+    const isCjs =
+      build.initialOptions.format === 'cjs' || build.initialOptions.outExtension?.['.js'] === '.cjs';
+    const target = isCjs ? './index.cjs' : './index.js';
+    build.onResolve(
+      { filter: /^@advanced-client-fetch\/core$|[\\/]packages[\\/]core[\\/]src[\\/]index(\.ts)?$/ },
+      () => ({ path: target, external: true })
+    );
+    build.onResolve({ filter: /^\.\.\/packages\/core\/src\/index$/ }, () => ({
+      path: target,
+      external: true
+    }));
+  }
+};
+
+export default defineConfig([
+  {
+    ...shared,
+    entry: { index: 'src/index.ts' },
+    dts: {
+      entry: { index: 'src/index.ts', all: 'src/all.ts' },
+      compilerOptions: {
+        strict: false,
+        skipLibCheck: true,
+        composite: false,
+        noUnusedLocals: false,
+        noUnusedParameters: false
+      }
+    }
+  },
+  {
+    ...shared,
+    entry: { all: 'src/all.ts' },
+    dts: false,
+    esbuildPlugins: [shareCoreWithIndexEntry]
+  }
+]);

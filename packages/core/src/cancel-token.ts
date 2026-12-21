@@ -74,7 +74,10 @@ export class CancelToken implements CancelToken {
   private _notifyListeners(): void {
     if (!this._reason) return;
     
-    this._listeners.forEach(listener => {
+    const listeners = [...this._listeners];
+    // A token cancels once: release listeners so long-lived references do not keep them alive
+    this._listeners.clear();
+    listeners.forEach(listener => {
       try {
         listener(this._reason!);
       } catch (error) {
@@ -96,23 +99,9 @@ export class CancelToken implements CancelToken {
   }
 
   static race(requests: Array<{ cancelToken?: CancelToken }>): CancelToken {
-    return new CancelToken((cancel) => {
-      const unsubs: Array<() => void> = [];
-      const cleanup = () => {
-        for (const unsub of unsubs) unsub();
-        unsubs.length = 0;
-      };
-      for (const { cancelToken } of requests) {
-        if (cancelToken) {
-          unsubs.push(
-            cancelToken.subscribe((reason) => {
-              cleanup();
-              cancel(reason.message);
-            })
-          );
-        }
-      }
-    });
+    return raceTokens(
+      requests.map((r) => r.cancelToken).filter((t): t is CancelToken => !!t)
+    );
   }
 }
 
@@ -127,19 +116,31 @@ export function isCancel(value: any): value is CancelError {
  * Create a cancel token that cancels when any of the provided tokens cancel
  */
 export function raceCancelTokens(...tokens: CancelToken[]): CancelToken {
+  return raceTokens(tokens);
+}
+
+/**
+ * Cancel when the first token cancels and unsubscribe from all others (also when one of the tokens
+ * is already cancelled, in which case later tokens are never subscribed).
+ */
+function raceTokens(tokens: CancelToken[]): CancelToken {
   return new CancelToken((cancel) => {
     const unsubs: Array<() => void> = [];
-    const cleanup = () => {
+    let done = false;
+    const onCancel = (reason: CancelError) => {
+      if (done) return;
+      done = true;
       for (const unsub of unsubs) unsub();
       unsubs.length = 0;
+      cancel(reason.message);
     };
     for (const token of tokens) {
-      unsubs.push(
-        token.subscribe((reason) => {
-          cleanup();
-          cancel(reason.message);
-        })
-      );
+      const unsub = token.subscribe(onCancel);
+      if (done) {
+        unsub();
+        break;
+      }
+      unsubs.push(unsub);
     }
   });
 }

@@ -19,6 +19,7 @@ import {
   type DedupePluginOptions,
   type MetricsOptions as MetricsPluginOptions
 } from '@advanced-client-fetch/plugins';
+import { toHeaderRecord } from './headers.js';
 
 export interface NodePresetOptions extends Omit<ClientOptions, 'timeout'> {
   /** Enable retry middleware */
@@ -58,7 +59,7 @@ export function createNodeClient(options: NodePresetOptions = {}): Client {
   // Set default headers
   const defaultHeaders = {
     'User-Agent': `advanced-client-fetch-node/${VERSION}`,
-    ...(clientOptions as any).headers,
+    ...toHeaderRecord((clientOptions as any).headers),
   };
 
   const nodeMiddleware: Middleware[] = [];
@@ -134,7 +135,6 @@ export function createNodeClient(options: NodePresetOptions = {}): Client {
  */
 export function createMinimalNodeClient(baseURL?: string, options: NodePresetOptions = {}): Client {
   return createNodeClient({
-    ...options,
     baseURL,
     retry: false,
     timeout: false,
@@ -143,6 +143,7 @@ export function createMinimalNodeClient(baseURL?: string, options: NodePresetOpt
     circuitBreaker: false,
     dedupe: false,
     metrics: false,
+    ...options,
   } as any);
 }
 
@@ -151,7 +152,6 @@ export function createMinimalNodeClient(baseURL?: string, options: NodePresetOpt
  */
 export function createAPIServerClient(options: NodePresetOptions = {}): Client {
   return createNodeClient({
-    ...options,
     retry: true,
     timeout: 5000,
     cache: true,
@@ -159,6 +159,7 @@ export function createAPIServerClient(options: NodePresetOptions = {}): Client {
     circuitBreaker: true,
     dedupe: true,
     metrics: true,
+    ...options,
   });
 }
 
@@ -167,7 +168,6 @@ export function createAPIServerClient(options: NodePresetOptions = {}): Client {
  */
 export function createDatabaseClient(options: NodePresetOptions = {}): Client {
   return createNodeClient({
-    ...options,
     retry: { retries: 3, minDelay: 100, maxDelay: 2000 },
     timeout: 30000,
     cache: false,
@@ -175,6 +175,7 @@ export function createDatabaseClient(options: NodePresetOptions = {}): Client {
     circuitBreaker: { failureThreshold: 3, window: 60000, resetTimeout: 30000 },
     dedupe: false,
     metrics: true,
+    ...options,
   });
 }
 
@@ -183,7 +184,6 @@ export function createDatabaseClient(options: NodePresetOptions = {}): Client {
  */
 export function createMicroserviceClient(options: NodePresetOptions = {}): Client {
   return createNodeClient({
-    ...options,
     retry: true,
     timeout: 10000,
     cache: true,
@@ -191,6 +191,7 @@ export function createMicroserviceClient(options: NodePresetOptions = {}): Clien
     circuitBreaker: true,
     dedupe: true,
     metrics: true,
+    ...options,
   });
 }
 
@@ -199,7 +200,6 @@ export function createMicroserviceClient(options: NodePresetOptions = {}): Clien
  */
 export function createBatchClient(options: NodePresetOptions = {}): Client {
   return createNodeClient({
-    ...options,
     retry: { retries: 5, minDelay: 1000, maxDelay: 10000 },
     timeout: 60000,
     cache: false,
@@ -207,6 +207,7 @@ export function createBatchClient(options: NodePresetOptions = {}): Client {
     circuitBreaker: false,
     dedupe: false,
     metrics: true,
+    ...options,
   });
 }
 
@@ -215,7 +216,6 @@ export function createBatchClient(options: NodePresetOptions = {}): Client {
  */
 export function createRealTimeClient(options: NodePresetOptions = {}): Client {
   return createNodeClient({
-    ...options,
     retry: false,
     timeout: 1000,
     cache: false,
@@ -223,6 +223,7 @@ export function createRealTimeClient(options: NodePresetOptions = {}): Client {
     circuitBreaker: false,
     dedupe: false,
     metrics: true,
+    ...options,
   });
 }
 
@@ -231,7 +232,6 @@ export function createRealTimeClient(options: NodePresetOptions = {}): Client {
  */
 export function createStreamingClient(options: NodePresetOptions = {}): Client {
   return createNodeClient({
-    ...options,
     retry: true,
     timeout: 60000, // 60 seconds for streaming
     cache: false,
@@ -239,6 +239,7 @@ export function createStreamingClient(options: NodePresetOptions = {}): Client {
     circuitBreaker: false,
     dedupe: false,
     metrics: true,
+    ...options,
   });
 }
 
@@ -247,7 +248,6 @@ export function createStreamingClient(options: NodePresetOptions = {}): Client {
  */
 export function createWebSocketClient(options: NodePresetOptions = {}): Client {
   return createNodeClient({
-    ...options,
     retry: true,
     timeout: 5000,
     cache: false,
@@ -255,6 +255,7 @@ export function createWebSocketClient(options: NodePresetOptions = {}): Client {
     circuitBreaker: true,
     dedupe: false,
     metrics: true,
+    ...options,
   });
 }
 
@@ -263,7 +264,6 @@ export function createWebSocketClient(options: NodePresetOptions = {}): Client {
  */
 export function createServerlessClient(options: NodePresetOptions = {}): Client {
   return createNodeClient({
-    ...options,
     retry: { retries: 2, minDelay: 100, maxDelay: 1000 },
     timeout: 15000,
     cache: true,
@@ -271,6 +271,7 @@ export function createServerlessClient(options: NodePresetOptions = {}): Client 
     circuitBreaker: false,
     dedupe: true,
     metrics: false,
+    ...options,
   });
 }
 
@@ -281,7 +282,6 @@ export function createFullNodeClient(
   options: Omit<NodePresetOptions, 'retry' | 'timeout' | 'cache' | 'rateLimit' | 'circuitBreaker' | 'dedupe' | 'metrics'> = {}
 ): Client {
   return createNodeClient({
-    ...options,
     retry: true,
     timeout: 30000,
     cache: true,
@@ -289,6 +289,7 @@ export function createFullNodeClient(
     circuitBreaker: { failureThreshold: 5, window: 60000, resetTimeout: 30000 },
     dedupe: true,
     metrics: true,
+    ...options,
   });
 }
 
@@ -299,7 +300,6 @@ export function createProductionNodeClient(
   options: Omit<NodePresetOptions, 'retry' | 'timeout' | 'cache' | 'rateLimit' | 'circuitBreaker' | 'dedupe' | 'metrics'> = {}
 ): Client {
   return createNodeClient({
-    ...options,
     retry: {
       retries: 5,
       minDelay: 100,
@@ -326,6 +326,7 @@ export function createProductionNodeClient(
     metrics: {
       enabled: true,
     },
+    ...options,
   });
 }
 
@@ -336,7 +337,6 @@ export function createDevelopmentNodeClient(
   options: Omit<NodePresetOptions, 'retry' | 'timeout' | 'cache' | 'rateLimit' | 'circuitBreaker' | 'dedupe' | 'metrics'> = {}
 ): Client {
   return createNodeClient({
-    ...options,
     retry: {
       retries: 2,
       minDelay: 50,
@@ -351,6 +351,7 @@ export function createDevelopmentNodeClient(
     metrics: {
       enabled: true,
     },
+    ...options,
   });
 }
 
@@ -361,7 +362,6 @@ export function createTestNodeClient(
   options: Omit<NodePresetOptions, 'retry' | 'timeout' | 'cache' | 'rateLimit' | 'circuitBreaker' | 'dedupe' | 'metrics'> = {}
 ): Client {
   return createNodeClient({
-    ...options,
     retry: false,
     timeout: 5000,
     cache: false,
@@ -369,6 +369,7 @@ export function createTestNodeClient(
     circuitBreaker: false,
     dedupe: false,
     metrics: false,
+    ...options,
   });
 }
 
@@ -401,12 +402,6 @@ export function createMicroserviceNodeClient(
   options: Omit<NodePresetOptions, 'retry' | 'timeout' | 'cache' | 'rateLimit' | 'circuitBreaker' | 'dedupe' | 'metrics'> = {}
 ): Client {
   return createNodeClient({
-    ...options,
-    headers: {
-      'User-Agent': `advanced-client-fetch-node/${serviceName}/${VERSION}`,
-      'X-Service-Name': serviceName,
-      ...(options as any).headers,
-    },
     retry: {
       retries: 3,
       minDelay: 100,
@@ -431,6 +426,12 @@ export function createMicroserviceNodeClient(
     metrics: {
       enabled: true,
     },
+    ...options,
+    headers: {
+      'User-Agent': `advanced-client-fetch-node/${serviceName}/${VERSION}`,
+      'X-Service-Name': serviceName,
+      ...toHeaderRecord((options as any).headers),
+    },
   });
 }
 
@@ -441,11 +442,6 @@ export function createAPIGatewayNodeClient(
   options: Omit<NodePresetOptions, 'retry' | 'timeout' | 'cache' | 'rateLimit' | 'circuitBreaker' | 'dedupe' | 'metrics'> = {}
 ): Client {
   return createNodeClient({
-    ...options,
-    headers: {
-      'User-Agent': `advanced-client-fetch-node/api-gateway/${VERSION}`,
-      ...(options as any).headers,
-    },
     retry: {
       retries: 2,
       minDelay: 50,
@@ -469,6 +465,11 @@ export function createAPIGatewayNodeClient(
     dedupe: true,
     metrics: {
       enabled: true,
+    },
+    ...options,
+    headers: {
+      'User-Agent': `advanced-client-fetch-node/api-gateway/${VERSION}`,
+      ...toHeaderRecord((options as any).headers),
     },
   });
 }

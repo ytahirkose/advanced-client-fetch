@@ -52,12 +52,13 @@ export function internObjectKeys<T extends Record<string, any>>(obj: T): T {
 }
 
 /**
- * Intern headers object
+ * Intern header NAMES of a Headers object. Values are never interned: they may hold credentials
+ * (Authorization, Cookie) and would otherwise be retained in a process-wide cache.
  */
 export function internHeaders(headers: Headers): Headers {
   const result = new Headers();
   for (const [key, value] of headers.entries()) {
-    result.set(intern(key), intern(value));
+    result.set(intern(key), value);
   }
   return result;
 }

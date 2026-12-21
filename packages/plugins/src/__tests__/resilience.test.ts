@@ -56,7 +56,7 @@ describe('@advanced-client-fetch/plugins resilience & SWR', () => {
       expect(states).toHaveLength(0);
 
       await expect(client1.get('/flaky')).rejects.toThrow('boom');
-      expect(states).toEqual([{ key: 'https://api.example.com/flaky', state: 'open' }]);
+      expect(states).toEqual([{ key: 'https://api.example.com', state: 'open' }]);
 
       // Circuit is now open: fail fast without calling transport1
       await expect(client1.get('/flaky')).rejects.toThrow('Circuit breaker is open');
@@ -194,7 +194,8 @@ describe('@advanced-client-fetch/plugins resilience & SWR', () => {
       const probeOk = await client.get('/probe');
       expect(probeOk.status).toBe(200);
       expect(states).toEqual(['open', 'half-open', 'open', 'half-open', 'closed']);
-      expect(storage.get('https://api.example.com/probe')?.failureTimestamps).toEqual([]);
+      // Closed again and healthy: the circuit entry is dropped (bounded storage, since 1.8.0)
+      expect(storage.has('https://api.example.com')).toBe(false);
     });
 
     it('limits concurrent probes in half-open state via halfOpenMaxAttempts', async () => {

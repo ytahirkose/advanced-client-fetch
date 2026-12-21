@@ -60,6 +60,8 @@ export {
   dedupeWithHeaders,
   getDedupeStats,
   clearDedupeCache,
+  defaultDedupeKeyGenerator,
+  DEDUPE_KEY_HEADERS,
   type DedupePluginOptions,
   type DedupeStorage,
   type DedupeStats,

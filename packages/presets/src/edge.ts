@@ -13,6 +13,7 @@ import {
   type DedupePluginOptions,
   type MetricsOptions as MetricsPluginOptions
 } from '@advanced-client-fetch/plugins';
+import { toHeaderRecord } from './headers.js';
 
 export interface EdgePresetOptions extends Omit<ClientOptions, 'timeout'> {
   /** Enable retry middleware */
@@ -43,7 +44,7 @@ export function createEdgeClient(options: EdgePresetOptions = {}): Client {
   // Set default headers
   const defaultHeaders = {
     'User-Agent': `advanced-client-fetch-edge/${VERSION}`,
-    ...(clientOptions as any).headers,
+    ...toHeaderRecord((clientOptions as any).headers),
   };
 
   const edgeMiddleware: Middleware[] = [];
@@ -87,8 +88,9 @@ export function createEdgeClient(options: EdgePresetOptions = {}): Client {
     ...clientOptions,
     headers: defaultHeaders,
     plugins: edgeMiddleware,
-    timeout: (clientOptions as any).timeout || 30000,
-    maxRedirects: (clientOptions as any).maxRedirects || 3,
+    // The timeout is enforced by the timeout() plugin above (`timeout` was destructured out of
+    // clientOptions, so reading it here always produced the 30 s default).
+    maxRedirects: (clientOptions as any).maxRedirects ?? 3,
   });
 }
 
@@ -166,7 +168,7 @@ export function createCloudflareWorkersClient(
     ...options,
     headers: {
       'User-Agent': `advanced-client-fetch-edge/cloudflare/${VERSION}`,
-      ...(options as any).headers,
+      ...toHeaderRecord((options as any).headers),
     },
   } as any);
 }
@@ -181,7 +183,7 @@ export function createVercelEdgeClient(
     ...options,
     headers: {
       'User-Agent': `advanced-client-fetch-edge/vercel/${VERSION}`,
-      ...(options as any).headers,
+      ...toHeaderRecord((options as any).headers),
     },
   } as any);
 }
@@ -196,7 +198,7 @@ export function createDenoDeployClient(
     ...options,
     headers: {
       'User-Agent': `advanced-client-fetch-edge/deno/${VERSION}`,
-      ...(options as any).headers,
+      ...toHeaderRecord((options as any).headers),
     },
   } as any);
 }
@@ -211,7 +213,7 @@ export function createBunEdgeClient(
     ...options,
     headers: {
       'User-Agent': `advanced-client-fetch-edge/bun/${VERSION}`,
-      ...(options as any).headers,
+      ...toHeaderRecord((options as any).headers),
     },
   } as any);
 }
@@ -221,12 +223,12 @@ export function createBunEdgeClient(
  */
 export function createMinimalEdgeClient(baseURL?: string, options: EdgePresetOptions = {}): Client {
   return createEdgeClient({
-    ...options,
     baseURL,
     retry: false,
     timeout: false,
     dedupe: false,
     metrics: false,
+    ...options,
   });
 }
 
@@ -235,11 +237,11 @@ export function createMinimalEdgeClient(baseURL?: string, options: EdgePresetOpt
  */
 export function createFullEdgeClient(options: EdgePresetOptions = {}): Client {
   return createEdgeClient({
-    ...options,
     retry: true,
     timeout: 30000,
     dedupe: true,
     metrics: true,
+    ...options,
   });
 }
 
@@ -248,11 +250,11 @@ export function createFullEdgeClient(options: EdgePresetOptions = {}): Client {
  */
 export function createAPIGatewayClient(options: EdgePresetOptions = {}): Client {
   return createEdgeClient({
-    ...options,
     retry: { retries: 2, minDelay: 100, maxDelay: 1000 },
     timeout: 10000,
     dedupe: true,
     metrics: true,
+    ...options,
   });
 }
 
@@ -261,11 +263,11 @@ export function createAPIGatewayClient(options: EdgePresetOptions = {}): Client 
  */
 export function createCDNClient(options: EdgePresetOptions = {}): Client {
   return createEdgeClient({
-    ...options,
     retry: { retries: 1, minDelay: 50, maxDelay: 200 },
     timeout: 5000,
     dedupe: true,
     metrics: false,
+    ...options,
   });
 }
 
@@ -274,11 +276,11 @@ export function createCDNClient(options: EdgePresetOptions = {}): Client {
  */
 export function createWebSocketClient(options: EdgePresetOptions = {}): Client {
   return createEdgeClient({
-    ...options,
     retry: { retries: 1, minDelay: 100, maxDelay: 500 },
     timeout: 10000,
     dedupe: false,
     metrics: false,
+    ...options,
   });
 }
 
@@ -287,11 +289,11 @@ export function createWebSocketClient(options: EdgePresetOptions = {}): Client {
  */
 export function createRealTimeClient(options: EdgePresetOptions = {}): Client {
   return createEdgeClient({
-    ...options,
     retry: { retries: 1, minDelay: 50, maxDelay: 200 },
     timeout: 5000,
     dedupe: false,
     metrics: false,
+    ...options,
   });
 }
 
@@ -300,11 +302,11 @@ export function createRealTimeClient(options: EdgePresetOptions = {}): Client {
  */
 export function createStreamingClient(options: EdgePresetOptions = {}): Client {
   return createEdgeClient({
-    ...options,
     retry: { retries: 2, minDelay: 100, maxDelay: 1000 },
     timeout: 60000,
     dedupe: false,
     metrics: true,
+    ...options,
   });
 }
 
@@ -313,11 +315,11 @@ export function createStreamingClient(options: EdgePresetOptions = {}): Client {
  */
 export function createBatchClient(options: EdgePresetOptions = {}): Client {
   return createEdgeClient({
-    ...options,
     retry: { retries: 3, minDelay: 500, maxDelay: 5000 },
     timeout: 30000,
     dedupe: true,
     metrics: true,
+    ...options,
   });
 }
 
@@ -326,11 +328,11 @@ export function createBatchClient(options: EdgePresetOptions = {}): Client {
  */
 export function createMicroserviceClient(options: EdgePresetOptions = {}): Client {
   return createEdgeClient({
-    ...options,
     retry: { retries: 2, minDelay: 200, maxDelay: 2000 },
     timeout: 10000,
     dedupe: true,
     metrics: true,
+    ...options,
   });
 }
 
@@ -339,11 +341,11 @@ export function createMicroserviceClient(options: EdgePresetOptions = {}): Clien
  */
 export function createServerlessClient(options: EdgePresetOptions = {}): Client {
   return createEdgeClient({
-    ...options,
     retry: { retries: 1, minDelay: 100, maxDelay: 1000 },
     timeout: 5000,
     dedupe: true,
     metrics: false,
+    ...options,
   });
 }
 

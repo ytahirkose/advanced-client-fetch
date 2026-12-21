@@ -13,6 +13,7 @@ import {
   type DedupePluginOptions,
   type MetricsOptions as MetricsPluginOptions
 } from '@advanced-client-fetch/plugins';
+import { toHeaderRecord } from './headers.js';
 
 export interface DenoPresetOptions extends Omit<ClientOptions, 'timeout'> {
   /** Enable retry middleware */
@@ -43,7 +44,7 @@ export function createDenoClient(options: DenoPresetOptions = {}): Client {
   // Set default headers
   const defaultHeaders = {
     'User-Agent': `advanced-client-fetch-deno/${VERSION}`,
-    ...(clientOptions as any).headers,
+    ...toHeaderRecord((clientOptions as any).headers),
   };
 
   const denoMiddleware: Middleware[] = [];
@@ -95,12 +96,12 @@ export function createDenoClient(options: DenoPresetOptions = {}): Client {
  */
 export function createMinimalDenoClient(baseURL?: string, options: DenoPresetOptions = {}): Client {
   return createDenoClient({
-    ...options,
     baseURL,
     retry: false,
     timeout: false,
     dedupe: false,
     metrics: false,
+    ...options,
   } as any);
 }
 
@@ -109,11 +110,11 @@ export function createMinimalDenoClient(baseURL?: string, options: DenoPresetOpt
  */
 export function createFullDenoClient(options: DenoPresetOptions = {}): Client {
   return createDenoClient({
-    ...options,
     retry: true,
     timeout: 30000,
     dedupe: true,
     metrics: true,
+    ...options,
   });
 }
 
@@ -125,7 +126,7 @@ export function createDenoDeployClient(options: DenoPresetOptions = {}): Client 
     ...options,
     headers: {
       'User-Agent': `advanced-client-fetch-deno/deploy/${VERSION}`,
-      ...(options as any).headers,
+      ...toHeaderRecord((options as any).headers),
     },
   } as any);
 }
@@ -138,7 +139,7 @@ export function createDenoCLIClient(options: DenoPresetOptions = {}): Client {
     ...options,
     headers: {
       'User-Agent': `advanced-client-fetch-deno/cli/${VERSION}`,
-      ...(options as any).headers,
+      ...toHeaderRecord((options as any).headers),
     },
   } as any);
 }
@@ -151,7 +152,7 @@ export function createDenoFreshClient(options: DenoPresetOptions = {}): Client {
     ...options,
     headers: {
       'User-Agent': `advanced-client-fetch-deno/fresh/${VERSION}`,
-      ...(options as any).headers,
+      ...toHeaderRecord((options as any).headers),
     },
   } as any);
 }
@@ -164,7 +165,7 @@ export function createDenoOakClient(options: DenoPresetOptions = {}): Client {
     ...options,
     headers: {
       'User-Agent': `advanced-client-fetch-deno/oak/${VERSION}`,
-      ...(options as any).headers,
+      ...toHeaderRecord((options as any).headers),
     },
   } as any);
 }
@@ -177,7 +178,7 @@ export function createDenoHonoClient(options: DenoPresetOptions = {}): Client {
     ...options,
     headers: {
       'User-Agent': `advanced-client-fetch-deno/hono/${VERSION}`,
-      ...(options as any).headers,
+      ...toHeaderRecord((options as any).headers),
     },
   } as any);
 }
@@ -253,7 +254,6 @@ export function createDevelopmentDenoClient(
   options: Omit<DenoPresetOptions, 'retry' | 'timeout' | 'dedupe' | 'metrics'> = {}
 ): Client {
   return createDenoClient({
-    ...options,
     retry: {
       retries: 2,
       minDelay: 50,
@@ -265,6 +265,7 @@ export function createDevelopmentDenoClient(
     metrics: {
       enabled: true,
     },
+    ...options,
   });
 }
 
@@ -275,7 +276,6 @@ export function createProductionDenoClient(
   options: Omit<DenoPresetOptions, 'retry' | 'timeout' | 'dedupe' | 'metrics'> = {}
 ): Client {
   return createDenoClient({
-    ...options,
     retry: {
       retries: 3,
       minDelay: 100,
@@ -287,6 +287,7 @@ export function createProductionDenoClient(
     metrics: {
       enabled: true,
     },
+    ...options,
   });
 }
 
@@ -297,11 +298,11 @@ export function createTestDenoClient(
   options: Omit<DenoPresetOptions, 'retry' | 'timeout' | 'dedupe' | 'metrics'> = {}
 ): Client {
   return createDenoClient({
-    ...options,
     retry: false,
     timeout: 5000,
     dedupe: false,
     metrics: false,
+    ...options,
   });
 }
 
@@ -312,11 +313,11 @@ export function createServerlessDenoClient(
   options: DenoPresetOptions = {}
 ): Client {
   return createDenoClient({
-    ...options,
     retry: { retries: 1, minDelay: 100, maxDelay: 1000 },
     timeout: 5000,
     dedupe: true,
     metrics: false,
+    ...options,
   });
 }
 
@@ -327,11 +328,11 @@ export function createMicroserviceDenoClient(
   options: DenoPresetOptions = {}
 ): Client {
   return createDenoClient({
-    ...options,
     retry: { retries: 2, minDelay: 200, maxDelay: 2000 },
     timeout: 10000,
     dedupe: true,
     metrics: true,
+    ...options,
   });
 }
 
@@ -342,11 +343,11 @@ export function createAPIGatewayDenoClient(
   options: DenoPresetOptions = {}
 ): Client {
   return createDenoClient({
-    ...options,
     retry: { retries: 2, minDelay: 100, maxDelay: 1000 },
     timeout: 10000,
     dedupe: true,
     metrics: true,
+    ...options,
   });
 }
 
@@ -357,11 +358,11 @@ export function createCDNDenoClient(
   options: DenoPresetOptions = {}
 ): Client {
   return createDenoClient({
-    ...options,
     retry: { retries: 1, minDelay: 50, maxDelay: 200 },
     timeout: 5000,
     dedupe: true,
     metrics: false,
+    ...options,
   });
 }
 
@@ -372,11 +373,11 @@ export function createWebSocketDenoClient(
   options: DenoPresetOptions = {}
 ): Client {
   return createDenoClient({
-    ...options,
     retry: { retries: 1, minDelay: 100, maxDelay: 500 },
     timeout: 10000,
     dedupe: false,
     metrics: false,
+    ...options,
   });
 }
 
@@ -387,11 +388,11 @@ export function createRealTimeDenoClient(
   options: DenoPresetOptions = {}
 ): Client {
   return createDenoClient({
-    ...options,
     retry: { retries: 1, minDelay: 50, maxDelay: 200 },
     timeout: 5000,
     dedupe: false,
     metrics: false,
+    ...options,
   });
 }
 
@@ -402,11 +403,11 @@ export function createStreamingDenoClient(
   options: DenoPresetOptions = {}
 ): Client {
   return createDenoClient({
-    ...options,
     retry: { retries: 2, minDelay: 100, maxDelay: 1000 },
     timeout: 60000,
     dedupe: false,
     metrics: true,
+    ...options,
   });
 }
 
@@ -417,11 +418,11 @@ export function createBatchDenoClient(
   options: DenoPresetOptions = {}
 ): Client {
   return createDenoClient({
-    ...options,
     retry: { retries: 3, minDelay: 500, maxDelay: 5000 },
     timeout: 30000,
     dedupe: true,
     metrics: true,
+    ...options,
   });
 }
 

@@ -43,11 +43,16 @@ export function compose(middleware: Middleware[]): Middleware {
 }
 
 /**
- * Create a middleware that runs multiple middleware in parallel
+ * Run several side-effect middleware concurrently (e.g. logging, metrics, token refresh), then
+ * continue the chain ONCE. The parallel middleware receive a no-op `next`; calling it does not send
+ * the request. (Before 1.8.0 every middleware got the real `next`, so the chain rejected with
+ * "next() called multiple times".)
  */
 export function parallel(...middleware: Middleware[]): Middleware {
+  const noop = async () => {};
   return async (context: Context, next: () => Promise<void>): Promise<void> => {
-    await Promise.all(middleware.map(mw => mw(context, next)));
+    await Promise.all(middleware.map((mw) => mw(context, noop)));
+    await next();
   };
 }
 
@@ -67,13 +72,17 @@ export function conditional(
   };
 }
 
+let onceCounter = 0;
+
 /**
  * Create a middleware that runs middleware only once per request
  */
 export function once(middleware: Middleware): Middleware {
+  // Unique per once() call: plugin factories return anonymous functions, so `middleware.name`
+  // cannot tell two wrapped middleware apart.
+  const key = `__advanced_client_fetch_once_${++onceCounter}_${middleware.name}`;
   return async (context: Context, next: () => Promise<void>): Promise<void> => {
-    const key = '__advanced_client_fetch_once_' + middleware.name;
-    
+
     if (context.state[key]) {
       return next();
     }

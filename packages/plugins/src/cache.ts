@@ -234,7 +234,11 @@ export function cache(options: CachePluginOptions = {}): Middleware {
     if (cacheOnlyGET && request.method !== 'GET') {
       return next();
     }
-    if (isBypassed(ctx.meta) || (!cacheAuthenticated && isAuthenticatedRequest(request))) {
+    if (
+      isRangeRequest(request) ||
+      isBypassed(ctx.meta) ||
+      (!cacheAuthenticated && isAuthenticatedRequest(request))
+    ) {
       return next();
     }
 
@@ -256,7 +260,7 @@ export function cache(options: CachePluginOptions = {}): Middleware {
     const res = ctx.res ?? ctx.response;
     if (!res) return;
 
-    if (!validateResponse(res)) {
+    if (!isStorableStatus(res) || !validateResponse(res)) {
       return;
     }
 
@@ -274,7 +278,7 @@ export function cache(options: CachePluginOptions = {}): Middleware {
 }
 
 function defaultValidateResponse(response: Response): boolean {
-  if (!response.ok) return false;
+  if (!isStorableStatus(response)) return false;
   const cacheControl = response.headers.get('cache-control')?.toLowerCase();
   if (cacheControl?.includes('no-store')) return false;
   if (cacheControl?.includes('private')) return false;
@@ -303,15 +307,30 @@ function calculateTTL(response: Response, defaultTTL: number): number {
   return defaultTTL;
 }
 
+/** Only complete representations may be stored (never 206 partial content, 304, ...). */
+function isStorableStatus(response: Response): boolean {
+  return response.status === 200 || response.status === 203;
+}
+
+/** Range requests produce partial (206) responses; they are never served from or stored in the cache. */
+function isRangeRequest(request: Request): boolean {
+  return request.headers.has('range');
+}
+
 function hasVaryWildcard(response: Response): boolean {
   const vary = response.headers.get('vary');
   if (!vary) return false;
   return vary.split(',').some((part) => part.trim() === '*');
 }
 
-function stampResponseWithTimestamp(res: Response, timestamp: number = Date.now()): Response {
+function stampResponseWithTimestamp(
+  res: Response,
+  timestamp: number = Date.now(),
+  freshFor?: number
+): Response {
   const headers = new Headers(res.headers);
   headers.set('x-cache-timestamp', timestamp.toString());
+  if (freshFor !== undefined) headers.set('x-cache-ttl', String(freshFor));
   return new Response(res.clone().body, {
     status: res.status,
     statusText: res.statusText,
@@ -342,10 +361,22 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
   const keyGen = keyGenerator ?? createCacheKeyGenerator();
   const inFlightRevalidations = new Map<string, Promise<void>>();
   const totalTtl = ttl + staleTtl;
-  const isCacheable =
-    validateResponse ??
-    ((response: Response) =>
-      response.ok && !/(no-store|private)/i.test(response.headers.get('cache-control') ?? ''));
+  const varyIndex = new VaryIndex();
+  const userValidate = validateResponse;
+  const isCacheable = (response: Response): boolean => {
+    if (!isStorableStatus(response) || hasVaryWildcard(response)) return false;
+    if (userValidate) return userValidate(response);
+    const cc = response.headers.get('cache-control') ?? '';
+    return !/(no-store|private|no-cache)/i.test(cc) && calculateTTL(response, ttl) > 0;
+  };
+  /** Freshness of a stored response: the plugin `ttl`, shortened by `max-age` / `s-maxage`. */
+  const freshnessOf = (response: Response) => Math.min(ttl, calculateTTL(response, ttl));
+  const store = async (baseKey: string, req: Request, response: Response): Promise<Response> => {
+    varyIndex.record(baseKey, response);
+    const stamped = stampResponseWithTimestamp(response, Date.now(), freshnessOf(response));
+    await storage.set(varyIndex.keyFor(baseKey, req), stamped.clone(), totalTtl);
+    return stamped;
+  };
 
   return async (ctx, next) => {
     const request = ctx.req;
@@ -353,18 +384,26 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
     if (request.method !== 'GET') {
       return next();
     }
-    if (isBypassed(ctx.meta) || (!cacheAuthenticated && isAuthenticatedRequest(request))) {
+    if (
+      isRangeRequest(request) ||
+      isBypassed(ctx.meta) ||
+      (!cacheAuthenticated && isAuthenticatedRequest(request))
+    ) {
       return next();
     }
 
-    const cacheKey = keyGen(request);
+    const baseKey = keyGen(request);
+    const cacheKey = varyIndex.keyFor(baseKey, request);
     const cachedResponse = await storage.get(cacheKey);
 
     if (cachedResponse) {
       const tsHeader = cachedResponse.headers.get('x-cache-timestamp');
       const age = tsHeader ? Date.now() - parseInt(tsHeader, 10) : 0;
+      const ttlRaw = cachedResponse.headers.get('x-cache-ttl');
+      const ttlHeader = ttlRaw !== null ? Number(ttlRaw) : NaN;
+      const freshFor = Number.isFinite(ttlHeader) && ttlHeader >= 0 ? Math.min(ttl, ttlHeader) : ttl;
 
-      if (age < ttl) {
+      if (age < freshFor) {
         const cloned = cachedResponse.clone();
         ctx.res = cloned;
         ctx.response = cloned;
@@ -398,8 +437,9 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
             try {
               const newResponse = await fetchFresh();
               if (newResponse && isCacheable(newResponse)) {
-                const stamped = stampResponseWithTimestamp(newResponse);
-                await storage.set(cacheKey, stamped.clone(), totalTtl);
+                await store(baseKey, reqCopy, newResponse);
+              } else {
+                await newResponse?.body?.cancel().catch(() => {});
               }
             } catch {
               // Ignore background revalidation errors
@@ -420,9 +460,8 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
     const res = ctx.res ?? ctx.response;
     if (!res) return;
 
-    if (isCacheable(res) && !hasVaryWildcard(res)) {
-      const responseWithTimestamp = stampResponseWithTimestamp(res);
-      await storage.set(cacheKey, responseWithTimestamp.clone(), totalTtl);
+    if (isCacheable(res)) {
+      const responseWithTimestamp = await store(baseKey, request, res);
       ctx.res = responseWithTimestamp;
       ctx.response = responseWithTimestamp;
     }
@@ -480,6 +519,7 @@ export function cacheWithCustomTTL(
       return next();
     }
     if (
+      isRangeRequest(request) ||
       isBypassed(ctx.meta) ||
       (!(options as CachePluginOptions).cacheAuthenticated && isAuthenticatedRequest(request))
     ) {
@@ -502,7 +542,7 @@ export function cacheWithCustomTTL(
     const res = ctx.res ?? ctx.response;
     if (!res) return;
 
-    if (res.ok && !hasVaryWildcard(res)) {
+    if (isStorableStatus(res) && !hasVaryWildcard(res)) {
       const customTtl = ttlCalculator(res);
       if (customTtl > 0) {
         await storage.set(cacheKey, res.clone(), customTtl);

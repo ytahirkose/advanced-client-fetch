@@ -13,6 +13,7 @@ import {
   type DedupePluginOptions,
   type MetricsOptions as MetricsPluginOptions
 } from '@advanced-client-fetch/plugins';
+import { toHeaderRecord } from './headers.js';
 
 export interface BunPresetOptions extends Omit<ClientOptions, 'timeout'> {
   /** Enable retry middleware */
@@ -43,7 +44,7 @@ export function createBunClient(options: BunPresetOptions = {}): Client {
   // Set default headers
   const defaultHeaders = {
     'User-Agent': `advanced-client-fetch-bun/${VERSION}`,
-    ...(clientOptions as any).headers,
+    ...toHeaderRecord((clientOptions as any).headers),
   };
 
   const bunMiddleware: Middleware[] = [];
@@ -95,12 +96,12 @@ export function createBunClient(options: BunPresetOptions = {}): Client {
  */
 export function createMinimalBunClient(baseURL?: string, options: BunPresetOptions = {}): Client {
   return createBunClient({
-    ...options,
     baseURL,
     retry: false,
     timeout: false,
     dedupe: false,
     metrics: false,
+    ...options,
   } as any);
 }
 
@@ -109,11 +110,11 @@ export function createMinimalBunClient(baseURL?: string, options: BunPresetOptio
  */
 export function createFullBunClient(options: BunPresetOptions = {}): Client {
   return createBunClient({
-    ...options,
     retry: true,
     timeout: 30000,
     dedupe: true,
     metrics: true,
+    ...options,
   });
 }
 
@@ -125,7 +126,7 @@ export function createBunEdgeClient(options: BunPresetOptions = {}): Client {
     ...options,
     headers: {
       'User-Agent': `advanced-client-fetch-bun/edge/${VERSION}`,
-      ...(options as any).headers,
+      ...toHeaderRecord((options as any).headers),
     },
   } as any);
 }
@@ -138,7 +139,7 @@ export function createBunCLIClient(options: BunPresetOptions = {}): Client {
     ...options,
     headers: {
       'User-Agent': `advanced-client-fetch-bun/cli/${VERSION}`,
-      ...(options as any).headers,
+      ...toHeaderRecord((options as any).headers),
     },
   } as any);
 }
@@ -151,7 +152,7 @@ export function createBunFreshClient(options: BunPresetOptions = {}): Client {
     ...options,
     headers: {
       'User-Agent': `advanced-client-fetch-bun/fresh/${VERSION}`,
-      ...(options as any).headers,
+      ...toHeaderRecord((options as any).headers),
     },
   } as any);
 }
@@ -164,7 +165,7 @@ export function createBunHonoClient(options: BunPresetOptions = {}): Client {
     ...options,
     headers: {
       'User-Agent': `advanced-client-fetch-bun/hono/${VERSION}`,
-      ...(options as any).headers,
+      ...toHeaderRecord((options as any).headers),
     },
   } as any);
 }
@@ -177,7 +178,7 @@ export function createBunElysiaClient(options: BunPresetOptions = {}): Client {
     ...options,
     headers: {
       'User-Agent': `advanced-client-fetch-bun/elysia/${VERSION}`,
-      ...(options as any).headers,
+      ...toHeaderRecord((options as any).headers),
     },
   } as any);
 }
@@ -253,7 +254,6 @@ export function createDevelopmentBunClient(
   options: Omit<BunPresetOptions, 'retry' | 'timeout' | 'dedupe' | 'metrics'> = {}
 ): Client {
   return createBunClient({
-    ...options,
     retry: {
       retries: 2,
       minDelay: 50,
@@ -265,6 +265,7 @@ export function createDevelopmentBunClient(
     metrics: {
       enabled: true,
     },
+    ...options,
   });
 }
 
@@ -275,7 +276,6 @@ export function createProductionBunClient(
   options: Omit<BunPresetOptions, 'retry' | 'timeout' | 'dedupe' | 'metrics'> = {}
 ): Client {
   return createBunClient({
-    ...options,
     retry: {
       retries: 3,
       minDelay: 100,
@@ -287,6 +287,7 @@ export function createProductionBunClient(
     metrics: {
       enabled: true,
     },
+    ...options,
   });
 }
 
@@ -297,11 +298,11 @@ export function createTestBunClient(
   options: Omit<BunPresetOptions, 'retry' | 'timeout' | 'dedupe' | 'metrics'> = {}
 ): Client {
   return createBunClient({
-    ...options,
     retry: false,
     timeout: 5000,
     dedupe: false,
     metrics: false,
+    ...options,
   });
 }
 
@@ -312,11 +313,11 @@ export function createServerlessBunClient(
   options: BunPresetOptions = {}
 ): Client {
   return createBunClient({
-    ...options,
     retry: { retries: 1, minDelay: 100, maxDelay: 1000 },
     timeout: 5000,
     dedupe: true,
     metrics: false,
+    ...options,
   });
 }
 
@@ -327,11 +328,11 @@ export function createMicroserviceBunClient(
   options: BunPresetOptions = {}
 ): Client {
   return createBunClient({
-    ...options,
     retry: { retries: 2, minDelay: 200, maxDelay: 2000 },
     timeout: 10000,
     dedupe: true,
     metrics: true,
+    ...options,
   });
 }
 
@@ -342,11 +343,11 @@ export function createAPIGatewayBunClient(
   options: BunPresetOptions = {}
 ): Client {
   return createBunClient({
-    ...options,
     retry: { retries: 2, minDelay: 100, maxDelay: 1000 },
     timeout: 10000,
     dedupe: true,
     metrics: true,
+    ...options,
   });
 }
 
@@ -357,11 +358,11 @@ export function createCDNBunClient(
   options: BunPresetOptions = {}
 ): Client {
   return createBunClient({
-    ...options,
     retry: { retries: 1, minDelay: 50, maxDelay: 200 },
     timeout: 5000,
     dedupe: true,
     metrics: false,
+    ...options,
   });
 }
 
@@ -372,11 +373,11 @@ export function createWebSocketBunClient(
   options: BunPresetOptions = {}
 ): Client {
   return createBunClient({
-    ...options,
     retry: { retries: 1, minDelay: 100, maxDelay: 500 },
     timeout: 10000,
     dedupe: false,
     metrics: false,
+    ...options,
   });
 }
 
@@ -387,11 +388,11 @@ export function createRealTimeBunClient(
   options: BunPresetOptions = {}
 ): Client {
   return createBunClient({
-    ...options,
     retry: { retries: 1, minDelay: 50, maxDelay: 200 },
     timeout: 5000,
     dedupe: false,
     metrics: false,
+    ...options,
   });
 }
 
@@ -402,11 +403,11 @@ export function createStreamingBunClient(
   options: BunPresetOptions = {}
 ): Client {
   return createBunClient({
-    ...options,
     retry: { retries: 2, minDelay: 100, maxDelay: 1000 },
     timeout: 60000,
     dedupe: false,
     metrics: true,
+    ...options,
   });
 }
 
@@ -417,11 +418,11 @@ export function createBatchBunClient(
   options: BunPresetOptions = {}
 ): Client {
   return createBunClient({
-    ...options,
     retry: { retries: 3, minDelay: 500, maxDelay: 5000 },
     timeout: 30000,
     dedupe: true,
     metrics: true,
+    ...options,
   });
 }
 

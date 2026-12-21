@@ -8,8 +8,8 @@
  */
 
 import {
-  defaultKeyGenerator,
   bodyAwareKeyGenerator,
+  createKeyGenerator,
   type HttpMethod,
   type Middleware,
   type Request,
@@ -17,6 +17,31 @@ import {
 } from '@advanced-client-fetch/core';
 
 const SAFE_METHODS: HttpMethod[] = ['GET', 'HEAD', 'OPTIONS'];
+
+/**
+ * Headers that make a response caller-specific. They are part of the default dedupe key so that
+ * concurrent requests from different users (e.g. a server proxying per-user tokens) or asking for
+ * different representations are never merged into one response.
+ */
+export const DEDUPE_KEY_HEADERS = [
+  'authorization',
+  'cookie',
+  'proxy-authorization',
+  'x-api-key',
+  'accept',
+  'accept-language'
+];
+
+/**
+ * Default dedupe key: method + URL (with query) + a hash of the credential / content-negotiation
+ * headers listed in {@link DEDUPE_KEY_HEADERS}. Header values are hashed, never stored verbatim.
+ */
+export const defaultDedupeKeyGenerator = createKeyGenerator({
+  includeMethod: true,
+  includeQuery: true,
+  includeHeaders: DEDUPE_KEY_HEADERS,
+  hashAlgorithm: 'fnv'
+});
 
 export interface DedupePluginOptions {
   /**
@@ -29,7 +54,10 @@ export interface DedupePluginOptions {
   maxPending?: number;
   /** Methods eligible for in-flight sharing (default: GET, HEAD, OPTIONS) */
   methods?: HttpMethod[];
-  /** Key generator for deduplication (may be async) */
+  /**
+   * Key generator for deduplication (may be async). Default: {@link defaultDedupeKeyGenerator}
+   * (method + URL + hashed `Authorization`/`Cookie`/`X-API-Key`/`Accept`/... headers).
+   */
   keyGenerator?: (req: Request) => string | Promise<string>;
   /** Callback when request is deduplicated */
   onDedupe?: (key: string) => void;
@@ -158,7 +186,7 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
     maxAge = 0,
     maxPending = 100,
     methods = SAFE_METHODS,
-    keyGenerator = defaultKeyGenerator,
+    keyGenerator = defaultDedupeKeyGenerator,
     onDedupe,
     storage = new MemoryDedupeStorage(),
     enabled = true
@@ -270,7 +298,7 @@ export function dedupeWithBody(
   return dedupe({
     methods: ['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE'],
     ...options,
-    keyGenerator: (req) => bodyAwareKeyGenerator(req)
+    keyGenerator: (req) => `${bodyAwareKeyGenerator(req)}|${defaultDedupeKeyGenerator(req)}`
   });
 }
 
@@ -281,7 +309,7 @@ export function dedupeWithHeaders(
   return dedupe({
     ...options,
     keyGenerator: (req) => {
-      const baseKey = defaultKeyGenerator(req);
+      const baseKey = defaultDedupeKeyGenerator(req);
       const headerKey = headers
         .map((h) => `${h}:${req.headers.get(h) || ''}`)
         .join('|');

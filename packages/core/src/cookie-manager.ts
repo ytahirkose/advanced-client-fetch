@@ -4,6 +4,7 @@
  */
 
 import type { Middleware, Context, Cookie, CookieOptions, CookieJar } from './types';
+import { cloneRequest } from './utils';
 
 /**
  * Parse cookies from a cookie string
@@ -194,170 +195,207 @@ export function formatCookie(cookie: Cookie): string {
   return cookieString;
 }
 
+interface StoredCookie {
+  cookie: Cookie;
+  /** Value exactly as received in Set-Cookie (sent back unchanged) */
+  rawValue: string;
+  /** No Domain attribute: only sent to the exact host that set it */
+  hostOnly: boolean;
+  /** Effective path (Path attribute or the RFC 6265 default-path) */
+  path: string;
+  /** Absolute expiry in ms since epoch (Max-Age wins over Expires), or undefined for session */
+  expiresAt?: number;
+  createdAt: number;
+}
+
+/** RFC 6265 §5.1.4 default-path: the directory of the request path */
+function defaultCookiePath(pathname: string): string {
+  if (!pathname.startsWith('/')) return '/';
+  const idx = pathname.lastIndexOf('/');
+  return idx <= 0 ? '/' : pathname.slice(0, idx);
+}
+
+function pathMatches(requestPath: string, cookiePath: string): boolean {
+  return (
+    requestPath === cookiePath ||
+    (requestPath.startsWith(cookiePath) &&
+      (cookiePath.endsWith('/') || requestPath.charAt(cookiePath.length) === '/'))
+  );
+}
+
+function normalizeCookieDomain(domain: string): string {
+  return domain.trim().replace(/^\./, '').replace(/\.+$/, '').toLowerCase();
+}
+
 /**
- * Memory-based cookie jar implementation
+ * In-memory cookie jar following the essentials of RFC 6265:
+ * - `Domain` cookies are sent to the domain and its subdomains; host-only cookies only to the host.
+ * - Cookies are identified by name + domain + path (same name on different paths coexist).
+ * - `Path` (or the default-path) is matched on segment boundaries; more specific paths first.
+ * - `Max-Age` takes precedence over `Expires`; `Max-Age<=0` / past `Expires` delete the cookie.
+ * - `Secure` cookies are only stored from and sent to `https:`; `__Secure-` / `__Host-` prefix
+ *   rules are enforced.
+ * - Values are sent back exactly as received (no re-encoding of base64/JWT values).
  */
 export class MemoryCookieJar implements CookieJar {
-  private cookies = new Map<string, Map<string, Cookie>>();
-  private cookieTimestamps = new Map<string, Map<string, number>>();
-  
-  private getDomainKey(url: string): string {
-    try {
-      const parsedUrl = new URL(url);
-      return parsedUrl.hostname;
-    } catch {
-      return 'default';
-    }
-  }
-  
-  private isCookieValid(cookie: Cookie, url: string): boolean {
-    try {
-      const parsedUrl = new URL(url);
-      const hostname = parsedUrl.hostname;
-      const pathname = parsedUrl.pathname;
-      
-      // Check domain (exact match or subdomain on a label boundary)
-      if (cookie.domain) {
-        const domain = cookie.domain.replace(/^\./, '').toLowerCase();
-        const host = hostname.toLowerCase();
-        if (host !== domain && !host.endsWith(`.${domain}`)) {
-          return false;
-        }
-      }
+  /** domain (or host for host-only cookies) -> "name;path" -> cookie */
+  private store = new Map<string, Map<string, StoredCookie>>();
 
-      // Secure cookies are only sent over https
-      if (cookie.secure && parsedUrl.protocol !== 'https:') {
-        return false;
-      }
-      
-      // Check path on a segment boundary per RFC 6265 §5.1.4
-      if (cookie.path) {
-        const matchesPath =
-          pathname === cookie.path ||
-          (cookie.path.endsWith('/')
-            ? pathname.startsWith(cookie.path)
-            : pathname.startsWith(`${cookie.path}/`));
-        if (!matchesPath) {
-          return false;
-        }
-      }
-      
-      // Check expiration
-      if (cookie.expires && cookie.expires < new Date()) {
-        return false;
-      }
-      
-      // Check max-age
-      if (cookie.maxAge !== undefined) {
-        const domainKey = this.getDomainKey(url);
-        const timestamp = this.cookieTimestamps.get(domainKey)?.get(cookie.name);
-        if (timestamp) {
-          const age = Date.now() - timestamp;
-          const maxAgeMs = cookie.maxAge * 1000;
-          if (age > maxAgeMs) {
-            return false;
-          }
-        }
-      }
-      
-      return true;
+  private parseUrl(url: string): URL | undefined {
+    try {
+      return new URL(url);
     } catch {
-      return false;
+      return undefined;
     }
   }
-  
+
+  private isExpired(entry: StoredCookie, now: number): boolean {
+    return entry.expiresAt !== undefined && entry.expiresAt <= now;
+  }
+
   async get(url: string): Promise<string> {
-    const domainKey = this.getDomainKey(url);
-    const domainCookies = this.cookies.get(domainKey);
-    
-    if (!domainCookies) {
-      return '';
-    }
-    
-    const validCookies = new Map<string, string>();
-    
-    for (const [name, cookie] of domainCookies.entries()) {
-      if (this.isCookieValid(cookie, url)) {
-        validCookies.set(name, cookie.value);
+    const parsed = this.parseUrl(url);
+    if (!parsed) return '';
+    const host = normalizeCookieDomain(parsed.hostname);
+    const isSecure = parsed.protocol === 'https:';
+    const now = Date.now();
+    const matches: StoredCookie[] = [];
+
+    // Walk the host and its parent domains: a.b.example.com, b.example.com, example.com, com
+    const labels = host.split('.');
+    for (let i = 0; i < labels.length; i++) {
+      const domainKey = labels.slice(i).join('.');
+      const bucket = this.store.get(domainKey);
+      if (!bucket) continue;
+      for (const [key, entry] of bucket) {
+        if (this.isExpired(entry, now)) {
+          bucket.delete(key);
+          continue;
+        }
+        if (entry.hostOnly && domainKey !== host) continue;
+        if (entry.cookie.secure && !isSecure) continue;
+        if (!pathMatches(parsed.pathname || '/', entry.path)) continue;
+        matches.push(entry);
       }
+      if (bucket.size === 0) this.store.delete(domainKey);
     }
-    
-    return formatCookies(validCookies);
+
+    // RFC 6265 §5.4: longer paths first, then earlier creation time
+    matches.sort((a, b) => b.path.length - a.path.length || a.createdAt - b.createdAt);
+    return matches.map((entry) => `${entry.cookie.name}=${entry.rawValue}`).join('; ');
   }
-  
+
   async set(url: string, cookieString: string): Promise<void> {
-    const domainKey = this.getDomainKey(url);
+    const parsed = this.parseUrl(url);
+    if (!parsed) return;
     const cookie = parseCookie(cookieString);
-    
-    if (!cookie) {
+    if (!cookie) return;
+
+    const host = normalizeCookieDomain(parsed.hostname);
+    const isSecure = parsed.protocol === 'https:';
+    const rawValue = splitNameValue(cookieString.split(';')[0])[1];
+
+    // Secure cookies may only be set from secure origins; enforce cookie name prefixes
+    if (cookie.secure && !isSecure) return;
+    if (cookie.name.startsWith('__Secure-') && !(cookie.secure && isSecure)) return;
+    if (
+      cookie.name.startsWith('__Host-') &&
+      !(cookie.secure && isSecure && !cookie.domain && cookie.path === '/')
+    ) {
       return;
     }
 
-    // Reject Set-Cookie whose Domain attribute does not domain-match the request host (RFC 6265 §5.3)
+    let domainKey = host;
+    let hostOnly = true;
     if (cookie.domain) {
-      const requestHost = domainKey.replace(/\.+$/, '').toLowerCase();
-      const cookieDomain = cookie.domain.replace(/^\./, '').replace(/\.+$/, '').toLowerCase();
-      if (requestHost !== cookieDomain && !requestHost.endsWith(`.${cookieDomain}`)) {
+      const cookieDomain = normalizeCookieDomain(cookie.domain);
+      // Reject Set-Cookie whose Domain does not domain-match the request host (RFC 6265 §5.3)
+      if (!cookieDomain || (host !== cookieDomain && !host.endsWith(`.${cookieDomain}`))) {
         return;
       }
+      domainKey = cookieDomain;
+      hostOnly = false;
     }
-    
-    if (!this.cookies.has(domainKey)) {
-      this.cookies.set(domainKey, new Map());
+
+    const path =
+      cookie.path && cookie.path.startsWith('/') ? cookie.path : defaultCookiePath(parsed.pathname);
+    const now = Date.now();
+    let expiresAt: number | undefined;
+    if (cookie.maxAge !== undefined && Number.isFinite(cookie.maxAge)) {
+      expiresAt = cookie.maxAge <= 0 ? 0 : now + cookie.maxAge * 1000;
+    } else if (cookie.expires && !Number.isNaN(cookie.expires.getTime())) {
+      expiresAt = cookie.expires.getTime();
     }
-    
-    if (!this.cookieTimestamps.has(domainKey)) {
-      this.cookieTimestamps.set(domainKey, new Map());
-    }
-    
-    const domainCookies = this.cookies.get(domainKey)!;
-    const domainTimestamps = this.cookieTimestamps.get(domainKey)!;
-    
-    // Max-Age<=0 or an Expires date in the past deletes the cookie
-    if (
-      (cookie.maxAge !== undefined && cookie.maxAge <= 0) ||
-      (cookie.expires && !Number.isNaN(cookie.expires.getTime()) && cookie.expires.getTime() <= Date.now())
-    ) {
-      domainCookies.delete(cookie.name);
-      domainTimestamps.delete(cookie.name);
+
+    const key = `${cookie.name};${path}`;
+    let bucket = this.store.get(domainKey);
+
+    if (expiresAt !== undefined && expiresAt <= now) {
+      bucket?.delete(key);
+      if (bucket && bucket.size === 0) this.store.delete(domainKey);
       return;
     }
-    
-    domainCookies.set(cookie.name, cookie);
-    domainTimestamps.set(cookie.name, Date.now());
+
+    if (!bucket) {
+      bucket = new Map();
+      this.store.set(domainKey, bucket);
+    }
+    const previous = bucket.get(key);
+    bucket.set(key, {
+      cookie: { ...cookie, path, ...(hostOnly ? {} : { domain: domainKey }) },
+      rawValue,
+      hostOnly,
+      path,
+      ...(expiresAt !== undefined ? { expiresAt } : {}),
+      createdAt: previous?.createdAt ?? now
+    });
   }
-  
+
+  /** Delete every cookie called `name` that would be sent to `url`'s host (all paths). */
   async delete(url: string, name: string): Promise<void> {
-    const domainKey = this.getDomainKey(url);
-    const domainCookies = this.cookies.get(domainKey);
-    const domainTimestamps = this.cookieTimestamps.get(domainKey);
-    
-    if (domainCookies) {
-      domainCookies.delete(name);
-    }
-    
-    if (domainTimestamps) {
-      domainTimestamps.delete(name);
+    const parsed = this.parseUrl(url);
+    if (!parsed) return;
+    const host = normalizeCookieDomain(parsed.hostname);
+    const labels = host.split('.');
+    for (let i = 0; i < labels.length; i++) {
+      const domainKey = labels.slice(i).join('.');
+      const bucket = this.store.get(domainKey);
+      if (!bucket) continue;
+      for (const [key, entry] of bucket) {
+        if (entry.cookie.name === name && (!entry.hostOnly || domainKey === host)) {
+          bucket.delete(key);
+        }
+      }
+      if (bucket.size === 0) this.store.delete(domainKey);
     }
   }
-  
+
   async clear(): Promise<void> {
-    this.cookies.clear();
-    this.cookieTimestamps.clear();
+    this.store.clear();
   }
-  
+
   /**
-   * Get all cookies for a domain
+   * Get the cookies stored for a domain (or host), keyed by name. When several cookies share a
+   * name (different paths), the most specific path wins.
    */
   getCookiesForDomain(domain: string): Map<string, Cookie> {
-    return this.cookies.get(domain) || new Map();
+    const result = new Map<string, Cookie>();
+    const bucket = this.store.get(normalizeCookieDomain(domain));
+    if (!bucket) return result;
+    const entries = [...bucket.values()].sort((a, b) => a.path.length - b.path.length);
+    for (const entry of entries) result.set(entry.cookie.name, entry.cookie);
+    return result;
   }
-  
+
   /**
-   * Get all cookies
+   * Get all cookies, grouped by domain/host.
    */
   getAllCookies(): Map<string, Map<string, Cookie>> {
-    return new Map(this.cookies);
+    const result = new Map<string, Map<string, Cookie>>();
+    for (const domain of this.store.keys()) {
+      result.set(domain, this.getCookiesForDomain(domain));
+    }
+    return result;
   }
 }
 
@@ -378,7 +416,7 @@ export function createCookieMiddleware(cookieJar: CookieJar): Middleware {
     if (cookieString) {
       const headers = new Headers(ctx.req.headers);
       headers.set('Cookie', cookieString);
-      ctx.req = new Request(ctx.req, { headers });
+      ctx.req = cloneRequest(ctx.req, { headers });
       ctx.request = ctx.req;
     }
     
@@ -414,7 +452,7 @@ export function createCookieMiddlewareWithOptions(
       if (cookieString) {
         const headers = new Headers(ctx.req.headers);
         headers.set('Cookie', cookieString);
-        ctx.req = new Request(ctx.req, { headers });
+        ctx.req = cloneRequest(ctx.req, { headers });
         ctx.request = ctx.req;
       }
     }
@@ -461,7 +499,7 @@ export function createDomainCookieMiddleware(
       if (cookieString) {
         const headers = new Headers(ctx.req.headers);
         headers.set('Cookie', cookieString);
-        ctx.req = new Request(ctx.req, { headers });
+        ctx.req = cloneRequest(ctx.req, { headers });
         ctx.request = ctx.req;
       }
       
