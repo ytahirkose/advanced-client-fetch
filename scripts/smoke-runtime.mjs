@@ -30,7 +30,7 @@ for (const mod of [all, cjs]) {
 // Plugins
 let calls = 0;
 const retrying = all.createClient({
-  plugins: [all.retry({ retries: 2, minDelay: 1, maxDelay: 2 }), all.cache()],
+  plugins: [all.retry({ retries: 2, minDelay: 1, maxDelay: 2 }), all.cache(), all.dedupe()],
   transport: async () => (++calls < 2 ? new Response('busy', { status: 503 }) : json({ v: 1 }))
 });
 assert.deepEqual((await retrying.get('https://api.test/r')).data, { v: 1 });

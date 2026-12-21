@@ -8,8 +8,11 @@
  */
 
 import {
+  AdvancedClientFetchAbortError,
+  BaseError,
   bodyAwareKeyGenerator,
   createKeyGenerator,
+  type Context,
   type HttpMethod,
   type Middleware,
   type Request,
@@ -95,6 +98,36 @@ export interface InFlightRequest {
   promise: Promise<Response>;
   timestamp: number;
   key: string;
+}
+
+/** Internal shared state of one in-flight request (leader + followers). */
+interface SharedRequest extends InFlightRequest {
+  /** Aborts the shared network call; fired only when every caller has aborted. */
+  controller: AbortController;
+  /** Callers (leader included) still waiting for the response */
+  waiting: Set<Waiter>;
+}
+
+interface Waiter {
+  resolve(res: Response): void;
+  reject(error: unknown): void;
+}
+
+/** Response types that are consumed incrementally and must never be shared or buffered. */
+const STREAMING_ACCEPT = /text\/event-stream|application\/(?:x-)?ndjson|application\/jsonl/i;
+
+function isStreamingRequest(ctx: { req: Request; meta?: Record<string, any> }): boolean {
+  if (ctx.meta?.responseType === 'stream') return true;
+  const accept = ctx.req.headers.get('accept');
+  return !!accept && STREAMING_ACCEPT.test(accept);
+}
+
+function abortErrorFrom(signal: AbortSignal): Error {
+  const reason = signal.reason;
+  if (reason instanceof BaseError) return reason;
+  const isTimeout = (reason as Error | undefined)?.name === 'TimeoutError';
+  const message = reason instanceof Error ? reason.message : typeof reason === 'string' ? reason : 'Request aborted';
+  return new AdvancedClientFetchAbortError(message, isTimeout ? 'timeout' : 'aborted', signal);
 }
 
 /**
@@ -197,12 +230,44 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
   }
 
   const eligibleMethods = new Set(methods.map((m) => m.toUpperCase()));
-  const pendingRequests = new Map<string, InFlightRequest>();
+  const pendingRequests = new Map<string, SharedRequest>();
   const updatePending = () => storage.setPendingCount?.(pendingRequests.size);
+
+  /**
+   * Wait for the shared response as one caller. The caller's own abort/timeout rejects only this
+   * caller; the shared network call is aborted once every waiting caller has aborted.
+   */
+  const join = (shared: SharedRequest, signal: AbortSignal | undefined): Promise<Response> => {
+    return new Promise<Response>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(abortErrorFrom(signal));
+        return;
+      }
+      const onAbort = () => {
+        if (!shared.waiting.delete(waiter)) return;
+        reject(abortErrorFrom(signal!));
+        if (shared.waiting.size === 0) {
+          shared.controller.abort(signal!.reason);
+        }
+      };
+      const waiter: Waiter = {
+        resolve: (res) => {
+          signal?.removeEventListener('abort', onAbort);
+          resolve(res);
+        },
+        reject: (error) => {
+          signal?.removeEventListener('abort', onAbort);
+          reject(error);
+        }
+      };
+      shared.waiting.add(waiter);
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  };
 
   return async (ctx, next) => {
     const method = (ctx.req.method || 'GET').toUpperCase();
-    if (!eligibleMethods.has(method)) {
+    if (!eligibleMethods.has(method) || isStreamingRequest(ctx)) {
       return next();
     }
 
@@ -221,14 +286,14 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
       }
     }
 
-    const pendingRequest = pendingRequests.get(key);
-    if (pendingRequest) {
+    const callerSignal = ctx.signal;
+    const existing = pendingRequests.get(key);
+    if (existing) {
       onDedupe?.(key);
       storage.recordHit?.();
-      const sharedRes = await pendingRequest.promise;
-      const cloned = sharedRes.clone();
-      ctx.res = cloned;
-      ctx.response = cloned;
+      const res = await join(existing, callerSignal);
+      ctx.res = res;
+      ctx.response = res;
       return;
     }
 
@@ -239,11 +304,28 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
       }
     }
 
-    const entry: InFlightRequest = { promise: undefined as unknown as Promise<Response>, timestamp: Date.now(), key };
-    const requestPromise: Promise<Response> = (async () => {
+    const shared: SharedRequest = {
+      promise: undefined as unknown as Promise<Response>,
+      timestamp: Date.now(),
+      key,
+      controller: new AbortController(),
+      waiting: new Set()
+    };
+    const leaderResult = join(shared, callerSignal);
+
+    shared.promise = (async () => {
       try {
-        await next();
-        const res = ctx.res ?? ctx.response;
+        // The network call runs on a forked context with the shared signal, so one caller's abort
+        // or timeout neither cancels the response other callers wait for nor lets the still-running
+        // call write into a context its caller has already left (e.g. to retry).
+        const sharedCtx: Context = {
+          ...ctx,
+          signal: shared.controller.signal,
+          res: undefined,
+          response: undefined
+        };
+        await next(sharedCtx);
+        const res = sharedCtx.res ?? sharedCtx.response;
         if (!res) {
           throw new Error('No response received');
         }
@@ -255,21 +337,39 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
         }
         return res;
       } finally {
-        if (pendingRequests.get(key) === entry) {
+        if (pendingRequests.get(key) === shared) {
           pendingRequests.delete(key);
           updatePending();
         }
       }
     })();
 
-    entry.promise = requestPromise;
-    pendingRequests.set(key, entry);
+    pendingRequests.set(key, shared);
     updatePending();
 
-    const resolvedRes = await requestPromise;
-    const callerRes = resolvedRes.clone();
-    ctx.res = callerRes;
-    ctx.response = callerRes;
+    shared.promise.then(
+      (res) => {
+        // Hand the original response to one caller and clones only to the others, so a single
+        // caller never pays for an unread tee branch that buffers the whole body.
+        const waiters = [...shared.waiting];
+        shared.waiting.clear();
+        if (waiters.length === 0) {
+          res.body?.cancel().catch(() => {});
+          return;
+        }
+        for (let i = 1; i < waiters.length; i++) waiters[i].resolve(res.clone());
+        waiters[0].resolve(res);
+      },
+      (error) => {
+        const waiters = [...shared.waiting];
+        shared.waiting.clear();
+        for (const waiter of waiters) waiter.reject(error);
+      }
+    );
+
+    const res = await leaderResult;
+    ctx.res = res;
+    ctx.response = res;
   };
 }
 

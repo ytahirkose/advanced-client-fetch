@@ -3,7 +3,7 @@
  * Based on Koa's compose function
  */
 
-import type { Middleware, Context } from './types';
+import type { Middleware, Context, Next } from './types';
 
 /**
  * Compose middleware functions into a single function
@@ -19,26 +19,30 @@ export function compose(middleware: Middleware[]): Middleware {
     }
   }
 
-  return async (context: Context, next: () => Promise<void>): Promise<void> => {
-    async function dispatch(i: number): Promise<void> {
+  return async (context: Context, next: Next): Promise<void> => {
+    async function dispatch(i: number, ctx: Context): Promise<void> {
       const fn = middleware[i];
       if (!fn) {
-        return next();
+        return next(ctx);
       }
 
       let running = false;
-      await fn(context, () => {
+      await fn(ctx, (forked?: Context) => {
+        if (forked && forked !== ctx) {
+          // A forked context runs the rest of the chain independently (dedupe / SWR).
+          return dispatch(i + 1, forked);
+        }
         if (running) {
           return Promise.reject(new Error('next() called multiple times'));
         }
         running = true;
-        return dispatch(i + 1).finally(() => {
+        return dispatch(i + 1, ctx).finally(() => {
           running = false;
         });
       });
     }
 
-    return dispatch(0);
+    return dispatch(0, context);
   };
 }
 
@@ -50,7 +54,7 @@ export function compose(middleware: Middleware[]): Middleware {
  */
 export function parallel(...middleware: Middleware[]): Middleware {
   const noop = async () => {};
-  return async (context: Context, next: () => Promise<void>): Promise<void> => {
+  return async (context: Context, next: Next): Promise<void> => {
     await Promise.all(middleware.map((mw) => mw(context, noop)));
     await next();
   };
@@ -63,7 +67,7 @@ export function conditional(
   condition: (context: Context) => boolean,
   middleware: Middleware
 ): Middleware {
-  return async (context: Context, next: () => Promise<void>): Promise<void> => {
+  return async (context: Context, next: Next): Promise<void> => {
     if (condition(context)) {
       await middleware(context, next);
     } else {
@@ -81,7 +85,7 @@ export function once(middleware: Middleware): Middleware {
   // Unique per once() call: plugin factories return anonymous functions, so `middleware.name`
   // cannot tell two wrapped middleware apart.
   const key = `__advanced_client_fetch_once_${++onceCounter}_${middleware.name}`;
-  return async (context: Context, next: () => Promise<void>): Promise<void> => {
+  return async (context: Context, next: Next): Promise<void> => {
 
     if (context.state[key]) {
       return next();
@@ -99,7 +103,7 @@ export function withErrorHandling(
   middleware: Middleware,
   onError?: (error: Error, context: Context) => void
 ): Middleware {
-  return async (context: Context, next: () => Promise<void>): Promise<void> => {
+  return async (context: Context, next: Next): Promise<void> => {
     try {
       await middleware(context, next);
     } catch (error) {
@@ -115,7 +119,7 @@ export function withErrorHandling(
  * Create a middleware that measures execution time
  */
 export function withTiming(middleware: Middleware): Middleware {
-  return async (context: Context, next: () => Promise<void>): Promise<void> => {
+  return async (context: Context, next: Next): Promise<void> => {
     const start = performance.now();
     
     try {
@@ -143,7 +147,7 @@ export function withTiming(middleware: Middleware): Middleware {
  * Create a middleware that logs request/response
  */
 export function withLogging(middleware: Middleware): Middleware {
-  return async (context: Context, next: () => Promise<void>): Promise<void> => {
+  return async (context: Context, next: Next): Promise<void> => {
     const start = Date.now();
     
     try {

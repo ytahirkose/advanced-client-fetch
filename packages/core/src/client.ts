@@ -153,6 +153,7 @@ export function createClient(options: ClientOptions = {}): Client {
 
       const startTime = performance.now();
       const perRequestMeta: Record<string, any> = {};
+      if (requestOptions.responseType) perRequestMeta.responseType = requestOptions.responseType;
       if (requestOptions.retry !== undefined) perRequestMeta.retry = requestOptions.retry;
       if (requestOptions.cache !== undefined) perRequestMeta.cache = requestOptions.cache;
       if (requestOptions.onUploadProgress) {
@@ -187,20 +188,23 @@ export function createClient(options: ClientOptions = {}): Client {
         state: {}
       };
 
-      await run(context, async () => {
+      // The terminal handler receives the context it was dispatched with: plugins may fork the
+      // context (dedupe, SWR revalidation) so shared/background calls never touch the caller's.
+      await run(context, async (forked?: Context) => {
+        const c = forked ?? context;
         try {
-          let activeReq = context.req !== initialReq ? context.req : context.request;
-          if (context.signal && activeReq.signal !== context.signal) {
-            activeReq = cloneRequest(activeReq, { signal: context.signal });
+          let activeReq = c.req !== initialReq ? c.req : c.request;
+          if (c.signal && activeReq.signal !== c.signal) {
+            activeReq = cloneRequest(activeReq, { signal: c.signal });
           }
-          context.req = activeReq;
-          context.request = activeReq;
+          c.req = activeReq;
+          c.request = activeReq;
 
           // Node 20's undici links `Request.signal` to the init signal through a WeakRef. When
           // nothing else holds the Request (e.g. a custom transport that only settles on abort),
           // GC can drop that link and a timeout/abort never reaches the transport. Pin the Request
           // to its source signal for the duration of the call.
-          const sourceSignal = context.signal ?? combinedSignal;
+          const sourceSignal = c.signal ?? combinedSignal;
           const pinnedReq = activeReq;
           const pin = () => void pinnedReq;
           sourceSignal.addEventListener('abort', pin, { once: true });
@@ -208,8 +212,8 @@ export function createClient(options: ClientOptions = {}): Client {
             const res = fetchOptions
               ? await transport(activeReq, fetchOptions)
               : await transport(activeReq);
-            context.res = res;
-            context.response = res;
+            c.res = res;
+            c.response = res;
           } catch (error) {
             // Anything the transport throws is a transport-level failure: keep typed errors,
             // map aborts to abort errors and everything else to NetworkError (with `cause`).
@@ -218,7 +222,7 @@ export function createClient(options: ClientOptions = {}): Client {
             sourceSignal.removeEventListener('abort', pin);
           }
         } catch (error) {
-          context.error = error as Error;
+          c.error = error as Error;
           throw error;
         }
       });

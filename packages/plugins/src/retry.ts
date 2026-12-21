@@ -182,11 +182,9 @@ export function retry(options: RetryPluginOptions = {}): Middleware {
               error: new Error(`HTTP ${res.status}`),
               totalAttempts: maxAttempts
             });
-            try {
-              await res.body?.cancel();
-            } catch {
-              // ignore
-            }
+            // Do not await: cancelling one branch of a tee'd body (e.g. a clone handed out by
+            // another plugin) only settles once every branch is cancelled.
+            res.body?.cancel().catch(() => {});
             await sleep(delay, outerSignal);
             continue;
           }

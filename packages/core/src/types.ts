@@ -359,8 +359,15 @@ export interface Transport {
   (request: Request, fetchOptions?: FetchOptions): Promise<Response>;
 }
 
+/**
+ * Continue the middleware chain. Plugins may pass a forked context (`{ ...ctx, signal }`) to run
+ * the rest of the chain and the transport on that copy instead of the caller's context (used by
+ * `dedupe()` and `cacheWithSWR()` so background/shared work never mutates a caller's context).
+ */
+export type Next = (ctx?: Context) => Promise<void>;
+
 export interface Middleware {
-  (ctx: Context, next: () => Promise<void>): Promise<void>;
+  (ctx: Context, next: Next): Promise<void>;
 }
 
 
