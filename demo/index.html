@@ -323,7 +323,7 @@
 
       <section class="card matrix-card">
         <div>
-          <h2>6. Axios Adapter Compatibility Matrix (<code>advanced-client-fetch-axios-adapter@1.4.1</code>) <span class="pill">~3 KB gzipped</span></h2>
+          <h2>7. Axios Adapter Compatibility Matrix (<code>advanced-client-fetch-axios-adapter@1.5.0</code>) <span class="pill">~3.4 KB gzipped</span></h2>
           <p>Drop-in Axios replacement backed by Web Fetch + <code>advanced-client-fetch</code> plugins &amp; SSRF protection across Node 18+, Browsers, Edge, Deno, and Bun.</p>
         </div>
         <table class="matrix-table">
@@ -336,6 +336,7 @@
             <tr><td><code>transformRequest</code> / <code>transformResponse</code> / <code>params</code></td><td class="ok">Supported</td><td>Compatible request/response transform pipelines</td></tr>
             <tr><td><code>CancelToken.source()</code> &amp; <code>AbortSignal</code></td><td class="ok">Supported</td><td>Real <code>AbortController</code> cancellation + <code>isCancel()</code></td></tr>
             <tr><td><code>AxiosError</code> &amp; <code>isAxiosError()</code></td><td class="ok">Supported</td><td>Preserves HTTP <code>status</code>, <code>response</code>, and error codes</td></tr>
+            <tr><td><code>allowAbsoluteUrls: false</code> / <code>fetchOptions</code></td><td class="ok">Supported</td><td>Keeps <code>url</code> below <code>baseURL</code> (axios ≥ 1.8); <code>fetchOptions.dispatcher</code> replaces <code>httpAgent</code>/<code>proxy</code></td></tr>
             <tr><td><code>plugins: [createSSRFProtection(), retry(), cache()]</code></td><td class="ok">Built-in</td><td>Pass any <code>advanced-client-fetch</code> security or resilience plugin</td></tr>
           </tbody>
         </table>
