@@ -9,7 +9,7 @@ Use this skill when making outbound HTTP requests to untrusted URLs (AI agents, 
 
 ## Package Choice
 
-- `advanced-client-fetch`: Core client, SSRF helpers, `createNodeDnsResolver`, `createSafeFetchTool`, `client.sse`, `client.ndjson`, `parseSSEStream`, `parseNDJSONStream`, cookies, errors.
+- `advanced-client-fetch`: Core client, SSRF helpers, `createSafeLookup`, `createNodeDnsResolver`, `createSafeFetchTool`, `toAnthropicTool`, `toOpenAITool`, `client.sse`, `client.ndjson`, `parseSSEStream`, `parseNDJSONStream`, cookies, errors.
 - `advanced-client-fetch/all`: Core + plugins (`retry`, `timeout`, `cache`, `cacheWithSWR`, `dedupe`, `rateLimit`, `circuitBreaker`, `metrics`, `progress`, `xsrf`) + runtime presets.
 
 Remember: every standard client method resolves to `{ data, status, statusText, headers, config, request, meta }`.
@@ -53,9 +53,29 @@ export const fetchUrlTool = createSafeFetchTool({
   stripHtml: true
 });
 
-// Pass { name, description, inputSchema } to OpenAI / Anthropic / MCP tool definitions
-const output = await fetchUrlTool.execute({ url: 'https://example.com' });
+// MCP: { name, description, inputSchema } as-is. Anthropic: toAnthropicTool(fetchUrlTool).
+// OpenAI: toOpenAITool(fetchUrlTool, { strict: true }). Vercel AI SDK: pass { abortSignal } as 2nd arg.
+const output = await fetchUrlTool.execute({ url: 'https://example.com' }, { abortSignal });
 // output = { url, status, contentType, text, truncated, bytesRead }
+```
+
+## 2b. Connect-time DNS-rebinding guard (`createSafeLookup`, Node.js)
+
+```ts
+import { Agent } from 'undici';
+import { createSafeClient, createSafeLookup } from 'advanced-client-fetch';
+
+const safe = createSafeClient({
+  fetchOptions: { dispatcher: new Agent({ connect: { lookup: createSafeLookup() } }) }
+});
+// a hostname resolving to a private/loopback address -> SecurityError (type 'ssrf')
+```
+
+## 2c. Validate responses / keep requests on baseURL
+
+```ts
+const api = createClient({ baseURL: 'https://api.example.com', allowAbsoluteUrls: false });
+const { data } = await api.get<z.infer<typeof User>>(userPath, { schema: User }); // Standard Schema
 ```
 
 ## 3. Bounded SSE Streaming (`client.sse`)
@@ -108,6 +128,7 @@ for await (const record of client.ndjson<{ id: number; text: string }>(
 
 - Always pass `resolveHost: createNodeDnsResolver()` on Node.js servers fetching user/LLM-provided URLs (leave `ttlMs: 0` to avoid stale DNS rebinding windows).
 - Do NOT put `cache()` or `dedupe()` inside `createSafeClient({ plugins })` — plugins run per redirect hop.
-- For absolute DNS-rebinding immunity, pin the resolved IP in a custom `transport` / dispatcher.
+- For DNS-rebinding immunity on Node.js, add `fetchOptions: { dispatcher: new Agent({ connect: { lookup: createSafeLookup() } }) }`.
+- When a path can come from user/LLM input and the client has `baseURL` + credentials, set `allowAbsoluteUrls: false`.
 - Always set `maxEventBytes` / `maxLineBytes` and `maxEvents` on untrusted SSE/NDJSON streams.
 - Handle `createSafeClient` server-side only; browsers hide redirect targets (`opaqueredirect`).

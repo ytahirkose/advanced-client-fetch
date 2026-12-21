@@ -28,7 +28,9 @@ const client = createClient({
 | `plugins` | `Middleware[]` | `[]` | Middleware chain (outermost first) |
 | `headers` | `Record<string, string>` | `{}` | Default headers |
 | `signal` | `AbortSignal` | - | Default abort signal |
-| `transport` | `(req: Request) => Promise<Response>` | `fetch` | Transport function |
+| `transport` | `(req: Request, fetchOptions?) => Promise<Response>` | `fetch` | Transport function |
+| `fetchOptions` | `FetchOptions` | - | Extra `fetch()` init (`dispatcher`, `cache`, `keepalive`, ...); `method`/`headers`/`body`/`signal`/`redirect` are ignored |
+| `allowAbsoluteUrls` | `boolean` | `true` | `false` keeps every request URL below `baseURL` |
 | `paramsSerializer` | `(params) => string` | URLSearchParams | Query serializer |
 | `validateStatus` | `(status) => boolean` | `2xx` | Which statuses resolve |
 | `withCredentials` | `boolean` | `false` | `credentials: 'include'` |
@@ -40,7 +42,9 @@ const client = createClient({
 
 `client(options)`, `client.request(options)`, `get`, `delete`, `head`, `options` (`(url, options?)`),
 `post`, `put`, `patch` (`(url, data?, options?)`), and `json`, `text`, `blob`, `arrayBuffer`,
-`stream` (force a `responseType`).
+`stream` (force a `responseType`), and the async generators `sse(url, options?)` /
+`ndjson<T>(url, options?)` (bounded SSE / NDJSON parsing; accept every request option plus
+`maxEventBytes` / `maxLineBytes`, `maxEvents`, `stopOnDone`, `ignoreInvalidLines`).
 
 Every method resolves to a `ClientResponse<T>`:
 
@@ -75,6 +79,9 @@ const { data } = await client.get<User[]>('/users', { query: { page: 1 } });
 | `onUploadProgress` / `onDownloadProgress` | callbacks | Used by the `progress()` plugin |
 | `xsrfCookieName` / `xsrfHeaderName` | `string` | Used by the `xsrf()` plugin |
 | `meta` | `Record<string, any>` | Custom metadata exposed as `ctx.meta` |
+| `schema` | `StandardSchemaV1` | Validate the parsed body (Zod, Valibot, ArkType, ...); `ValidationError` with `field: 'schema'` on failure |
+| `fetchOptions` | `FetchOptions` | Merged over the client `fetchOptions` |
+| `allowAbsoluteUrls` | `boolean` | Per-request override |
 
 `proxy`, `httpAgent`, `httpsAgent`, `socketPath`, `family`, `lookup`, `beforeRedirect`, `decompress`,
 `transitional`, `env`, `formSerializer`, `maxRate`, `onRateLimit` are `@deprecated` and have no effect.
@@ -111,8 +118,8 @@ try {
 | `NetworkError` | transport threw |
 | `AdvancedClientFetchAbortError` | abort (`reason: 'aborted'`) or client timeout (`reason: 'timeout'`) |
 | `TimeoutError` | `timeout()` plugin / retry `timeoutPerAttempt` |
-| `ValidationError` | invalid URL/request, `maxContentLength`, `maxBodyLength` |
-| `SecurityError` | SSRF, redirect, size, header, custom validator violations |
+| `ValidationError` | invalid URL/request, `maxContentLength`, `maxBodyLength`, `schema` failure, invalid NDJSON line |
+| `SecurityError` | SSRF (incl. connections refused by `createSafeLookup`), redirect, size, header, custom validator violations |
 | `RateLimitError` | `rateLimit()` plugin / security rate limit (`retryAfter`, `limit`) |
 | `CircuitBreakerError` | open circuit (`state`, `failureCount`, `nextAttempt`) |
 
@@ -122,12 +129,29 @@ Library errors are passed through unchanged; other errors thrown by your middlew
 
 - `createSafeClient(options)` — client with SSRF guard + redirect-hop validation (see GUIDE).
 - `createSSRFProtection(options)`, `createSecurityGuards(options)`, `createSecurityMiddleware(options)`.
-- `isSafeUrl(url, options?)` / `validateUrlForSSRF(url, options?)`, `isPrivateIP(ip)`, `isLocalhost(host)`.
+- `isSafeUrl(url, options?)` / `validateUrlForSSRF(url, options?)`, `isPrivateIP(ip)`, `isLocalhost(host)`,
+  `isIPAddress(value)`, `isDisallowedAddress(host, { allowPrivateIPs?, allowLocalhost? })`.
+- `createSafeLookup(options?)` — Node.js connect-time guard (`dns.lookup`-compatible) for undici
+  `Agent({ connect: { lookup } })` / `http(s).Agent({ lookup })`. Options: `allowPrivateIPs`,
+  `allowLocalhost`, `isAllowed(address, family, hostname)`, `onBlocked(info)`, `lookup` (custom
+  resolver). Blocked connections fail with `code: 'ESSRF'` (`SecurityError` through the client).
+- `createNodeDnsResolver({ ttlMs?, maxEntries? })` — `resolveHost` implementation (Node.js).
 - `SecurityOptions.resolveHost?: (hostname) => Promise<string[]>` enables DNS checks; without it
   only IP-literal hosts are validated.
 - `createRedirectSecurity()` strips spoofable headers (Host, Origin, Referer, X-Forwarded-*, ...);
   it does **not** validate redirects.
 - `cleanHopByHopHeaders`, `blockDangerousHeaders`.
+
+### AI agent tools
+
+- `createSafeFetchTool(options?)` → `{ name, description, inputSchema, execute(input, { signal?, abortSignal? }?) }`.
+  Options: every `createSafeClient` option plus `name`, `description`, `maxBytes` (2 MiB), `timeoutMs`
+  (15000, covers the body), `maxChars` (20000), `stripHtml` (true). Result:
+  `{ url, status, contentType, text, truncated, bytesRead }`.
+- `toAnthropicTool(tool)` → `{ name, description, input_schema }`.
+- `toOpenAITool(tool, { strict? })` → `{ type: 'function', function: { name, description, parameters, strict? } }`.
+- `stripHtmlToText(html)` — linear-time HTML → text.
+- `parseSSEStream(stream, options?)`, `parseNDJSONStream(stream, options?)` — standalone bounded parsers.
 
 ### Cookies
 
@@ -141,7 +165,7 @@ const cookieHeader = await jar.get('https://example.com/'); // jar methods are a
 
 ### Utilities
 
-`buildURL(baseURL, url, query?, serializer?)`, `mergeHeaders(...sources)`, `normalizeBody`,
+`buildURL(baseURL, url, query?, serializer?, allowAbsoluteUrls = true)`, `mergeHeaders(...sources)`, `normalizeBody`,
 `getRequestSize`, `getBodySize`, `calculateBackoffDelay`, `parseRetryAfter`, `sleep`,
 `createKeyGenerator`, `hashKey(key, 'fnv' | 'md5' | 'sha256' | 'base64' | 'none')` (`'md5'` and
 `'sha256'` are legacy aliases of the same non-cryptographic FNV-1a hash), `combineSignals`,
@@ -172,7 +196,7 @@ const cookieHeader = await jar.get('https://example.com/'); // jar methods are a
 | `storage` | `MemoryCacheStorage` | Storage implementation |
 | `keyGenerator` | `METHOD:url` | Cache key |
 | `cacheAuthenticated` | `false` | Cache requests with `Authorization`/`Cookie` |
-| `validateResponse` | 2xx, not `no-store`/`private` | Storability check |
+| `validateResponse` | `200`/`203`, not `no-store`/`private` (SWR also `no-cache`, `max-age=0`) | Storability check; `206` and `Range` requests are never cached |
 | `staleTtl` (SWR) | `ttl` | Extra stale window |
 | `revalidate` (SWR) | middleware chain | Custom background fetcher |
 
@@ -182,7 +206,8 @@ const cookieHeader = await jar.get('https://example.com/'); // jar methods are a
 
 ### `circuitBreaker({ failureThreshold, window, resetTimeout, isFailure?, halfOpenMaxAttempts?, onStateChange? })`
 
-Rejects with `CircuitBreakerError` while open.
+Rejects with `CircuitBreakerError` while open. Default `keyGenerator`: request origin (one circuit per
+upstream; use `(req) => req.url` for per-URL). `maxEntries` (default `1000`) bounds storage.
 
 ### `dedupe(options)`
 
@@ -191,7 +216,7 @@ Rejects with `CircuitBreakerError` while open.
 | `methods` | `['GET','HEAD','OPTIONS']` | Methods whose in-flight requests are shared |
 | `maxAge` | `0` | Opt-in reuse of completed responses (safe methods, 2xx only) |
 | `maxPending` | `100` | Tracked in-flight requests |
-| `keyGenerator` | `defaultKeyGenerator` | Key (may be async) |
+| `keyGenerator` | `defaultDedupeKeyGenerator` | Key (may be async); default = method + URL + hashed `DEDUPE_KEY_HEADERS` (`authorization`, `cookie`, `proxy-authorization`, `x-api-key`, `accept`, `accept-language`) |
 | `storage` | `MemoryDedupeStorage` | Completed-response storage + stats (`getDedupeStats`) |
 | `onDedupe` | - | Called when a request is shared |
 
@@ -219,6 +244,9 @@ const response = await axios.get('/users', { params: { page: 1 } });
 const created = await axios({ url: '/users', method: 'post', data: { name: 'John' } });
 ```
 
+Supports `allowAbsoluteUrls: false` (client-wide or per request) and core options such as
+`fetchOptions` / `transport`.
+
 Error codes: `ERR_BAD_REQUEST` (4xx), `ERR_BAD_RESPONSE` (5xx), `ERR_NETWORK`, `ECONNABORTED`
 (timeout), `ERR_CANCELED`. `error.response.data` holds the parsed body.
 
@@ -237,5 +265,6 @@ const nodeClient = createNodeClient({ baseURL: 'https://api.example.com' });
 ```
 
 Preset options: `retry`, `timeout`, `cache` (node), `rateLimit`, `circuitBreaker`, `dedupe`,
-`metrics` (each `boolean | options`), `middleware`, plus any `ClientOptions`. Presets do not support
-proxies or agents.
+`metrics` (each `boolean | options`), `middleware`, plus any `ClientOptions` (use `fetchOptions` for an
+undici `dispatcher`/proxy). Options you pass override the defaults of specialised presets such as
+`createAPIServerClient`.

@@ -2,6 +2,48 @@
 
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-21
+
+### Behaviour changes (please read)
+- **`circuitBreaker()` default key is now the request origin** (one circuit per upstream service) instead of the full URL. Pass `keyGenerator: (req) => req.url` for the old per-URL circuits. Healthy circuits are removed from storage and storage is bounded by the new `maxEntries` option (default `1000`).
+- **`dedupe()` default key now includes hashed `Authorization`, `Cookie`, `Proxy-Authorization`, `X-API-Key`, `Accept` and `Accept-Language` headers** (`defaultDedupeKeyGenerator`, `DEDUPE_KEY_HEADERS`). Requests that differ only in these headers are no longer merged.
+- **`allowLocalhost` and `allowPrivateIPs` are independent**: `allowLocalhost: true` now also allows `127.0.0.0/8` / `::1` literals (previously they also required `allowPrivateIPs`); `allowPrivateIPs: true` alone does not allow loopback. Shared rule: `isDisallowedAddress()`.
+- **Specialised presets** (`createAPIServerClient`, `createDatabaseClient`, `createMobileBrowserClient`, …) now let the options you pass override their defaults (previously e.g. `cache: false` was silently overwritten).
+- **`MemoryCookieJar`** follows RFC 6265 more closely (see Fixes); cookie values are sent back exactly as received instead of being re-encoded with `encodeURIComponent`.
+- **`parallel()`** now runs the given middleware with a no-op `next` and then continues the chain once (it previously always rejected with `next() called multiple times`).
+
+### Security & Bug Fixes (`advanced-client-fetch`)
+- **Duplicate core in `advanced-client-fetch/all`:** `dist/all.*` bundled its own copy of core, so error classes (`instanceof RateLimitError`, `SecurityError`, …), `isXxxError()` guards and the request-body registry differed between `advanced-client-fetch` and `advanced-client-fetch/all` (e.g. `progress()` from `/all` reported upload `total: 0` with a client from the main entry). `/all` now imports core from `./index.js` / `./index.cjs` (also ~58 % smaller: `all.js` 92 KB → 38 KB minified).
+- **Streamed responses stayed un-abortable:** with a `timeout` set, the caller's `signal` was detached as soon as the headers arrived, so aborting `client.stream()` / `responseType: 'stream'` / raw `Response` downloads had no effect. The signal now stays linked until the body is read or cancelled (`client.sse()` / `ndjson()` included).
+- **`createSafeFetchTool` deadline:** `timeoutMs` only covered the response headers; a server that stalled mid-body could hang an agent forever. It is now a deadline for the whole call (body included) and the stalled stream is cancelled. `execute(input, { signal | abortSignal })` accepts a per-call signal (Vercel AI SDK style).
+- **`dedupe()` cross-user response sharing:** concurrent GETs with different credentials were merged into one response (data leak in server-side proxies/BFFs).
+- **`cache()` / `cacheWithSWR()`:** `206 Partial Content` responses to `Range` requests were stored under the plain GET key and served to full requests; `Range` requests now bypass the cache and only `200`/`203` are stored. `cacheWithSWR()` stored `no-cache` / `max-age=0` responses and ignored `Vary`; it now follows the same rules as `cache()` and shortens freshness to `max-age`.
+- **`circuitBreaker()`:** a request admitted before the circuit opened could close a half-open circuit while the probe was still in flight; only the probe can close it now. Storage no longer grows with every distinct failing URL.
+- **`MemoryCookieJar`:** `Domain` cookies are sent to the domain and its subdomains (they were only sent to the exact host that set them); same-name cookies on different paths no longer overwrite each other; RFC default-path; `Max-Age` wins over `Expires`; `Secure` cookies are not accepted from `http:`; `__Secure-` / `__Host-` prefix rules; longest path first.
+- **`once()`** keyed on `middleware.name`, so two anonymous middleware wrapped with `once()` shared one key and the second never ran.
+- **`CancelToken.race()` / `raceCancelTokens()`** leaked subscriptions on later tokens when an earlier one was already cancelled; cancelled tokens release their listeners.
+- **`internHeaders()`** stored header values (Authorization, Cookie) in a process-wide cache; only names are interned now.
+- **Presets:** `headers` passed as a `Headers` instance were dropped; `createEdgeClient` forced a 30 s client timeout (ignoring `timeout`, including `timeout: false`) and turned `maxRedirects: 0` into `3`.
+- **Packaging:** `node:` specifiers are preserved in the bundles (tsup stripped them to `dns` / `dns/promises`); `typesVersions` makes `advanced-client-fetch/all` resolve for `moduleResolution: node10`; `engines.pnpm` removed from the published manifest.
+- **Connect-time SSRF errors** from `createSafeLookup` (`code: 'ESSRF'` in the `cause` chain) surface as `SecurityError` (`type: 'ssrf'`) instead of a generic `NetworkError`.
+
+### Features (`advanced-client-fetch`)
+- **`createSafeLookup(options?)`** — DNS-rebinding-safe, connect-time SSRF guard for Node.js: a `dns.lookup`-compatible function for undici `Agent({ connect: { lookup } })` (Node's built-in `fetch` via `dispatcher`) and `http(s).Agent({ lookup })`. Options: `allowPrivateIPs`, `allowLocalhost`, `isAllowed`, `onBlocked`, `lookup`. `node:dns` is loaded lazily (browser/Edge-safe).
+- **`fetchOptions`** (client and per request) — extra `fetch()` init such as an undici `dispatcher` (proxy, pool, DNS pinning), `cache`, `keepalive`, `priority` or Next.js `next`. `method`, `headers`, `body`, `signal` and `redirect` are ignored so timeouts and SSRF redirect validation cannot be bypassed. Custom transports receive them as a second argument.
+- **`allowAbsoluteUrls`** (client and per request, default `true`) — `false` keeps every request URL below `baseURL`, so user/LLM-controlled paths can never send default credentials to another host (same option as axios ≥ 1.8). Also on `buildURL(…, allowAbsoluteUrls)`.
+- **`schema`** request option — validate the parsed body with any Standard Schema v1 validator (Zod 3.24+, Valibot, ArkType, Effect Schema); failures reject with `ValidationError` (`field: 'schema'`, `value: issues`). Types `StandardSchemaV1`, `StandardSchemaV1Result`, `FetchOptions` exported.
+- **`toAnthropicTool(tool)` / `toOpenAITool(tool, { strict? })`** — convert `createSafeFetchTool()` (or any MCP-shaped tool) to provider tool definitions.
+- **`isIPAddress(value)`**, **`isDisallowedAddress(host, options)`**; plugins export **`defaultDedupeKeyGenerator`** and **`DEDUPE_KEY_HEADERS`**; `circuitBreaker({ maxEntries })`.
+- **`llms-full.txt`** (generated at build time: llms.txt + guide + API reference + security policy), exported as `advanced-client-fetch/llms-full.txt`.
+
+### Features & Fixes (`advanced-client-fetch-axios-adapter@1.5.0`)
+- **`allowAbsoluteUrls`** (instance option, `defaults` or per request) keeps `url` below `baseURL`, as in axios ≥ 1.8.
+- Core options such as `fetchOptions` (e.g. an undici `dispatcher` for proxies) are forwarded to the underlying client.
+
+### Tooling & docs
+- `pnpm test:dist` (`scripts/smoke-dist.mjs`) checks the built ESM/CJS entries, the shared core and browser safety; it runs in CI and `prepublishOnly`.
+- CI matrix adds Node 24; README, GUIDE (new "AI Agents & LLM Apps" section), API reference, llms.txt, SKILL.md, SECURITY.md, AGENTS.md, demo (new scenario 6) and `examples/ai-agent-safe-fetch.ts` updated.
+
 ## [1.7.1] - 2026-12-21
 
 ### Fixes (`advanced-client-fetch`)

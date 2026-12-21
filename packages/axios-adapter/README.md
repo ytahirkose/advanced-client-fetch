@@ -45,13 +45,15 @@ const created = await api.post('/users', { name: 'Ada Lovelace' });
 | `defaults` | Supported | Mutable; applied on every request (`headers.common`, per-method header groups) |
 | `.interceptors.request` / `.interceptors.response` | Supported | Axios ordering: request interceptors run in **reverse** insertion order, response interceptors in insertion order; `onRejected` handlers are called and can recover by returning a value |
 | `baseURL`, `params`, `paramsSerializer`, `validateStatus`, `auth` (basic), `timeout` | Supported | Per request and via `defaults` |
+| `allowAbsoluteUrls` (axios ≥ 1.8) | Supported | `false` keeps every `url` below `baseURL` (use it when `url` can come from user input) |
+| `fetchOptions` / `transport` (core options) | Supported | e.g. `fetchOptions: { dispatcher: new ProxyAgent(...) }` for proxies or `createSafeLookup()` DNS pinning |
 | `transformRequest` / `transformResponse` | Supported | `transformResponse` receives the parsed body |
 | `responseType` | Supported | `json` (lenient: non-JSON bodies stay strings), `text`, `blob`, `arraybuffer`, `stream` |
 | `CancelToken.source()` / `AbortSignal` / `.isCancel()` | Supported | Backed by native `AbortController` |
 | `AxiosError` / `.isAxiosError()` | Supported | Axios codes `ERR_BAD_REQUEST`, `ERR_BAD_RESPONSE`, `ERR_NETWORK`, `ECONNABORTED`, `ERR_CANCELED`; `error.response.data` / `headers` populated |
 | `maxContentLength` / `maxBodyLength` / `maxRedirects: 0` / `withCredentials` | Supported | Enforced by the core client |
 | `onUploadProgress` / `onDownloadProgress` | With plugin | Add `progress()` from `advanced-client-fetch/all` to `plugins` |
-| `proxy`, `httpAgent`, `httpsAgent`, `socketPath`, `decompress`, `maxRate`, `xsrf*`, `adapter` | Not supported | Accepted for typing only (`@deprecated`); use a custom `transport` / plugins |
+| `proxy`, `httpAgent`, `httpsAgent`, `socketPath`, `decompress`, `maxRate`, `xsrf*`, `adapter` | Not supported | Accepted for typing only (`@deprecated`); use `fetchOptions.dispatcher`, a custom `transport` or plugins |
 | `plugins` (`createSSRFProtection`, `retry`, `cache`) | Built-in | Compose any `advanced-client-fetch` plugin directly |
 
 `VERSION` is taken from this package's `package.json` at build time.

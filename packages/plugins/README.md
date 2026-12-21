@@ -16,14 +16,17 @@ Contents: retry, timeout, cache/cacheWithSWR, dedupe, rateLimit, circuitBreaker,
 ## Behaviour notes
 
 - `dedupe()` shares only **in-flight** `GET`/`HEAD`/`OPTIONS` requests by default; completed
-  responses are reused only with an explicit `maxAge` (safe methods, 2xx only).
+  responses are reused only with an explicit `maxAge` (safe methods, 2xx only). The default key
+  includes hashed credential / `Accept*` headers (`DEDUPE_KEY_HEADERS`).
 - `retry()` clones the request for every attempt (so `retryAll()` can replay bodies), uses full
   jitter, and supports `retryAfterCap`, `timeoutPerAttempt` and `totalTimeout`.
 - `cache()` skips requests with `Authorization`/`Cookie` (unless `cacheAuthenticated`), never stores
-  `Vary: *`, and honours `RequestOptions.cache === false`. `cacheWithSWR` revalidates through the
-  middleware chain/transport.
+  `Vary: *`, never stores `206` / `Range` responses, and honours `RequestOptions.cache === false`.
+  `cacheWithSWR` revalidates through the middleware chain/transport and honours `no-cache`,
+  `max-age` and `Vary`.
 - `rateLimit()` supports `algorithm: 'fixed-window' | 'sliding-window'` and rejects with
-  `RateLimitError`; `circuitBreaker()` rejects with `CircuitBreakerError`.
+  `RateLimitError`; `circuitBreaker()` rejects with `CircuitBreakerError` (one circuit per origin by
+  default, bounded storage, only the half-open probe closes the circuit).
 - `xsrf()` only reads the token cookie and sets the header; `proxy()` / `httpAgents()` are deprecated
   no-ops that do not affect how requests are sent.
 

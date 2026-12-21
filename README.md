@@ -18,7 +18,7 @@ npm install advanced-client-fetch
 
 One package, two entry points:
 
-- `advanced-client-fetch` — core client, SSRF guards, `createNodeDnsResolver`, `createSafeFetchTool`, bounded SSE/NDJSON parsers, cookies
+- `advanced-client-fetch` — core client, SSRF guards (`createSafeClient`, `createSafeLookup`), `createNodeDnsResolver`, `createSafeFetchTool` (+ `toAnthropicTool` / `toOpenAITool`), bounded SSE/NDJSON parsers, Standard Schema response validation, cookies
 - `advanced-client-fetch/all` — everything in core **plus** plugins (`retry`, `cache`, `dedupe`, ...) and runtime presets
 
 The `@advanced-client-fetch/*` workspace packages in this repository are internal build inputs and are not published.
@@ -81,27 +81,85 @@ for await (const event of llm.sse('/v1/chat/completions', {
 > **What "SSRF-safe" covers.** Without `resolveHost`, only IP-literal hosts are checked: a public
 > hostname that resolves to a private address (or DNS rebinding) is **not** detected. With
 > `resolveHost` (such as `createNodeDnsResolver()`), every resolved address must pass, but fetch
-> performs its own DNS lookup afterwards, so a small time-of-check/time-of-use window remains — pin
-> the resolved IP in a custom transport if you need airtight protection. In browsers, redirect
-> targets cannot be inspected (`opaqueredirect`), so `createSafeClient` rejects redirects there;
-> use it server-side.
+> performs its own DNS lookup afterwards, so a time-of-check/time-of-use window remains. On Node.js,
+> close it with `createSafeLookup()` (below), which checks the address the socket actually
+> connects to. In browsers, redirect targets cannot be inspected (`opaqueredirect`), so
+> `createSafeClient` rejects redirects there; use it server-side.
 >
 > Plugins passed to `createSafeClient` run *inside* the SSRF middleware (once per redirect hop).
 > Avoid response caches/dedupe there unless you understand that interaction; keep a safe client lean.
 
+### DNS-rebinding-safe connections on Node.js (`createSafeLookup`)
+
+`createSafeLookup()` is a drop-in `lookup` for undici's `Agent` (Node's built-in `fetch`) and for
+`http(s).Agent`. Every address DNS returns must be public, otherwise the connection fails with an
+`ESSRF` error. Pass the dispatcher through the new `fetchOptions`:
+
+```ts
+import { Agent } from 'undici'; // npm i undici (Node's fetch accepts an undici dispatcher)
+import { createSafeClient, createSafeLookup } from 'advanced-client-fetch';
+
+const dispatcher = new Agent({ connect: { lookup: createSafeLookup() } });
+const safeFetch = createSafeClient({ fetchOptions: { dispatcher } });
+```
+
+IP-literal URLs never reach `lookup`, so keep `createSafeClient` in front (it rejects them and checks
+every redirect hop). With an HTTP proxy the socket connects to the proxy, so only the proxy address
+is checked.
+
+### Never send default credentials to another host (`allowAbsoluteUrls: false`)
+
+When a path can come from user or LLM input, an absolute URL would otherwise replace `baseURL` and
+receive your default `Authorization` header:
+
+```ts
+const api = createClient({
+  baseURL: 'https://api.example.com/v1',
+  headers: { authorization: `Bearer ${token}` },
+  allowAbsoluteUrls: false
+});
+await api.get(userPath); // 'https://evil.test/x' -> https://api.example.com/v1/https://evil.test/x
+```
+
 Security violations reject with typed errors: `SecurityError` (`type`: `ssrf` | `redirect` | `header` | `size` | `validator`) and `RateLimitError`.
+
+## Validate responses with any Standard Schema library
+
+```ts
+import { z } from 'zod'; // or valibot, arktype, effect/schema ...
+const User = z.object({ id: z.number(), name: z.string() });
+
+const { data } = await api.get<z.infer<typeof User>>('/users/1', { schema: User });
+// invalid body -> ValidationError (field: 'schema', value: issues[])
+```
+
+## Use the `fetch_url` tool with Claude, OpenAI or MCP
+
+```ts
+import { createSafeFetchTool, toAnthropicTool, toOpenAITool } from 'advanced-client-fetch';
+
+const fetchUrl = createSafeFetchTool({ timeoutMs: 15_000 }); // deadline covers headers + body
+
+// Anthropic Messages API:  tools: [toAnthropicTool(fetchUrl)]
+// OpenAI Chat Completions: tools: [toOpenAITool(fetchUrl, { strict: true })]
+// MCP: the tool already has the MCP shape { name, description, inputSchema }
+// Vercel AI SDK passes { abortSignal } as the 2nd argument: fetchUrl.execute(input, { abortSignal })
+const result = await fetchUrl.execute({ url: 'https://example.com/docs' });
+```
 
 ## Comparison
 
 | Feature | `advanced-client-fetch` | `ky` | `ofetch` | `undici` |
 |---------|:-----------------------:|:----:|:--------:|:--------:|
 | Per-hop redirect SSRF validation | Built-in (`createSafeClient`) | No | No | No |
-| Optional DNS-rebinding hook (`node:dns/promises`) | Built-in (`createNodeDnsResolver`) | No | No | Custom |
+| DNS-rebinding protection | Built-in (`createNodeDnsResolver` pre-check + `createSafeLookup` connect-time check) | No | No | Custom `connect.lookup` |
+| Standard Schema response validation | Built-in (`schema`) | Built-in | No | No |
+| `dispatcher` / extra fetch options | `fetchOptions` | Yes | Yes | Native |
 | AI agent `fetch_url` tool + HTML stripping | Built-in (`createSafeFetchTool`) | No | No | No |
 | Bounded SSE & NDJSON parsers (`maxEventBytes`, `[DONE]`) | Built-in (`client.sse` / `ndjson`) | No | No | `EventSource` (Node) |
-| Retry / dedupe / SWR cache / rate-limit / circuit breaker | Built-in (`/all`) | Retry only | Retry only | Interceptors |
+| Retry / dedupe / SWR cache / rate-limit / circuit breaker | Built-in (`/all`) | Retry + hooks | Retry + hooks | Interceptors (retry, cache) |
 | Universal (Node, Browser, Edge, Deno, Bun) | Yes | Yes | Yes | Node only |
-| Runtime dependencies | **0** | **0** | 2 (`destr`, `ufo`...) | 0 (large C/JS core) |
+| Runtime dependencies | **0** | **0** | 3 (`destr`, `ufo`, `node-fetch-native`) | 0 |
 
 ## Core & Plugin Summary
 
@@ -109,6 +167,8 @@ Security violations reject with typed errors: `SecurityError` (`type`: `ssrf` | 
 |---------|-------------|-------------|
 | `createSafeClient(opts?)` | `advanced-client-fetch` | SSRF-hardened client with per-hop redirect validation & credential stripping |
 | `createNodeDnsResolver(opts?)` | `advanced-client-fetch` | Dynamic `node:dns/promises` resolver hook with optional TTL cache (browser/Edge-safe) |
+| `createSafeLookup(opts?)` | `advanced-client-fetch` | Connect-time (DNS-rebinding-safe) SSRF guard for undici `Agent` / `http.Agent` (Node.js) |
+| `toAnthropicTool` / `toOpenAITool` | `advanced-client-fetch` | Convert `createSafeFetchTool()` (or any MCP-shaped tool) to provider tool definitions |
 | `createSafeFetchTool(opts?)` | `advanced-client-fetch` | AI-agent `fetch_url` tool with SSRF checks, byte cap, HTML stripping & char truncation |
 | `client.sse` / `parseSSEStream` | `advanced-client-fetch` | Bounded SSE stream parser (`maxEventBytes`, `maxEvents`, `[DONE]`, abort cleanup) |
 | `client.ndjson` / `parseNDJSONStream` | `advanced-client-fetch` | Bounded NDJSON stream parser (`maxLineBytes`, `maxEvents`, `ignoreInvalidLines`) |
@@ -118,11 +178,12 @@ Security violations reject with typed errors: `SecurityError` (`type`: `ssrf` | 
 | `retry` / `timeout` / `dedupe` / `cache` / `cacheWithSWR` | `advanced-client-fetch/all` | Exponential backoff with full jitter (`Retry-After`), `AbortController` timeouts, in-flight GET coalescing & SWR caching |
 | `rateLimit` / `circuitBreaker` / `metrics` | `advanced-client-fetch/all` | Fixed- or sliding-window rate limiter, circuit breaker with sliding failure window, timing telemetry |
 | `createNodeClient` / `Edge` / `Browser` / `Deno` / `Bun` | `advanced-client-fetch/all` | Runtime-tuned client presets |
-| `createAxiosAdapter` | `advanced-client-fetch-axios-adapter` | Drop-in Axios compatibility layer (~3 KB gzipped) |
+| `createAxiosAdapter` | `advanced-client-fetch-axios-adapter` | Drop-in Axios compatibility layer (~3.4 KB gzipped, supports `allowAbsoluteUrls`) |
 
 ## Documentation & Links
 
 - **[Full Guide: AI Agent `fetch_url`, Webhooks, Plugins & Presets →](https://github.com/ytahirkose/advanced-client-fetch/blob/main/docs/GUIDE.md)**
+- **[llms-full.txt (complete docs for AI assistants) →](https://github.com/ytahirkose/advanced-client-fetch/blob/main/llms-full.txt)** — also shipped in the package (`advanced-client-fetch/llms-full.txt`)
 - **[Interactive Playground & Redirect-Chain SSRF Simulator →](https://ytahirkose.github.io/advanced-client-fetch/)**
 - **[Report Issues →](https://github.com/ytahirkose/advanced-client-fetch/issues)**
 

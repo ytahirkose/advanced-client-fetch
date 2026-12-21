@@ -481,6 +481,22 @@ test('POST request', async () => {
 });
 ```
 
+## ⬆️ Upgrading to 1.8.0 (from 1.7.x)
+
+No API was removed, but a few defaults changed (see CHANGELOG):
+
+- `circuitBreaker()` keeps one circuit per **origin** by default. For per-URL circuits:
+  `circuitBreaker({ keyGenerator: (req) => req.url })`.
+- `dedupe()` no longer merges requests whose `Authorization` / `Cookie` / `X-API-Key` / `Accept*`
+  headers differ. Pass `keyGenerator: defaultKeyGenerator` to restore the old method+URL key.
+- `allowLocalhost: true` alone now allows `127.0.0.1` / `::1`; `allowPrivateIPs: true` no longer
+  implies loopback access — set both if you relied on that.
+- Options passed to specialised presets (`createAPIServerClient`, ...) now override preset defaults.
+- `MemoryCookieJar` sends cookie values back verbatim and honours `Domain`, paths, `Secure` and
+  cookie prefixes per RFC 6265.
+- Coming from axios ≥ 1.8: `allowAbsoluteUrls: false` is supported by both the core client and the
+  adapter; replace `httpAgent` / `proxy` with `fetchOptions: { dispatcher }` (undici).
+
 ## 🚨 Common Issues and Solutions
 
 ### Issue 1: CORS Errors
