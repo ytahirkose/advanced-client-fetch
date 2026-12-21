@@ -139,6 +139,7 @@ export {
   isIdempotentMethod,
   buildURL,
   isWithinBaseURL,
+  attachResponseCleanup,
   mergeHeaders,
   normalizeBody,
   getBodySize,

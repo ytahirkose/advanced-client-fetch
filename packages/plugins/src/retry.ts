@@ -9,6 +9,7 @@ import {
   sleep,
   calculateBackoffDelay,
   createAttemptSignal,
+  attachResponseCleanup,
   registerRequestBody,
   getRegisteredRequestBody,
   TimeoutError,
@@ -144,7 +145,8 @@ export function retry(options: RetryPluginOptions = {}): Middleware {
           : Infinity,
         remainingTime()
       );
-      let attemptSignal: (AbortSignal & { cleanup: () => void }) | undefined;
+      let attemptSignal: (AbortSignal & { cleanup: () => void; clearTimer: () => void }) | undefined;
+      let keepLinked = false;
       if (Number.isFinite(perAttemptMs)) {
         if (perAttemptMs <= 0) {
           throw new TimeoutError(config.totalTimeout ?? 0, outerSignal);
@@ -190,6 +192,16 @@ export function retry(options: RetryPluginOptions = {}): Middleware {
           }
         }
 
+        if (attemptSignal && res && res.body && !res.bodyUsed) {
+          // Per-attempt / total timeouts end with the headers; keep the caller's signal linked
+          // until the body is finished so streamed downloads stay abortable.
+          attemptSignal.clearTimer();
+          const linked = attemptSignal;
+          const wrapped = attachResponseCleanup(res, () => linked.cleanup());
+          ctx.res = wrapped;
+          ctx.response = wrapped;
+          keepLinked = true;
+        }
         return;
       } catch (error) {
         if (outerSignal?.aborted || (isAbortError(error) && !isTimeoutError(error))) {
@@ -213,7 +225,7 @@ export function retry(options: RetryPluginOptions = {}): Middleware {
 
         await sleep(delay, outerSignal);
       } finally {
-        attemptSignal?.cleanup();
+        if (!keepLinked) attemptSignal?.cleanup();
         ctx.signal = outerSignal;
       }
     }

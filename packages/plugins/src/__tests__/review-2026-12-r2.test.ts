@@ -131,3 +131,48 @@ describe('dedupe (second review pass)', () => {
     expect((res as any).data).toEqual({ v: 2 });
   });
 });
+
+import { timeout as timeoutPlugin } from '../index';
+
+describe('stream abort with timeout plugins (second review pass)', () => {
+  const endless = (state: { aborted: boolean }) => async (req: Request) => {
+    req.signal.addEventListener('abort', () => (state.aborted = true));
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        async pull(c) {
+          await new Promise((r) => setTimeout(r, 5));
+          if (req.signal.aborted) {
+            c.error(req.signal.reason);
+            return;
+          }
+          c.enqueue(new Uint8Array([1]));
+        }
+      })
+    );
+  };
+
+  for (const [label, plugin] of [
+    ['timeout()', () => timeoutPlugin({ timeout: 5000 })],
+    ['retry({ timeoutPerAttempt })', () => retry({ timeoutPerAttempt: 5000 })],
+    ['retry({ totalTimeout })', () => retry({ totalTimeout: 5000 })]
+  ] as const) {
+    it(`B6: aborting after the headers still cancels the download with ${label}`, async () => {
+      const state = { aborted: false };
+      const client = createClient({ plugins: [plugin()], transport: endless(state) });
+      const ac = new AbortController();
+      const res = await client.get('https://api.test/s', { responseType: 'stream', signal: ac.signal });
+      const reader = (res.data as ReadableStream<Uint8Array>).getReader();
+      await reader.read();
+      ac.abort();
+      await expect(
+        (async () => {
+          for (;;) {
+            const { done } = await reader.read();
+            if (done) return 'done';
+          }
+        })()
+      ).rejects.toBeDefined();
+      expect(state.aborted).toBe(true);
+    });
+  }
+});

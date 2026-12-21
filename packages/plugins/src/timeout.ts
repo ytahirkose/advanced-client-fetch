@@ -4,6 +4,7 @@
 
 import {
   TimeoutError,
+  attachResponseCleanup,
   combineSignalsWithCleanup,
   cloneRequest,
   type HttpMethod,
@@ -62,13 +63,24 @@ export function timeout(options: TimeoutPluginOptions = {}): Middleware {
     // Prevent unhandled rejections if the timeout wins the race and next() rejects later
     nextPromise.catch(() => {});
 
+    let keepLinked = false;
     try {
       await Promise.race([nextPromise, timeoutPromise]);
+      // The timeout covers the time until the response headers. Keep the caller's signal linked
+      // to the request until the body is read or cancelled, so streamed downloads stay abortable.
+      if (timer !== undefined) clearTimeout(timer);
+      const res = ctx.res ?? ctx.response;
+      if (res && res.body && !res.bodyUsed) {
+        const wrapped = attachResponseCleanup(res, cleanupSignals);
+        ctx.res = wrapped;
+        ctx.response = wrapped;
+        keepLinked = true;
+      }
     } finally {
       if (timer !== undefined) {
         clearTimeout(timer);
       }
-      cleanupSignals();
+      if (!keepLinked) cleanupSignals();
       ctx.signal = prevSignal;
     }
   };

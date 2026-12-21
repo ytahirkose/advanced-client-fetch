@@ -523,22 +523,22 @@ export async function waitForRetry(delay: number, signal?: AbortSignal): Promise
 export function createAttemptSignal(
   originalSignal: AbortSignal | undefined,
   timeoutMs: number
-): AbortSignal & { cleanup: () => void } {
+): AbortSignal & { cleanup: () => void; clearTimer: () => void } {
+  const controller = new AbortController();
   if (timeoutMs <= 0) {
-    const signal = (originalSignal || new AbortController().signal) as AbortSignal & {
-      cleanup: () => void;
-    };
-    if (typeof signal.cleanup !== 'function') {
-      try {
-        Object.defineProperty(signal, 'cleanup', { value: () => {}, configurable: true });
-      } catch {
-        // ignore non-extensible signals
-      }
+    // No timeout: a linked signal (the caller's signal is never mutated)
+    const onParentAbort = () => controller.abort(originalSignal?.reason);
+    if (originalSignal?.aborted) {
+      controller.abort(originalSignal.reason);
+    } else {
+      originalSignal?.addEventListener('abort', onParentAbort, { once: true });
     }
-    return signal;
+    return Object.assign(controller.signal, {
+      cleanup: () => originalSignal?.removeEventListener('abort', onParentAbort),
+      clearTimer: () => {}
+    });
   }
 
-  const controller = new AbortController();
   const timeoutId = setTimeout(() => {
     originalSignal?.removeEventListener('abort', onAbort);
     const timeoutErr = new Error(`Attempt timeout after ${timeoutMs}ms`);
@@ -565,7 +565,80 @@ export function createAttemptSignal(
     clearTimeout(timeoutId);
     originalSignal?.removeEventListener('abort', onAbort);
   };
-  return Object.assign(controller.signal, { cleanup });
+  return Object.assign(controller.signal, { cleanup, clearTimer: () => clearTimeout(timeoutId) });
+}
+
+/**
+ * Wrap a body stream so that `cleanup` runs exactly once when the stream ends, errors or is
+ * cancelled by the consumer.
+ */
+export function attachStreamCleanup(
+  stream: ReadableStream<Uint8Array>,
+  cleanup: () => void
+): ReadableStream<Uint8Array> {
+  const reader = stream.getReader();
+  let finished = false;
+  const finish = () => {
+    if (!finished) {
+      finished = true;
+      cleanup();
+    }
+  };
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        try {
+          const { done, value } = await reader.read();
+          if (done) {
+            finish();
+            controller.close();
+            return;
+          }
+          controller.enqueue(value);
+        } catch (error) {
+          finish();
+          controller.error(error);
+        }
+      },
+      cancel(reason) {
+        finish();
+        return reader.cancel(reason);
+      }
+    },
+    { highWaterMark: 0 }
+  );
+}
+
+/**
+ * Return a Response whose body runs `cleanup` once it has been read to the end, errored or been
+ * cancelled (used to keep an abort signal linked to a download until the body is finished, then
+ * detach its listeners). `url`, `redirected` and `type` of the original response are preserved.
+ * Responses without a body (or already consumed) run `cleanup` immediately and are returned as-is.
+ */
+export function attachResponseCleanup(response: Response, cleanup: () => void): Response {
+  if (!response.body || response.bodyUsed) {
+    cleanup();
+    return response;
+  }
+  let wrapped: Response;
+  try {
+    wrapped = new Response(attachStreamCleanup(response.body, cleanup), {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers
+    });
+  } catch {
+    cleanup();
+    return response;
+  }
+  for (const key of ['url', 'redirected', 'type'] as const) {
+    try {
+      Object.defineProperty(wrapped, key, { value: response[key], configurable: true });
+    } catch {
+      // ignore
+    }
+  }
+  return wrapped;
 }
 
 /**

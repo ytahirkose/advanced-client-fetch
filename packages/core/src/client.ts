@@ -21,6 +21,8 @@ import { parseSSEStream, parseNDJSONStream, type SSEEvent } from './streaming';
 import { compose } from './compose';
 import {
   buildURL,
+  attachStreamCleanup,
+  attachResponseCleanup,
   mergeHeaders,
   normalizeBody,
   generateRequestId,
@@ -281,8 +283,10 @@ export function createClient(options: ClientOptions = {}): Client {
           data = attachStreamCleanup(data as unknown as ReadableStream<Uint8Array>, cleanup) as T;
           cleanup = undefined;
         } else if (data instanceof Response && data.body && !data.bodyUsed) {
-          // Raw Response: the listener is `once` and released when the caller's signal is GC'd.
+          // Raw Response: keep the caller's signal linked until its body is read or cancelled,
+          // then detach (a long-lived client signal must not collect one listener per request).
           clearTimer?.();
+          data = attachResponseCleanup(data, cleanup) as T;
           cleanup = undefined;
         }
       }
@@ -498,47 +502,6 @@ async function validateWithSchema(schema: StandardSchemaV1, value: unknown): Pro
     );
   }
   return (result as { value: unknown }).value;
-}
-
-/**
- * Wrap a body stream so that `cleanup` runs exactly once when the stream ends, errors or is
- * cancelled by the consumer.
- */
-function attachStreamCleanup(
-  stream: ReadableStream<Uint8Array>,
-  cleanup: () => void
-): ReadableStream<Uint8Array> {
-  const reader = stream.getReader();
-  let finished = false;
-  const finish = () => {
-    if (!finished) {
-      finished = true;
-      cleanup();
-    }
-  };
-  return new ReadableStream<Uint8Array>(
-    {
-      async pull(controller) {
-        try {
-          const { done, value } = await reader.read();
-          if (done) {
-            finish();
-            controller.close();
-            return;
-          }
-          controller.enqueue(value);
-        } catch (error) {
-          finish();
-          controller.error(error);
-        }
-      },
-      cancel(reason) {
-        finish();
-        return reader.cancel(reason);
-      }
-    },
-    { highWaterMark: 0 }
-  );
 }
 
 /**

@@ -193,3 +193,34 @@ describe('second review pass (2026-12-22): cookies', () => {
     expect(calls).toBe(1);
   });
 });
+
+import { getEventListeners } from 'node:events';
+import { createAttemptSignal } from '../index';
+
+describe('second review pass (2026-12-22): signals', () => {
+  it('B15: raw Response results detach from a long-lived client signal once read', async () => {
+    const shutdown = new AbortController();
+    const client = createClient({
+      timeout: 5000,
+      signal: shutdown.signal,
+      transport: async () =>
+        new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': 'application/octet-stream' } })
+    });
+    for (let i = 0; i < 200; i++) {
+      const res = await client.get('https://api.test/bin');
+      await (res.data as Response).arrayBuffer();
+      const doc = await client.get('https://api.test/doc', { responseType: 'document' });
+      await (doc.data as Response).text();
+    }
+    expect(getEventListeners(shutdown.signal, 'abort')).toHaveLength(0);
+  });
+
+  it('B31: createAttemptSignal(signal, 0) does not mutate the caller signal', () => {
+    const caller = new AbortController();
+    const linked = createAttemptSignal(caller.signal, 0);
+    expect(Object.getOwnPropertyNames(caller.signal)).not.toContain('cleanup');
+    caller.abort('x');
+    expect(linked.aborted).toBe(true);
+    linked.cleanup();
+  });
+});
