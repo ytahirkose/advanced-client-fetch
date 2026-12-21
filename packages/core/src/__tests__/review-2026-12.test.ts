@@ -373,3 +373,19 @@ describe('allowLocalhost / allowPrivateIPs are independent (review 2026-12)', ()
     expect(validateUrlForSSRF('http://127.0.0.1/')).toBe(false);
   });
 });
+
+describe('connect-time SSRF errors are typed (review 2026-12)', () => {
+  it('maps an ESSRF cause from the transport to SecurityError', async () => {
+    const { SecurityError } = await import('../index');
+    const client = createClient({
+      transport: async () => {
+        const inner = Object.assign(new Error('SSRF protection: x resolves to 10.0.0.1'), { code: 'ESSRF' });
+        throw Object.assign(new TypeError('fetch failed'), { cause: inner });
+      }
+    });
+    const error = await client.get('https://x.test/').catch((e) => e);
+    expect(error).toBeInstanceOf(SecurityError);
+    expect(error.type).toBe('ssrf');
+    expect(error.message).toContain('10.0.0.1');
+  });
+});

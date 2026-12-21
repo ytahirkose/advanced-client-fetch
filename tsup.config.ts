@@ -40,7 +40,9 @@ const shared: Options = {
       js: format === 'cjs' ? '.cjs' : '.js'
     };
   },
-  external: NODE_BUILTINS
+  external: NODE_BUILTINS,
+  // Keep `node:` specifiers (Deno / Workers nodejs_compat resolve built-ins only with the prefix)
+  removeNodeProtocol: false
 };
 
 /**

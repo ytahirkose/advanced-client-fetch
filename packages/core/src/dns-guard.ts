@@ -24,7 +24,7 @@ export interface LookupAddress {
 /** Callback signature of `dns.lookup` (single-address or `all: true` form) */
 export type LookupCallback = (
   error: NodeLikeError | null,
-  address?: string | LookupAddress[],
+  address: string | LookupAddress[],
   family?: number
 ) => void;
 
@@ -42,7 +42,6 @@ export interface LookupOptions {
   all?: boolean;
   verbatim?: boolean;
   order?: string;
-  [key: string]: unknown;
 }
 
 /** A `dns.lookup`-compatible function */
@@ -135,12 +134,13 @@ export function createSafeLookup(options: SafeLookupOptions = {}): SafeLookup {
     maybeCallback?: LookupCallback
   ): void {
     let lookupOptions: LookupOptions;
-    let callback: LookupCallback;
+    // Node calls lookup callbacks with only `error` on failure, like dns.lookup does.
+    let callback: (error: NodeLikeError | null, address?: string | LookupAddress[], family?: number) => void;
     if (typeof optionsOrCallback === 'function') {
-      callback = optionsOrCallback;
+      callback = optionsOrCallback as typeof callback;
       lookupOptions = {};
     } else {
-      callback = maybeCallback as LookupCallback;
+      callback = maybeCallback as typeof callback;
       lookupOptions =
         typeof optionsOrCallback === 'number'
           ? { family: optionsOrCallback }

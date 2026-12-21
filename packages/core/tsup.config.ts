@@ -12,6 +12,7 @@ export default defineConfig({
     node: 'src/node.ts'
   },
   format: ['esm', 'cjs'],
+  removeNodeProtocol: false,
   dts: false,
   tsconfig: './tsconfig.json',
   sourcemap: false,

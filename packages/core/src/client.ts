@@ -39,7 +39,8 @@ import {
   BaseError,
   BaseAbortError,
   TimeoutError,
-  ValidationError
+  ValidationError,
+  SecurityError
 } from './errors';
 import { createCookieJar, createCookieMiddleware } from './cookie-manager';
 import { DEFAULT_USER_AGENT } from './version';
@@ -548,11 +549,33 @@ function toAbortError(signal: AbortSignal | undefined, error?: any): BaseAbortEr
   return new AdvancedClientFetchAbortError(message, isTimeout ? 'timeout' : 'aborted', signal);
 }
 
+/** Find an `ESSRF` error (thrown by `createSafeLookup`) in an error's `cause` chain. */
+function findSSRFCause(error: unknown): (Error & { address?: string }) | undefined {
+  let current: any = error;
+  for (let depth = 0; current && depth < 5; depth++) {
+    if (current.code === 'ESSRF') return current;
+    current = current.cause;
+  }
+  return undefined;
+}
+
 function normalizeTransportError(error: unknown, request: Request): Error {
   if (error instanceof BaseError) return error;
   const err = error as Error;
   if (request.signal?.aborted || err?.name === 'AbortError' || err?.name === 'TimeoutError') {
     return toAbortError(request.signal, err);
+  }
+  const ssrf = findSSRFCause(error);
+  if (ssrf) {
+    // Connection refused by the connect-time guard (createSafeLookup): surface it as a typed
+    // SecurityError instead of a generic "fetch failed" NetworkError.
+    const securityError = new SecurityError(ssrf.message, 'ssrf', request.url);
+    try {
+      Object.defineProperty(securityError, 'cause', { value: error, configurable: true, writable: true });
+    } catch {
+      // ignore
+    }
+    return securityError;
   }
   const networkError = new NetworkError(
     `Network error: ${err?.message || String(error) || 'Unknown network error'}`,
