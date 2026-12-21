@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-21
+
+### Fixes
+- **Timeouts and aborts could fail to reach a custom `transport` on Node 20.** Node 20's undici links `Request.signal` to the init signal through a `WeakRef`; when nothing else held the `Request` (for example a transport that only settles on abort), garbage collection could drop that link and the request never settled. The client now pins the `Request` to its source signal while the transport runs. Real `fetch` calls were not affected in practice. Found by the Node 20 CI job (`maps timeouts to ECONNABORTED`).
+
 ## [1.8.0] - 2026-12-21
 
 ### Behaviour changes (please read)

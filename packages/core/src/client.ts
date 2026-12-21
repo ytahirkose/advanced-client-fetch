@@ -196,6 +196,14 @@ export function createClient(options: ClientOptions = {}): Client {
           context.req = activeReq;
           context.request = activeReq;
 
+          // Node 20's undici links `Request.signal` to the init signal through a WeakRef. When
+          // nothing else holds the Request (e.g. a custom transport that only settles on abort),
+          // GC can drop that link and a timeout/abort never reaches the transport. Pin the Request
+          // to its source signal for the duration of the call.
+          const sourceSignal = context.signal ?? combinedSignal;
+          const pinnedReq = activeReq;
+          const pin = () => void pinnedReq;
+          sourceSignal.addEventListener('abort', pin, { once: true });
           try {
             const res = fetchOptions
               ? await transport(activeReq, fetchOptions)
@@ -206,6 +214,8 @@ export function createClient(options: ClientOptions = {}): Client {
             // Anything the transport throws is a transport-level failure: keep typed errors,
             // map aborts to abort errors and everything else to NetworkError (with `cause`).
             throw normalizeTransportError(error, activeReq);
+          } finally {
+            sourceSignal.removeEventListener('abort', pin);
           }
         } catch (error) {
           context.error = error as Error;
