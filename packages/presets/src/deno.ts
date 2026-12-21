@@ -87,7 +87,8 @@ export function createDenoClient(options: DenoPresetOptions = {}): Client {
   return createClient({
     ...clientOptions,
     headers: defaultHeaders,
-    plugins: denoMiddleware,
+    // Caller `plugins` run after the preset middleware (they used to be dropped silently)
+    plugins: [...denoMiddleware, ...(clientOptions.plugins ?? [])],
   });
 }
 

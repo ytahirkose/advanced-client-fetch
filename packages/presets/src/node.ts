@@ -82,9 +82,11 @@ export function createNodeClient(options: NodePresetOptions = {}): Client {
 
   // Add cache middleware
   if (cacheOptions) {
+    // Since 1.9.0 only responses with explicit freshness (Cache-Control max-age / Expires) are
+    // cached by default; pass `cache: { requireCacheHeaders: false }` for the old heuristic.
     const cacheConfig = typeof cacheOptions === 'boolean'
-      ? { ttl: 300000, cacheOnlyGET: true }
-      : cacheOptions;
+      ? { ttl: 300000, cacheOnlyGET: true, requireCacheHeaders: true }
+      : { requireCacheHeaders: true, ...cacheOptions };
     nodeMiddleware.push(cache(cacheConfig));
   }
 
@@ -126,7 +128,8 @@ export function createNodeClient(options: NodePresetOptions = {}): Client {
   return createClient({
     ...clientOptions,
     headers: defaultHeaders,
-    plugins: nodeMiddleware,
+    // Caller `plugins` run after the preset middleware (they used to be dropped silently)
+    plugins: [...nodeMiddleware, ...(clientOptions.plugins ?? [])],
   });
 }
 
@@ -311,7 +314,6 @@ export function createProductionNodeClient(
     cache: {
       ttl: 600000, // 10 minutes
       cacheOnlyGET: true,
-      staleWhileRevalidate: true,
     },
     rateLimit: {
       requests: 50,

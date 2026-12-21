@@ -15,7 +15,11 @@ export interface RateLimitPluginOptions {
    * - 'sliding-window': exact sliding log of request timestamps over the last `window` ms
    */
   algorithm?: 'fixed-window' | 'sliding-window';
-  /** Key generator for rate limiting (default: request URL) */
+  /**
+   * Key generator for rate limiting. Default (since 1.9.0): the request origin
+   * (`https://api.example.com`), i.e. one budget per upstream service, as rate limits are usually
+   * enforced per host. Use `keyGenerator: (req) => req.url` for the previous per-URL budgets.
+   */
   keyGenerator?: (req: Request) => string;
   /** Callback when limit is reached */
   onLimitReached?: (key: string, limit: number) => void;
@@ -23,6 +27,15 @@ export interface RateLimitPluginOptions {
   maxEntries?: number;
   /** Enable rate limiting */
   enabled?: boolean;
+}
+
+/** Default rate-limit key: the request origin (falls back to the URL if it cannot be parsed). */
+export function defaultRateLimitKey(req: Request): string {
+  try {
+    return new URL(req.url).origin;
+  } catch {
+    return req.url;
+  }
 }
 
 /**
@@ -34,7 +47,7 @@ export function rateLimit(options: RateLimitPluginOptions): Middleware {
     requests,
     window,
     algorithm = 'fixed-window',
-    keyGenerator = (req: Request) => req.url,
+    keyGenerator = defaultRateLimitKey,
     onLimitReached,
     maxEntries = 1000,
     enabled = true,

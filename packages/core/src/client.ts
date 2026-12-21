@@ -244,7 +244,12 @@ export function createClient(options: ClientOptions = {}): Client {
       if (!validateStatus(finalResponse.status)) {
         const status = finalResponse.status;
         const message = `Request failed with status ${status}`;
-        const errorData = await readErrorBody(finalResponse, requestOptions.maxContentLength);
+        // Streamed / raw responses: do not read the error body here (an endless error stream,
+        // e.g. an SSE keep-alive on a 5xx, would hang); it stays readable on `error.response`.
+        const errorData =
+          requestOptions.responseType === 'stream' || requestOptions.responseType === 'document'
+            ? undefined
+            : await readErrorBody(finalResponse, requestOptions.maxContentLength);
 
         if (status >= 400 && status < 500) {
           throw new ClientError(message, status, finalRequest, finalResponse, errorData, requestId);

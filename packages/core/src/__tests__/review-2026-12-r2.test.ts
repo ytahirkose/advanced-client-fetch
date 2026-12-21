@@ -224,3 +224,87 @@ describe('second review pass (2026-12-22): signals', () => {
     linked.cleanup();
   });
 });
+
+import { parseSSEStream, parseNDJSONStream, createSafeLookup, ServerError } from '../index';
+
+describe('second review pass (2026-12-22): streaming & DNS guard', () => {
+  const trickle = (text: string) => {
+    const bytes = new TextEncoder().encode(text);
+    let i = 0;
+    return new ReadableStream<Uint8Array>({
+      pull(c) {
+        if (i >= bytes.length) return c.close();
+        // 1-byte views of a large backing buffer (what a trickling server looks like)
+        const backing = new Uint8Array(4096);
+        backing[0] = bytes[i++];
+        c.enqueue(backing.subarray(0, 1));
+      }
+    });
+  };
+
+  it('B17: 1-byte chunks do not keep their backing buffers alive', async () => {
+    const line = 'x'.repeat(64 * 1024);
+    const before = process.memoryUsage().arrayBuffers;
+    let peak = 0;
+    const events: string[] = [];
+    for await (const ev of parseSSEStream(trickle(`data: ${line}\n\n`))) {
+      peak = Math.max(peak, process.memoryUsage().arrayBuffers - before);
+      events.push(ev.data);
+    }
+    expect(events[0]).toHaveLength(line.length);
+    // 64 KiB of 1-byte views over 4 KiB buffers used to retain ~256 MiB (garbage aside)
+    expect(peak).toBeLessThan(128 * 1024 * 1024);
+    const rows: unknown[] = [];
+    for await (const row of parseNDJSONStream(trickle('{"a":1}\n{"b":2}'))) rows.push(row);
+    expect(rows).toEqual([{ a: 1 }, { b: 2 }]);
+  });
+
+  it('B29: retry in a block without data is reported on the next event', async () => {
+    const out: unknown[] = [];
+    for await (const ev of parseSSEStream(trickle('retry: 3000\n\ndata: x\n\n'))) out.push(ev);
+    expect(out).toEqual([{ data: 'x', retry: 3000 }]);
+  });
+
+  it('B18: sse() on a 5xx with an endless body rejects without reading the body', async () => {
+    const client = createClient({
+      transport: async () =>
+        new Response(
+          new ReadableStream({
+            pull: async (c) => {
+              await new Promise((r) => setTimeout(r, 10));
+              c.enqueue(new TextEncoder().encode(': keepalive\n'));
+            }
+          }),
+          { status: 500, headers: { 'content-type': 'text/event-stream' } }
+        )
+    });
+    const started = Date.now();
+    await expect(
+      (async () => {
+        for await (const _ of client.sse('https://api.test/sse')) void _;
+      })()
+    ).rejects.toBeInstanceOf(ServerError);
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it('B22: createSafeLookup survives a throwing isAllowed and calls back once', async () => {
+    const lookup = createSafeLookup({
+      lookup: (_h: string, _o: any, cb: any) => cb(null, [{ address: '93.184.216.34', family: 4 }]),
+      isAllowed: () => {
+        throw new Error('policy bug');
+      }
+    });
+    const result = await new Promise<any>((resolve) => lookup('example.com', {}, (err: any) => resolve(err)));
+    expect(result?.code).toBe('ESSRF');
+
+    let calls = 0;
+    const sync = createSafeLookup({ lookup: (_h: string, _o: any, cb: any) => cb(null, [{ address: '93.184.216.34', family: 4 }]) });
+    expect(() =>
+      sync('example.com', {}, () => {
+        calls++;
+        throw new Error('callback failure');
+      })
+    ).toThrow('callback failure');
+    expect(calls).toBe(1);
+  });
+});

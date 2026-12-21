@@ -87,7 +87,8 @@ export function createBrowserClient(options: BrowserPresetOptions = {}): Client 
   return createClient({
     ...clientOptions,
     headers: defaultHeaders,
-    plugins: browserMiddleware,
+    // Caller `plugins` run after the preset middleware (they used to be dropped silently)
+    plugins: [...browserMiddleware, ...(clientOptions.plugins ?? [])],
     withCredentials: (clientOptions as any).withCredentials || false,
   });
 }

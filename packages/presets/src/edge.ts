@@ -87,7 +87,8 @@ export function createEdgeClient(options: EdgePresetOptions = {}): Client {
   return createClient({
     ...clientOptions,
     headers: defaultHeaders,
-    plugins: edgeMiddleware,
+    // Caller `plugins` run after the preset middleware (they used to be dropped silently)
+    plugins: [...edgeMiddleware, ...(clientOptions.plugins ?? [])],
     // The timeout is enforced by the timeout() plugin above (`timeout` was destructured out of
     // clientOptions, so reading it here always produced the 30 s default).
     maxRedirects: (clientOptions as any).maxRedirects ?? 3,

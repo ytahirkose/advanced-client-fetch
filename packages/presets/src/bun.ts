@@ -87,7 +87,8 @@ export function createBunClient(options: BunPresetOptions = {}): Client {
   return createClient({
     ...clientOptions,
     headers: defaultHeaders,
-    plugins: bunMiddleware,
+    // Caller `plugins` run after the preset middleware (they used to be dropped silently)
+    plugins: [...bunMiddleware, ...(clientOptions.plugins ?? [])],
   });
 }
 

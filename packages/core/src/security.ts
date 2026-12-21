@@ -695,6 +695,7 @@ export function createSecurityGuards(options: SecurityOptions = {}): Middleware 
   const maxRequestSize = sizeLimits.length > 0 ? Math.min(...sizeLimits) : undefined;
   const maxResponseSize = options.maxResponseSize;
   const rateLimitWindow = options.rateLimitWindow ?? 60000;
+  let lastRateLimitPrune = 0;
   const rateLimitMax = options.rateLimitMax ?? 100;
   const rateLimitStore = new Map<string, number[]>();
 
@@ -751,11 +752,21 @@ export function createSecurityGuards(options: SecurityOptions = {}): Middleware 
         throw new RateLimitError(message, ctx.req, undefined, retryAfter, rateLimitMax, 0);
       }
       timestamps.push(now);
+      // Re-insert so Map order is least-recently-used first
+      rateLimitStore.delete(key);
       rateLimitStore.set(key, timestamps);
-      if (rateLimitStore.size > 1000) {
+      // Amortised pruning: a full scan at most once per window, plus an LRU cap, so many distinct
+      // hosts never make every request O(n).
+      if (rateLimitStore.size > 1000 && now - lastRateLimitPrune >= rateLimitWindow) {
+        lastRateLimitPrune = now;
         for (const [k, ts] of rateLimitStore) {
           if (ts.length === 0 || now - ts[ts.length - 1] >= rateLimitWindow) rateLimitStore.delete(k);
         }
+      }
+      while (rateLimitStore.size > 10000) {
+        const oldest = rateLimitStore.keys().next().value;
+        if (oldest === undefined) break;
+        rateLimitStore.delete(oldest);
       }
     }
 

@@ -88,7 +88,8 @@ describe('parseSSEStream', () => {
       'data: \uFEFFok\n\n'
     ]);
     const events = await collect(parseSSEStream(stream));
-    expect(events).toEqual([{ data: '\uFEFFok' }]);
+    // `retry:` in a block without data applies to the next event (EventSource spec, 1.9.0)
+    expect(events).toEqual([{ data: '\uFEFFok', retry: 100 }]);
   });
 
   it('enforces maxEventBytes before decoding and cancels reader on overflow', async () => {

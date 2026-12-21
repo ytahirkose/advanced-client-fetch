@@ -58,16 +58,33 @@ function createStreamAbortError(signal: AbortSignal): Error {
   );
 }
 
-function concatBytes(chunks: Uint8Array[], totalLength: number): Uint8Array {
-  if (chunks.length === 0 || totalLength === 0) return new Uint8Array(0);
-  if (chunks.length === 1) return chunks[0];
-  const merged = new Uint8Array(totalLength);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
+/**
+ * Growable byte buffer for the current line. Slices are copied (amortised O(n) with capacity
+ * doubling) instead of being kept as views: a view keeps its whole network chunk alive, so a
+ * server trickling 1-byte chunks could otherwise make a 1 MiB line cost hundreds of MiB.
+ */
+class LineBuffer {
+  private buf = new Uint8Array(0);
+  private len = 0;
+
+  push(bytes: Uint8Array): void {
+    const needed = this.len + bytes.byteLength;
+    if (needed > this.buf.byteLength) {
+      const grown = new Uint8Array(Math.max(needed, this.buf.byteLength * 2, 256));
+      grown.set(this.buf.subarray(0, this.len));
+      this.buf = grown;
+    }
+    this.buf.set(bytes, this.len);
+    this.len = needed;
   }
-  return merged;
+
+  /** Bytes of the current line; the buffer starts empty again afterwards. */
+  take(): Uint8Array {
+    const out = this.buf.subarray(0, this.len);
+    this.buf = new Uint8Array(0);
+    this.len = 0;
+    return out;
+  }
 }
 
 function stripLeadingBOM(bytes: Uint8Array): Uint8Array {
@@ -158,7 +175,7 @@ export async function* parseSSEStream(
   let finished = false;
   let isFirstLine = true;
   let skipNextLF = false;
-  let lineChunks: Uint8Array[] = [];
+  const lineBuffer = new LineBuffer();
   let lineBytes = 0;
   let lineIsComment = false;
   let eventBytes = 0;
@@ -174,7 +191,8 @@ export async function* parseSSEStream(
     eventBytes = 0;
     if (!hasData) {
       eventType = undefined;
-      retryMs = undefined;
+      // `retry:` takes effect even in a block without data (EventSource spec): keep it and report
+      // it on the next dispatched event.
       return { done: false };
     }
     const data = dataLines.join('\n');
@@ -206,10 +224,9 @@ export async function* parseSSEStream(
   };
 
   const processLine = (): { done: boolean; event?: SSEEvent } => {
-    let rawLine = concatBytes(lineChunks, lineBytes);
+    let rawLine = lineBuffer.take();
     const currentLineBytes = rawLine.byteLength;
     const wasComment = lineIsComment;
-    lineChunks = [];
     lineBytes = 0;
     lineIsComment = false;
 
@@ -314,7 +331,7 @@ export async function* parseSSEStream(
                 'size'
               );
             }
-            lineChunks.push(slice);
+            lineBuffer.push(slice);
             lineBytes = nextLineBytes;
           }
 
@@ -345,7 +362,7 @@ export async function* parseSSEStream(
             'size'
           );
         }
-        lineChunks.push(slice);
+        lineBuffer.push(slice);
         lineBytes = nextLineBytes;
       }
     }
@@ -393,13 +410,12 @@ export async function* parseNDJSONStream<T = unknown>(
   let finished = false;
   let isFirstLine = true;
   let skipNextLF = false;
-  let lineChunks: Uint8Array[] = [];
+  const lineBuffer = new LineBuffer();
   let lineBytes = 0;
   let eventCount = 0;
 
   const parseCurrentLine = (): { hasValue: boolean; value?: T } => {
-    let rawLine = concatBytes(lineChunks, lineBytes);
-    lineChunks = [];
+    let rawLine = lineBuffer.take();
     lineBytes = 0;
 
     if (isFirstLine) {
@@ -482,7 +498,7 @@ export async function* parseNDJSONStream<T = unknown>(
                 'size'
               );
             }
-            lineChunks.push(slice);
+            lineBuffer.push(slice);
             lineBytes = nextLineBytes;
           }
 
@@ -507,7 +523,7 @@ export async function* parseNDJSONStream<T = unknown>(
             'size'
           );
         }
-        lineChunks.push(slice);
+        lineBuffer.push(slice);
         lineBytes = nextLineBytes;
       }
     }

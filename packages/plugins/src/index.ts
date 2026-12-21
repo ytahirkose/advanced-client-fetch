@@ -42,6 +42,7 @@ export {
 // Rate limiting plugin
 export {
   rateLimit,
+  defaultRateLimitKey,
   type RateLimitPluginOptions,
 } from './rate-limit.js';
 

@@ -86,3 +86,29 @@ describe('presets (review 2026-12)', () => {
     expect(calls).toBe(2);
   });
 });
+
+describe('presets (second review pass)', () => {
+  it('B34: caller `plugins` are kept by every preset', async () => {
+    const mod = await import('../index');
+    for (const name of ['createNodeClient', 'createBrowserClient', 'createEdgeClient', 'createDenoClient', 'createBunClient'] as const) {
+      let ran = false;
+      const client = (mod as any)[name]({
+        plugins: [async (_ctx: any, next: any) => { ran = true; await next(); }],
+        transport: async () => new Response('ok')
+      });
+      await client.get('https://api.test/x');
+      expect(ran, name).toBe(true);
+    }
+  });
+
+  it('B33: createNodeClient does not cache responses without Cache-Control, and retries do not hang', async () => {
+    const mod = await import('../index');
+    let calls = 0;
+    const client = mod.createNodeClient({
+      retry: { retries: 2, minDelay: 1, maxDelay: 2 },
+      transport: async () => (++calls === 1 ? new Response('busy', { status: 503 }) : new Response(`n${calls}`, { headers: { 'content-type': 'text/plain' } }))
+    });
+    expect((await client.get('https://api.test/a')).data).toBe('n2');
+    expect((await client.get('https://api.test/a')).data).toBe('n3');
+  });
+});

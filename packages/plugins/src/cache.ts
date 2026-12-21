@@ -4,7 +4,9 @@
  */
 
 import {
+  getBodyKey,
   getContentType,
+  type Context,
   type Middleware,
   type CacheOptions,
   type CacheStorage
@@ -33,6 +35,81 @@ export interface CachePluginOptions extends CacheOptions {
   keyGenerator?: (request: Request) => string;
   /** Cache validation */
   validateResponse?: (response: Response) => boolean;
+  /**
+   * Largest response body (bytes) that is stored (default: 5 MiB). Bigger responses, and
+   * streaming responses (`text/event-stream`, NDJSON, `responseType: 'stream'`), pass through
+   * uncached so the cache never holds unbounded bodies in memory.
+   */
+  maxEntryBytes?: number;
+  /**
+   * Only store responses that carry explicit freshness information (`Cache-Control: max-age` /
+   * `s-maxage` or `Expires`). Default: false (responses without such headers are kept for
+   * `ttl`). The Node.js presets set this to `true` (since 1.9.0).
+   */
+  requireCacheHeaders?: boolean;
+}
+
+const DEFAULT_MAX_ENTRY_BYTES = 5 * 1024 * 1024;
+const STREAMING_CONTENT_TYPE = /text\/event-stream|application\/(?:x-)?ndjson|application\/jsonl/i;
+const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+/** Streaming responses are consumed incrementally and must never be buffered into a cache. */
+function isStreamingExchange(ctx: Context, response?: Response): boolean {
+  if (ctx.meta?.responseType === 'stream') return true;
+  const type = response?.headers.get('content-type') ?? ctx.req.headers.get('accept') ?? '';
+  return STREAMING_CONTENT_TYPE.test(type);
+}
+
+/** Request `Cache-Control: no-store` / `no-cache` (or `Pragma: no-cache`) skips cached entries. */
+function requestDirectives(request: Request): { noStore: boolean; noCache: boolean } {
+  const cc = (request.headers.get('cache-control') ?? '').toLowerCase();
+  const pragma = (request.headers.get('pragma') ?? '').toLowerCase();
+  const noStore = /(?:^|,)\s*no-store\b/.test(cc);
+  return { noStore, noCache: noStore || /(?:^|,)\s*(?:no-cache|max-age=0)\b/.test(cc) || pragma.includes('no-cache') };
+}
+
+function hasExplicitFreshness(response: Response): boolean {
+  const cc = response.headers.get('cache-control') ?? '';
+  return /(?:^|,)\s*(?:s-)?max-age=\d+/i.test(cc) || response.headers.has('expires');
+}
+
+/**
+ * Read a copy of the body (a tee branch) up to `maxBytes`; `undefined` when it is larger, when
+ * Content-Length already says so, or when reading fails. The caller's response is untouched.
+ */
+async function bufferForCache(response: Response, maxBytes: number): Promise<Response | undefined> {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) return undefined;
+  const copy = response.clone();
+  const headers = new Headers(response.headers);
+  if (!copy.body) {
+    return new Response(null, { status: response.status, statusText: response.statusText, headers });
+  }
+  const reader = copy.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        reader.cancel().catch(() => {});
+        return undefined;
+      }
+      chunks.push(value);
+    }
+  } catch {
+    reader.cancel().catch(() => {});
+    return undefined;
+  }
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new Response(body, { status: response.status, statusText: response.statusText, headers });
 }
 
 /**
@@ -64,13 +141,6 @@ export class MemoryCacheStorage implements CacheStorage {
         this.cache.delete(key);
       }
     }
-
-    if (this.cache.size > this.maxSize) {
-      const entries = Array.from(this.cache.entries());
-      entries.sort((a, b) => a[1].expires - b[1].expires);
-      const toRemove = entries.slice(0, this.cache.size - this.maxSize);
-      toRemove.forEach(([key]) => this.cache.delete(key));
-    }
   }
 
   async get(key: string): Promise<Response | undefined> {
@@ -82,16 +152,23 @@ export class MemoryCacheStorage implements CacheStorage {
       return undefined;
     }
 
+    // LRU: move to the most-recently-used end
+    this.cache.delete(key);
+    this.cache.set(key, entry);
     return entry.response;
   }
 
   async set(key: string, response: Response, ttl: number = 300000): Promise<void> {
     this.ensureCleanup();
     const expires = performance.now() + ttl;
+    this.cache.delete(key);
     this.cache.set(key, { response, expires });
 
-    if (this.cache.size > this.maxSize * 0.8) {
-      this.cleanup();
+    // Evict least-recently-used entries (Map keeps insertion order): O(1) per insert
+    while (this.cache.size > this.maxSize) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest === undefined) break;
+      this.cache.delete(oldest);
     }
   }
 
@@ -179,10 +256,33 @@ function isBypassed(meta: Record<string, any> | undefined): boolean {
 class VaryIndex {
   private names = new Map<string, string[]>();
 
+  private variants = new Map<string, Set<string>>();
+
   keyFor(baseKey: string, request: Request): string {
     const names = this.names.get(baseKey);
     if (!names || names.length === 0) return baseKey;
     return `${baseKey}|vary:${names.map((n) => `${n}=${request.headers.get(n) ?? ''}`).join('&')}`;
+  }
+
+  /** Remember a stored key of `baseKey` so that every variant can be invalidated later. */
+  track(baseKey: string, key: string): void {
+    let set = this.variants.get(baseKey);
+    if (!set) {
+      set = new Set();
+      this.variants.set(baseKey, set);
+      if (this.variants.size > 5000) {
+        const oldest = this.variants.keys().next().value;
+        if (oldest !== undefined) this.variants.delete(oldest);
+      }
+    }
+    if (set.size < 100) set.add(key);
+  }
+
+  /** All stored keys of `baseKey` (the base key included); forgets them. */
+  take(baseKey: string): string[] {
+    const keys = [baseKey, ...(this.variants.get(baseKey) ?? [])];
+    this.variants.delete(baseKey);
+    return keys;
   }
 
   /** Returns false when the response must not be cached (Vary: *) */
@@ -206,12 +306,24 @@ class VaryIndex {
 /**
  * Create cache middleware.
  *
- * - Only GET is cached by default (`cacheOnlyGET`).
+ * - Only GET is cached by default (`cacheOnlyGET`); other methods are keyed with their body.
  * - Requests with `Authorization`/`Cookie` headers are not cached unless `cacheAuthenticated`.
- * - `Vary: *` responses are never stored; other `Vary` headers create per-variant entries.
+ * - Responses with `Set-Cookie`, `Cache-Control: no-store | private`, `Vary: *`, streaming content
+ *   types or bodies above `maxEntryBytes` are never stored; other `Vary` headers create
+ *   per-variant entries.
+ * - Request `Cache-Control: no-cache` skips the stored entry (a fresh response may be stored),
+ *   `no-store` bypasses the cache completely.
+ * - A successful POST/PUT/PATCH/DELETE invalidates the stored GET entries of the same URL.
  * - `RequestOptions.cache === false` (`ctx.meta.cache`) bypasses the cache for one request.
  */
 export function cache(options: CachePluginOptions = {}): Middleware {
+  return createCacheMiddleware(options);
+}
+
+function createCacheMiddleware(
+  options: CachePluginOptions,
+  ttlCalculator?: (response: Response) => number
+): Middleware {
   const {
     enabled = true,
     ttl = 300000,
@@ -219,38 +331,70 @@ export function cache(options: CachePluginOptions = {}): Middleware {
     cacheOnlyGET = true,
     cacheAuthenticated = false,
     keyGenerator = createCacheKeyGenerator(),
-    validateResponse = defaultValidateResponse
-  } = options as any;
+    validateResponse = defaultValidateResponse,
+    maxEntryBytes = DEFAULT_MAX_ENTRY_BYTES,
+    requireCacheHeaders = false
+  } = options as CachePluginOptions & { storage?: CacheStorage };
 
   if (!enabled) {
     return async (_ctx, next) => next();
   }
 
   const varyIndex = new VaryIndex();
+  const maxBytes = Number.isFinite(maxEntryBytes) && maxEntryBytes >= 0 ? maxEntryBytes : DEFAULT_MAX_ENTRY_BYTES;
+
+  const invalidate = async (request: Request): Promise<void> => {
+    let baseKey: string;
+    try {
+      baseKey = keyGenerator(new Request(request.url, { headers: request.headers }));
+    } catch {
+      return;
+    }
+    for (const key of varyIndex.take(baseKey)) {
+      await storage.delete(key);
+    }
+  };
 
   return async (ctx, next) => {
     const request = ctx.req;
+    const method = request.method.toUpperCase();
 
-    if (cacheOnlyGET && request.method !== 'GET') {
-      return next();
+    if ((cacheOnlyGET && method !== 'GET') || isBypassed(ctx.meta)) {
+      await next();
+      const res = ctx.res ?? ctx.response;
+      // RFC 9111 §4.4: a successful unsafe request invalidates stored responses for its URL
+      if (UNSAFE_METHODS.has(method) && res && res.status >= 200 && res.status < 400) {
+        await invalidate(request);
+      }
+      return;
     }
+    const directives = requestDirectives(request);
     if (
+      directives.noStore ||
       isRangeRequest(request) ||
-      isBypassed(ctx.meta) ||
+      isStreamingExchange(ctx) ||
       (!cacheAuthenticated && isAuthenticatedRequest(request))
     ) {
       return next();
     }
 
-    const baseKey = keyGenerator(request);
-    const cacheKey = varyIndex.keyFor(baseKey, request);
-    const cachedResponse = await storage.get(cacheKey);
-    if (cachedResponse) {
-      const cloned = cachedResponse.clone();
-      ctx.res = cloned;
-      ctx.response = cloned;
-      ctx.meta.cacheHit = true;
-      return;
+    let baseKey = keyGenerator(request);
+    if (method !== 'GET' && method !== 'HEAD' && request.body) {
+      // Non-GET caching (cacheOnlyGET: false) must never answer one body with another's response;
+      // unknown/stream bodies are never cached.
+      const bodyKey = getBodyKey(request);
+      if (!bodyKey) return next();
+      baseKey = `${baseKey}|body:${bodyKey}`;
+    }
+    if (!directives.noCache) {
+      const cachedResponse = await storage.get(varyIndex.keyFor(baseKey, request));
+      if (cachedResponse) {
+        const cloned = cachedResponse.clone();
+        ctx.res = cloned;
+        ctx.response = cloned;
+        ctx.meta.cacheHit = true;
+        return;
+      }
     }
 
     ctx.meta.cacheHit = false;
@@ -260,17 +404,24 @@ export function cache(options: CachePluginOptions = {}): Middleware {
     const res = ctx.res ?? ctx.response;
     if (!res) return;
 
-    if (!isStorableStatus(res) || !validateResponse(res)) {
+    if (!isStorableStatus(res) || !validateResponse(res) || res.headers.has('set-cookie')) {
       return;
     }
+    if (isStreamingExchange(ctx, res)) return;
+    if (requireCacheHeaders && !ttlCalculator && !hasExplicitFreshness(res)) return;
 
     if (!varyIndex.record(baseKey, res)) {
       return;
     }
 
-    const responseTTL = calculateTTL(res, ttl);
+    const responseTTL = ttlCalculator ? ttlCalculator(res) : calculateTTL(res, ttl);
     if (responseTTL > 0) {
-      await storage.set(varyIndex.keyFor(baseKey, request), res.clone(), responseTTL);
+      const copy = await bufferForCache(res, maxBytes);
+      if (copy) {
+        const key = varyIndex.keyFor(baseKey, request);
+        varyIndex.track(baseKey, key);
+        await storage.set(key, copy, responseTTL);
+      }
     }
 
     ctx.meta.cacheHit = false;
@@ -351,7 +502,8 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
     cacheAuthenticated = false,
     revalidate,
     keyGenerator,
-    validateResponse
+    validateResponse,
+    maxEntryBytes = DEFAULT_MAX_ENTRY_BYTES
   } = options;
 
   if (!enabled) {
@@ -365,28 +517,48 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
   const userValidate = validateResponse;
   const isCacheable = (response: Response): boolean => {
     if (!isStorableStatus(response) || hasVaryWildcard(response)) return false;
+    if (response.headers.has('set-cookie')) return false;
+    if (STREAMING_CONTENT_TYPE.test(response.headers.get('content-type') ?? '')) return false;
     if (userValidate) return userValidate(response);
     const cc = response.headers.get('cache-control') ?? '';
     return !/(no-store|private|no-cache)/i.test(cc) && calculateTTL(response, ttl) > 0;
   };
   /** Freshness of a stored response: the plugin `ttl`, shortened by `max-age` / `s-maxage`. */
   const freshnessOf = (response: Response) => Math.min(ttl, calculateTTL(response, ttl));
-  const store = async (baseKey: string, req: Request, response: Response): Promise<Response> => {
+  /** Store a bounded copy; the caller keeps its own (unbuffered) response. */
+  const store = async (baseKey: string, req: Request, response: Response): Promise<void> => {
+    const copy = await bufferForCache(response, maxEntryBytes);
+    if (!copy) return;
     varyIndex.record(baseKey, response);
-    const stamped = stampResponseWithTimestamp(response, Date.now(), freshnessOf(response));
-    await storage.set(varyIndex.keyFor(baseKey, req), stamped.clone(), totalTtl);
-    return stamped;
+    const stamped = stampResponseWithTimestamp(copy, Date.now(), freshnessOf(response));
+    const key = varyIndex.keyFor(baseKey, req);
+    varyIndex.track(baseKey, key);
+    await storage.set(key, stamped, totalTtl);
   };
 
   return async (ctx, next) => {
     const request = ctx.req;
 
-    if (request.method !== 'GET') {
-      return next();
+    const method = request.method.toUpperCase();
+    if (method !== 'GET' || isBypassed(ctx.meta)) {
+      await next();
+      const res = ctx.res ?? ctx.response;
+      if (UNSAFE_METHODS.has(method) && res && res.status >= 200 && res.status < 400) {
+        try {
+          for (const key of varyIndex.take(keyGen(new Request(request.url, { headers: request.headers })))) {
+            await storage.delete(key);
+          }
+        } catch {
+          // ignore invalid URLs
+        }
+      }
+      return;
     }
+    const directives = requestDirectives(request);
     if (
+      directives.noStore ||
       isRangeRequest(request) ||
-      isBypassed(ctx.meta) ||
+      isStreamingExchange(ctx) ||
       (!cacheAuthenticated && isAuthenticatedRequest(request))
     ) {
       return next();
@@ -394,7 +566,7 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
 
     const baseKey = keyGen(request);
     const cacheKey = varyIndex.keyFor(baseKey, request);
-    const cachedResponse = await storage.get(cacheKey);
+    const cachedResponse = directives.noCache ? undefined : await storage.get(cacheKey);
 
     if (cachedResponse) {
       const tsHeader = cachedResponse.headers.get('x-cache-timestamp');
@@ -423,13 +595,22 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
             // Defer until the foreground request has finished reading the context, then send
             // the revalidation through the remaining middleware chain + transport (so custom
             // transports, SSRF guards and auth middleware placed after this plugin still apply).
+            // It runs on a forked context with its own signal: the foreground request's context
+            // (still used by outer middleware) and its finished signal are never touched.
             return new Promise<Response | undefined>((resolve, reject) => {
               setTimeout(() => {
-                ctx.req = reqCopy;
-                ctx.request = reqCopy;
-                ctx.res = undefined;
-                ctx.response = undefined;
-                next().then(() => resolve(ctx.res ?? ctx.response), reject);
+                const background: Context = {
+                  ...ctx,
+                  req: reqCopy,
+                  request: reqCopy,
+                  res: undefined,
+                  response: undefined,
+                  error: undefined,
+                  signal: new AbortController().signal,
+                  meta: { ...ctx.meta, staleWhileRevalidate: false, revalidation: true },
+                  state: { ...ctx.state }
+                };
+                next(background).then(() => resolve(background.res ?? background.response), reject);
               }, 0);
             });
           };
@@ -438,6 +619,7 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
               const newResponse = await fetchFresh();
               if (newResponse && isCacheable(newResponse)) {
                 await store(baseKey, reqCopy, newResponse);
+                newResponse.body?.cancel().catch(() => {});
               } else {
                 await newResponse?.body?.cancel().catch(() => {});
               }
@@ -460,10 +642,8 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
     const res = ctx.res ?? ctx.response;
     if (!res) return;
 
-    if (isCacheable(res)) {
-      const responseWithTimestamp = await store(baseKey, request, res);
-      ctx.res = responseWithTimestamp;
-      ctx.response = responseWithTimestamp;
+    if (isCacheable(res) && !isStreamingExchange(ctx, res)) {
+      await store(baseKey, request, res);
     }
 
     ctx.meta.cacheHit = false;
@@ -503,52 +683,13 @@ export function cacheByContentType(
 }
 
 /**
- * Create cache middleware with custom TTL per response
+ * Create cache middleware with a custom TTL per response. Same storage rules as {@link cache}
+ * (`no-store`, `private`, `Vary`, `Set-Cookie`, size limits, `keyGenerator`, `enabled`); the TTL
+ * comes from `ttlCalculator` instead of `Cache-Control`.
  */
 export function cacheWithCustomTTL(
   ttlCalculator: (response: Response) => number,
   options: Omit<CachePluginOptions, 'ttl'> = {}
 ): Middleware {
-  const storage = (options as any).storage ?? new MemoryCacheStorage();
-  const keyGen = createCacheKeyGenerator();
-
-  return async (ctx, next) => {
-    const request = ctx.req;
-
-    if (request.method !== 'GET') {
-      return next();
-    }
-    if (
-      isRangeRequest(request) ||
-      isBypassed(ctx.meta) ||
-      (!(options as CachePluginOptions).cacheAuthenticated && isAuthenticatedRequest(request))
-    ) {
-      return next();
-    }
-
-    const cacheKey = keyGen(request);
-    const cachedResponse = await storage.get(cacheKey);
-
-    if (cachedResponse) {
-      const cloned = cachedResponse.clone();
-      ctx.res = cloned;
-      ctx.response = cloned;
-      ctx.meta.cacheHit = true;
-      return;
-    }
-
-    await next();
-
-    const res = ctx.res ?? ctx.response;
-    if (!res) return;
-
-    if (isStorableStatus(res) && !hasVaryWildcard(res)) {
-      const customTtl = ttlCalculator(res);
-      if (customTtl > 0) {
-        await storage.set(cacheKey, res.clone(), customTtl);
-      }
-    }
-
-    ctx.meta.cacheHit = false;
-  };
+  return createCacheMiddleware(options, ttlCalculator);
 }

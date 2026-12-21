@@ -176,3 +176,182 @@ describe('stream abort with timeout plugins (second review pass)', () => {
     });
   }
 });
+
+import { circuitBreaker, cacheWithSWR } from '../index';
+import { CircuitBreakerError } from '@advanced-client-fetch/core';
+
+describe('circuitBreaker (second review pass)', () => {
+  it('B7: opens under a burst of concurrent failures', async () => {
+    let calls = 0;
+    const states: string[] = [];
+    const client = createClient({
+      plugins: [
+        circuitBreaker({
+          failureThreshold: 3,
+          window: 10_000,
+          resetTimeout: 10_000,
+          onStateChange: (_k, s) => states.push(s)
+        })
+      ],
+      transport: async () => {
+        calls++;
+        await new Promise((r) => setTimeout(r, 5));
+        return new Response('down', { status: 503 });
+      }
+    });
+    await Promise.allSettled(Array.from({ length: 20 }, () => client.get('https://api.test/x')));
+    expect(states).toContain('open');
+    await expect(client.get('https://api.test/x')).rejects.toBeInstanceOf(CircuitBreakerError);
+    expect(calls).toBe(20);
+  });
+});
+
+import { cacheWithCustomTTL, rateLimit, MemoryDedupeStorage } from '../index';
+import { RateLimitError } from '@advanced-client-fetch/core';
+
+describe('cache (second review pass)', () => {
+  it('B8: SWR revalidation never touches the foreground context', async () => {
+    let version = 0;
+    const client = createClient({
+      plugins: [
+        async (_ctx, next) => {
+          await next();
+          await new Promise((r) => setTimeout(r, 5));
+        },
+        cacheWithSWR({ ttl: 1, staleTtl: 10_000 })
+      ],
+      transport: async () => {
+        version++;
+        if (version > 1) await new Promise((r) => setTimeout(r, 30));
+        return new Response(`v${version}`, { headers: { 'content-type': 'text/plain' } });
+      }
+    });
+    expect((await client.get('https://api.test/swr')).data).toBe('v1');
+    await new Promise((r) => setTimeout(r, 5));
+    const stale = await client.get('https://api.test/swr');
+    expect(stale.data).toBe('v1');
+    await new Promise((r) => setTimeout(r, 60));
+    expect(version).toBe(2);
+  });
+
+  it('B33: a successful write invalidates cached GETs of the same URL', async () => {
+    const items = ['a'];
+    const client = createClient({
+      plugins: [cache({ ttl: 60_000 })],
+      transport: async (req) => {
+        if (req.method === 'POST') {
+          items.push('b');
+          return new Response(null, { status: 201 });
+        }
+        return json(items);
+      }
+    });
+    expect((await client.get('https://api.test/todos')).data).toEqual(['a']);
+    await client.post('https://api.test/todos', { t: 'b' });
+    expect((await client.get('https://api.test/todos')).data).toEqual(['a', 'b']);
+  });
+
+  it('B33: requireCacheHeaders only stores responses with explicit freshness', async () => {
+    let calls = 0;
+    const client = createClient({
+      plugins: [cache({ requireCacheHeaders: true })],
+      transport: async (req) => {
+        calls++;
+        return req.url.endsWith('/fresh')
+          ? json({ n: calls }, { headers: { 'cache-control': 'max-age=60' } })
+          : json({ n: calls });
+      }
+    });
+    await client.get('https://api.test/plain');
+    await client.get('https://api.test/plain');
+    expect(calls).toBe(2);
+    await client.get('https://api.test/fresh');
+    await client.get('https://api.test/fresh');
+    expect(calls).toBe(3);
+  });
+
+  it('B36: Set-Cookie responses are not stored; request no-store/no-cache skip the cache; POST keys include the body', async () => {
+    let calls = 0;
+    const client = createClient({
+      plugins: [cache({ ttl: 60_000 })],
+      transport: async (req) => {
+        calls++;
+        return req.url.endsWith('/login') ? json({ calls }, { headers: { 'set-cookie': 'sid=1' } }) : json({ calls });
+      }
+    });
+    await client.get('https://api.test/login');
+    await client.get('https://api.test/login');
+    expect(calls).toBe(2);
+    await client.get('https://api.test/data');
+    await client.get('https://api.test/data', { headers: { 'cache-control': 'no-cache' } });
+    expect(calls).toBe(4);
+    await client.get('https://api.test/data', { headers: { 'cache-control': 'no-store' } });
+    expect(calls).toBe(5);
+
+    const echo = createClient({
+      plugins: [cache({ ttl: 60_000, cacheOnlyGET: false })],
+      transport: async (req) => json({ got: await req.text() })
+    });
+    expect((await echo.post('https://api.test/q', 'one', { headers: { 'content-type': 'text/plain' } })).data).toEqual({ got: 'one' });
+    expect((await echo.post('https://api.test/q', 'two', { headers: { 'content-type': 'text/plain' } })).data).toEqual({ got: 'two' });
+  });
+
+  it('B5: streaming and oversized responses are never stored', async () => {
+    let calls = 0;
+    const client = createClient({
+      plugins: [cache({ ttl: 60_000, maxEntryBytes: 10 })],
+      transport: async (req) => {
+        calls++;
+        if (req.url.endsWith('/big')) return new Response('x'.repeat(100), { headers: { 'content-type': 'text/plain' } });
+        return new Response('data: a\n\n', { headers: { 'content-type': 'text/event-stream' } });
+      }
+    });
+    await client.get('https://api.test/big');
+    await client.get('https://api.test/big');
+    expect(calls).toBe(2);
+    for await (const _ of client.sse('https://api.test/sse')) void _;
+    for await (const _ of client.sse('https://api.test/sse')) void _;
+    expect(calls).toBe(4);
+  });
+
+  it('B35: cacheWithCustomTTL honours no-store, private and Vary', async () => {
+    let calls = 0;
+    const client = createClient({
+      plugins: [cacheWithCustomTTL(() => 60_000)],
+      transport: async (req) => {
+        calls++;
+        if (req.url.endsWith('/nostore')) return json({ calls }, { headers: { 'cache-control': 'no-store' } });
+        if (req.url.endsWith('/private')) return json({ calls }, { headers: { 'cache-control': 'private' } });
+        return json({ lang: req.headers.get('accept-language') }, { headers: { vary: 'Accept-Language' } });
+      }
+    });
+    await client.get('https://api.test/nostore');
+    await client.get('https://api.test/nostore');
+    await client.get('https://api.test/private');
+    await client.get('https://api.test/private');
+    expect(calls).toBe(4);
+    await client.get('https://api.test/v', { headers: { 'accept-language': 'en' } });
+    const tr = await client.get('https://api.test/v', { headers: { 'accept-language': 'tr' } });
+    expect(tr.data).toEqual({ lang: 'tr' });
+  });
+
+  it('B37: dedupe storage is bounded', async () => {
+    const storage = new MemoryDedupeStorage(60_000, 3);
+    for (let i = 0; i < 10; i++) await storage.set(`k${i}`, { response: new Response('x'), timestamp: Date.now() });
+    expect(storage.stats().totalEntries).toBe(3);
+    storage.destroy();
+  });
+});
+
+describe('rateLimit (second review pass)', () => {
+  it('B40: the default key is the origin (query strings do not create new budgets)', async () => {
+    const client = createClient({
+      plugins: [rateLimit({ requests: 2, window: 60_000 })],
+      transport: async () => new Response('ok')
+    });
+    await client.get('https://api.test/s?q=1');
+    await client.get('https://api.test/s?q=2');
+    await expect(client.get('https://api.test/s?q=3')).rejects.toBeInstanceOf(RateLimitError);
+    await expect(client.get('https://other.test/s')).resolves.toBeDefined();
+  });
+});

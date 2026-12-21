@@ -139,7 +139,14 @@ export class MemoryDedupeStorage implements DedupeStorage {
   private hits = 0;
   private pending = 0;
 
-  constructor(private readonly maxEntryAge: number = 300000) {}
+  /**
+   * @param maxEntryAge Entries older than this (ms) are dropped (default: 300000)
+   * @param maxEntries Maximum stored completed responses; the oldest is evicted (default: 1000)
+   */
+  constructor(
+    private readonly maxEntryAge: number = 300000,
+    private readonly maxEntries: number = 1000
+  ) {}
 
   private ensureCleanup(): void {
     if (this.cleanupInterval !== null) return;
@@ -174,7 +181,13 @@ export class MemoryDedupeStorage implements DedupeStorage {
 
   async set(key: string, entry: DedupeEntry): Promise<void> {
     this.ensureCleanup();
+    this.storage.delete(key);
     this.storage.set(key, entry);
+    while (this.storage.size > Math.max(1, this.maxEntries)) {
+      const oldest = this.storage.keys().next().value;
+      if (oldest === undefined) break;
+      this.storage.delete(oldest);
+    }
   }
 
   async delete(key: string): Promise<void> {
@@ -221,7 +234,7 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
     methods = SAFE_METHODS,
     keyGenerator = defaultDedupeKeyGenerator,
     onDedupe,
-    storage = new MemoryDedupeStorage(),
+    storage = new MemoryDedupeStorage(maxAge > 0 ? maxAge : undefined),
     enabled = true
   } = options;
 

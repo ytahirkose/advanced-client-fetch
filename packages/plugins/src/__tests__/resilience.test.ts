@@ -341,7 +341,7 @@ describe('@advanced-client-fetch/plugins resilience & SWR', () => {
       await clientA.get('/items');
       await clientA.get('/items');
       await expect(clientA.get('/items')).rejects.toThrow(/Rate limit exceeded/);
-      expect(onLimitReached).toHaveBeenCalledWith('https://api.example.com/items', 2);
+      expect(onLimitReached).toHaveBeenCalledWith('https://api.example.com', 2); // default key: origin (1.9.0)
 
       // Independent middleware instance is NOT affected
       await expect(clientB.get('/items')).resolves.toMatchObject({ status: 200 });
@@ -349,7 +349,8 @@ describe('@advanced-client-fetch/plugins resilience & SWR', () => {
       // Test opportunistic pruning with small maxEntries
       const clientPrune = createClient({
         baseURL: 'https://api.example.com',
-        plugins: [rateLimit({ requests: 1, window: 500, maxEntries: 2 })],
+        // per-URL keys (the pre-1.9.0 default) to exercise pruning across several keys
+        plugins: [rateLimit({ requests: 1, window: 500, maxEntries: 2, keyGenerator: (req) => req.url })],
         transport: async () => new Response('ok')
       });
 

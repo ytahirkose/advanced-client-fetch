@@ -150,8 +150,20 @@ export function createSafeLookup(options: SafeLookupOptions = {}): SafeLookup {
       throw new TypeError('createSafeLookup: callback must be a function');
     }
     const wantAll = lookupOptions.all === true;
+    /** A throwing `isAllowed` policy blocks the address instead of crashing the process. */
+    const safeIsAllowed = (address: string, family: number, host: string): boolean => {
+      try {
+        return Boolean(isAllowed!(address, family, host));
+      } catch {
+        return false;
+      }
+    };
 
+    // The callback must run exactly once, even if it throws or the lookup misbehaves
+    let settled = false;
     const finish = (error: NodeLikeError | null, addresses?: LookupAddress[]) => {
+      if (settled) return;
+      settled = true;
       if (error) {
         callback(error);
         return;
@@ -168,7 +180,7 @@ export function createSafeLookup(options: SafeLookupOptions = {}): SafeLookup {
           typeof address !== 'string' ||
           !isIPAddress(address) ||
           isDisallowedAddress(address, { allowPrivateIPs, allowLocalhost }) ||
-          (isAllowed !== undefined && !isAllowed(address, family, hostname));
+          (isAllowed !== undefined && !safeIsAllowed(address, family, hostname));
         if (blocked) {
           try {
             onBlocked?.({ hostname, address: String(address), family });
@@ -198,6 +210,9 @@ export function createSafeLookup(options: SafeLookupOptions = {}): SafeLookup {
           finish(error, addresses);
         });
       } catch (error) {
+        // An exception thrown by the caller's own callback is not a lookup failure: rethrow it
+        // instead of invoking the callback a second time.
+        if (settled) throw error;
         finish(error as NodeLikeError);
       }
     };

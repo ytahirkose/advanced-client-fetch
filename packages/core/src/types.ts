@@ -421,7 +421,7 @@ export interface CacheOptions {
   key?: (request: Request) => string;
   /** Cache storage implementation */
   storage?: CacheStorage;
-  /** Respect cache headers */
+  /** @deprecated No effect: `Cache-Control` / `Vary` response headers are always respected. */
   respectHeaders?: boolean;
   /** Stale-while-revalidate support */
   staleWhileRevalidate?: boolean;

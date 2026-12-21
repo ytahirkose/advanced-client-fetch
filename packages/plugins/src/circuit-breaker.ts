@@ -96,6 +96,10 @@ export function circuitBreaker(options: CircuitBreakerPluginOptions): Middleware
     failureTime: number,
     isProbe: boolean
   ): void => {
+    // Concurrent requests that started while no circuit was stored each built their own entry:
+    // always count failures on the stored one, otherwise a burst never reaches the threshold.
+    const stored = storage.get(key);
+    if (stored && stored !== info) info = stored;
     info.lastFailureTime = failureTime;
     info.failureTimestamps = info.failureTimestamps.filter((t) => failureTime - t <= window);
     info.failureTimestamps.push(failureTime);
