@@ -510,6 +510,13 @@ export interface SecurityOptions {
    * Example (Node): `resolveHost: async (h) => (await dns.promises.lookup(h, { all: true })).map(a => a.address)`
    */
   resolveHost?: (hostname: string) => Promise<string[]>;
+  /**
+   * Request headers removed when a redirect goes to another origin (case-insensitive).
+   * Default: `DEFAULT_SENSITIVE_HEADERS` (`authorization`, `cookie`, `proxy-authorization`,
+   * `x-api-key`, `api-key`, `x-auth-token`, `x-access-token`, `x-goog-api-key`, `x-csrf-token`,
+   * `x-xsrf-token`). Add your own credential headers here.
+   */
+  sensitiveHeaders?: string[];
 }
 
 export interface SafeClientOptions extends ClientOptions, SecurityOptions {

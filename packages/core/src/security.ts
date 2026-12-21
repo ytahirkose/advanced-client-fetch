@@ -13,7 +13,13 @@ import type {
 } from './types';
 import { createClient } from './client';
 import { SecurityError, RateLimitError } from './errors';
-import { cloneRequest, getRequestSize, registerRequestBody } from './utils';
+import {
+  cloneRequest,
+  getRegisteredRequestBody,
+  getRequestSize,
+  isReadableStream,
+  registerRequestBody
+} from './utils';
 
 export type { SecurityOptions, SecurityViolation, SafeClientOptions };
 
@@ -350,7 +356,22 @@ export function blockDangerousHeaders(headers: Headers): Headers {
 }
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-const CROSS_ORIGIN_STRIP_HEADERS = ['authorization', 'cookie', 'proxy-authorization'];
+/**
+ * Headers removed when a redirect leaves the original origin (credentials and API keys).
+ * Override with `SecurityOptions.sensitiveHeaders`.
+ */
+export const DEFAULT_SENSITIVE_HEADERS: readonly string[] = Object.freeze([
+  'authorization',
+  'cookie',
+  'proxy-authorization',
+  'x-api-key',
+  'api-key',
+  'x-auth-token',
+  'x-access-token',
+  'x-goog-api-key',
+  'x-csrf-token',
+  'x-xsrf-token'
+]);
 
 function isIPLiteral(hostname: string): boolean {
   const normalized = normalizeHostname(hostname);
@@ -450,8 +471,17 @@ export function createSSRFProtection(options: SecurityOptions = {}): Middleware 
     }
 
     let currentReq = initialReq;
-    const replaySource = currentReq.body !== null ? currentReq.clone() : undefined;
+    // Body to replay on 307/308. A body registered by the client (string, binary, Blob, FormData,
+    // URLSearchParams) is reused as-is; a streamed body is never tee'd (that would buffer the
+    // whole upload in memory) and cannot be replayed. Unregistered bodies fall back to a tee.
+    const registeredBody = currentReq.body !== null ? getRegisteredRequestBody(currentReq) : undefined;
+    const streamedBody = registeredBody !== undefined && isReadableStream(registeredBody);
+    const replaySource =
+      currentReq.body !== null && registeredBody === undefined ? currentReq.clone() : undefined;
     let cachedBodyBuffer: ArrayBuffer | undefined;
+    const sensitiveHeaders = (options.sensitiveHeaders ?? DEFAULT_SENSITIVE_HEADERS).map((h) =>
+      h.toLowerCase()
+    );
 
     if (currentReq.redirect !== 'manual') {
       currentReq = cloneRequest(currentReq, { redirect: 'manual' });
@@ -504,7 +534,11 @@ export function createSSRFProtection(options: SecurityOptions = {}): Middleware 
 
         let nextUrl: string;
         try {
-          nextUrl = new URL(location, currentReq.url).toString();
+          const parsedNext = new URL(location, currentReq.url);
+          if (parsedNext.username || parsedNext.password) {
+            throw new TypeError('credentials in redirect location');
+          }
+          nextUrl = parsedNext.toString();
         } catch {
           await res.body?.cancel().catch(() => {});
           throw reportViolation(options, {
@@ -544,7 +578,7 @@ export function createSSRFProtection(options: SecurityOptions = {}): Middleware 
         const isCrossOrigin = new URL(currentReq.url).origin !== new URL(nextUrl).origin;
         const nextHeaders = new Headers(currentReq.headers);
         if (isCrossOrigin) {
-          for (const headerName of CROSS_ORIGIN_STRIP_HEADERS) {
+          for (const headerName of sensitiveHeaders) {
             nextHeaders.delete(headerName);
           }
         }
@@ -554,8 +588,17 @@ export function createSSRFProtection(options: SecurityOptions = {}): Middleware 
           releaseReplaySource();
         }
 
-        let nextBody: ArrayBuffer | undefined;
-        if (preserveBody && replaySource) {
+        let nextBody: BodyInit | undefined;
+        if (preserveBody && streamedBody) {
+          throw reportViolation(options, {
+            type: 'redirect',
+            message: `SSRF protection: cannot follow a ${res.status} redirect with a streamed request body (it cannot be replayed)`,
+            url: currentReq.url
+          });
+        }
+        if (preserveBody && registeredBody !== undefined) {
+          nextBody = registeredBody as BodyInit;
+        } else if (preserveBody && replaySource) {
           if (cachedBodyBuffer === undefined) {
             cachedBodyBuffer = await replaySource.arrayBuffer();
           }
@@ -764,6 +807,7 @@ export function createSafeClient(options: SafeClientOptions = {}): Client {
     onSecurityViolation,
     customValidators,
     resolveHost,
+    sensitiveHeaders,
     security,
     plugins = [],
     ...clientOptions
@@ -789,6 +833,7 @@ export function createSafeClient(options: SafeClientOptions = {}): Client {
     ...(onSecurityViolation !== undefined ? { onSecurityViolation } : {}),
     ...(customValidators !== undefined ? { customValidators } : {}),
     ...(resolveHost !== undefined ? { resolveHost } : {}),
+    ...(sensitiveHeaders !== undefined ? { sensitiveHeaders } : {}),
     ...security
   };
 

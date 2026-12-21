@@ -228,6 +228,49 @@ function normalizeCookieDomain(domain: string): string {
 }
 
 /**
+ * Multi-label public suffixes and shared-hosting domains under which a `Domain` cookie would reach
+ * unrelated sites. A small, conservative built-in list (no full Public Suffix List is bundled to
+ * keep the package small); single-label domains (`com`, `localhost`) are always treated as public.
+ * Pass `isPublicSuffix` to `new MemoryCookieJar({ isPublicSuffix })` to plug in a full PSL.
+ */
+const KNOWN_PUBLIC_SUFFIXES = new Set([
+  'co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'ltd.uk', 'plc.uk', 'me.uk', 'net.uk',
+  'com.au', 'net.au', 'org.au', 'edu.au', 'gov.au',
+  'co.jp', 'ne.jp', 'or.jp', 'ac.jp', 'go.jp',
+  'co.nz', 'org.nz', 'co.za', 'co.in', 'co.kr', 'or.kr', 'co.il', 'co.id',
+  'com.br', 'com.cn', 'com.tr', 'org.tr', 'net.tr', 'gov.tr', 'edu.tr', 'com.mx', 'com.ar',
+  'com.tw', 'com.hk', 'com.sg', 'com.my', 'com.ua', 'com.pl', 'com.es',
+  'github.io', 'gitlab.io', 'herokuapp.com', 'vercel.app', 'netlify.app', 'pages.dev',
+  'workers.dev', 'appspot.com', 'web.app', 'firebaseapp.com', 'blogspot.com', 'cloudfront.net',
+  'amazonaws.com', 's3.amazonaws.com', 'azurewebsites.net', 'onrender.com', 'fly.dev',
+  'glitch.me', 'ngrok.io', 'ngrok-free.app', 'netlify.com', 'surge.sh', 'deno.dev', 'repl.co'
+]);
+
+function isIPHost(host: string): boolean {
+  // WHATWG URL hostnames: IPv4 is canonical dotted-decimal, IPv6 is bracketed
+  return host.startsWith('[') || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host);
+}
+
+/** Cookie strings must not contain control characters (header injection, RFC 6265 §4.1.1). */
+// eslint-disable-next-line no-control-regex
+const COOKIE_CTL = /[\u0000-\u0008\u000a-\u001f\u007f]/;
+
+export interface MemoryCookieJarOptions {
+  /**
+   * Return `true` for public suffixes (e.g. from a Public Suffix List library). `Domain` cookies
+   * for a public suffix are rejected (or stored host-only when the suffix is the request host).
+   * Single-label domains and a small built-in list (`co.uk`, `github.io`, ...) are always checked.
+   */
+  isPublicSuffix?: (domain: string) => boolean;
+  /** Maximum cookies per domain/host; the oldest is evicted (default: 50, RFC 6265 §6.1) */
+  maxCookiesPerDomain?: number;
+  /** Maximum cookies in the jar; the oldest is evicted (default: 3000, RFC 6265 §6.1) */
+  maxCookies?: number;
+  /** Maximum size of one cookie (name + value + attributes) in bytes (default: 4096) */
+  maxCookieSize?: number;
+}
+
+/**
  * In-memory cookie jar following the essentials of RFC 6265:
  * - `Domain` cookies are sent to the domain and its subdomains; host-only cookies only to the host.
  * - Cookies are identified by name + domain + path (same name on different paths coexist).
@@ -236,10 +279,56 @@ function normalizeCookieDomain(domain: string): string {
  * - `Secure` cookies are only stored from and sent to `https:`; `__Secure-` / `__Host-` prefix
  *   rules are enforced.
  * - Values are sent back exactly as received (no re-encoding of base64/JWT values).
+ * - `Domain` attributes naming a public suffix (`com`, `co.uk`, `github.io`, ...) or a parent of an
+ *   IP address are refused (no "supercookies"); size and count limits bound memory.
  */
 export class MemoryCookieJar implements CookieJar {
   /** domain (or host for host-only cookies) -> "name;path" -> cookie */
   private store = new Map<string, Map<string, StoredCookie>>();
+  private count = 0;
+  private readonly isPublicSuffixHook?: (domain: string) => boolean;
+  private readonly maxPerDomain: number;
+  private readonly maxTotal: number;
+  private readonly maxSize: number;
+
+  constructor(options: MemoryCookieJarOptions = {}) {
+    this.isPublicSuffixHook = options.isPublicSuffix;
+    const positive = (value: number | undefined, fallback: number) =>
+      typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
+    this.maxPerDomain = positive(options.maxCookiesPerDomain, 50);
+    this.maxTotal = positive(options.maxCookies, 3000);
+    this.maxSize = positive(options.maxCookieSize, 4096);
+  }
+
+  private isPublicSuffix(domain: string): boolean {
+    if (!domain.includes('.')) return true;
+    if (KNOWN_PUBLIC_SUFFIXES.has(domain)) return true;
+    try {
+      return this.isPublicSuffixHook?.(domain) === true;
+    } catch {
+      return true;
+    }
+  }
+
+  private deleteEntry(domainKey: string, key: string): void {
+    const bucket = this.store.get(domainKey);
+    if (bucket?.delete(key)) {
+      this.count--;
+      if (bucket.size === 0) this.store.delete(domainKey);
+    }
+  }
+
+  private evictOldest(only?: string): void {
+    let oldest: { domain: string; key: string; createdAt: number } | undefined;
+    const buckets = only !== undefined ? [[only, this.store.get(only)] as const] : [...this.store];
+    for (const [domain, bucket] of buckets) {
+      if (!bucket) continue;
+      for (const [key, entry] of bucket) {
+        if (!oldest || entry.createdAt < oldest.createdAt) oldest = { domain, key, createdAt: entry.createdAt };
+      }
+    }
+    if (oldest) this.deleteEntry(oldest.domain, oldest.key);
+  }
 
   private parseUrl(url: string): URL | undefined {
     try {
@@ -262,7 +351,8 @@ export class MemoryCookieJar implements CookieJar {
     const matches: StoredCookie[] = [];
 
     // Walk the host and its parent domains: a.b.example.com, b.example.com, example.com, com
-    const labels = host.split('.');
+    // (an IP address has no parent domains)
+    const labels = isIPHost(host) ? [host] : host.split('.');
     for (let i = 0; i < labels.length; i++) {
       const domainKey = labels.slice(i).join('.');
       const bucket = this.store.get(domainKey);
@@ -270,6 +360,7 @@ export class MemoryCookieJar implements CookieJar {
       for (const [key, entry] of bucket) {
         if (this.isExpired(entry, now)) {
           bucket.delete(key);
+          this.count--;
           continue;
         }
         if (entry.hostOnly && domainKey !== host) continue;
@@ -288,6 +379,8 @@ export class MemoryCookieJar implements CookieJar {
   async set(url: string, cookieString: string): Promise<void> {
     const parsed = this.parseUrl(url);
     if (!parsed) return;
+    if (typeof cookieString !== 'string' || COOKIE_CTL.test(cookieString)) return;
+    if (cookieString.length > this.maxSize) return;
     const cookie = parseCookie(cookieString);
     if (!cookie) return;
 
@@ -309,12 +402,22 @@ export class MemoryCookieJar implements CookieJar {
     let hostOnly = true;
     if (cookie.domain) {
       const cookieDomain = normalizeCookieDomain(cookie.domain);
-      // Reject Set-Cookie whose Domain does not domain-match the request host (RFC 6265 §5.3)
-      if (!cookieDomain || (host !== cookieDomain && !host.endsWith(`.${cookieDomain}`))) {
-        return;
+      if (isIPHost(host)) {
+        // An IP address only domain-matches itself (RFC 6265 §5.1.3): no parent "domains"
+        if (cookieDomain !== host) return;
+      } else {
+        // Reject Set-Cookie whose Domain does not domain-match the request host (RFC 6265 §5.3)
+        if (!cookieDomain || (host !== cookieDomain && !host.endsWith(`.${cookieDomain}`))) {
+          return;
+        }
+        // RFC 6265 §5.3 step 5: a public suffix is only accepted as a host-only cookie of that host
+        if (this.isPublicSuffix(cookieDomain)) {
+          if (cookieDomain !== host) return;
+        } else {
+          domainKey = cookieDomain;
+          hostOnly = false;
+        }
       }
-      domainKey = cookieDomain;
-      hostOnly = false;
     }
 
     const path =
@@ -331,8 +434,7 @@ export class MemoryCookieJar implements CookieJar {
     let bucket = this.store.get(domainKey);
 
     if (expiresAt !== undefined && expiresAt <= now) {
-      bucket?.delete(key);
-      if (bucket && bucket.size === 0) this.store.delete(domainKey);
+      this.deleteEntry(domainKey, key);
       return;
     }
 
@@ -341,6 +443,12 @@ export class MemoryCookieJar implements CookieJar {
       this.store.set(domainKey, bucket);
     }
     const previous = bucket.get(key);
+    if (!previous) {
+      if (bucket.size >= this.maxPerDomain) this.evictOldest(domainKey);
+      if (this.count >= this.maxTotal) this.evictOldest();
+      if (!this.store.has(domainKey)) this.store.set(domainKey, bucket);
+      this.count++;
+    }
     bucket.set(key, {
       cookie: { ...cookie, path, ...(hostOnly ? {} : { domain: domainKey }) },
       rawValue,
@@ -364,6 +472,7 @@ export class MemoryCookieJar implements CookieJar {
       for (const [key, entry] of bucket) {
         if (entry.cookie.name === name && (!entry.hostOnly || domainKey === host)) {
           bucket.delete(key);
+          this.count--;
         }
       }
       if (bucket.size === 0) this.store.delete(domainKey);
@@ -372,6 +481,7 @@ export class MemoryCookieJar implements CookieJar {
 
   async clear(): Promise<void> {
     this.store.clear();
+    this.count = 0;
   }
 
   /**
@@ -402,8 +512,17 @@ export class MemoryCookieJar implements CookieJar {
 /**
  * Create a cookie jar
  */
-export function createCookieJar(): CookieJar {
-  return new MemoryCookieJar();
+export function createCookieJar(options?: MemoryCookieJarOptions): CookieJar {
+  return new MemoryCookieJar(options);
+}
+
+/**
+ * URL a response's `Set-Cookie` headers belong to: when fetch followed redirects itself the
+ * response comes from its final URL, not from the request URL.
+ */
+function responseCookieUrl(ctx: Context): string {
+  const res = ctx.res as Response | undefined;
+  return (res && typeof res.url === 'string' && res.url) || ctx.req.url;
 }
 
 /**
@@ -424,8 +543,9 @@ export function createCookieMiddleware(cookieJar: CookieJar): Middleware {
     
     // Extract cookies from response
     if (ctx.res) {
+      const target = responseCookieUrl(ctx);
       for (const cookie of getSetCookies(ctx.res.headers)) {
-        await cookieJar.set(ctx.req.url, cookie);
+        await cookieJar.set(target, cookie);
       }
     }
   };
@@ -461,8 +581,9 @@ export function createCookieMiddlewareWithOptions(
     
     // Extract cookies from response
     if (autoReceive && ctx.res) {
+      const target = responseCookieUrl(ctx);
       for (const cookie of getSetCookies(ctx.res.headers)) {
-        await cookieJar.set(ctx.req.url, cookie);
+        await cookieJar.set(target, cookie);
       }
     }
   };
@@ -475,45 +596,49 @@ export function createDomainCookieMiddleware(
   cookieJar: CookieJar,
   allowedDomains: string[]
 ): Middleware {
-  return async (ctx: Context, next: () => Promise<void>) => {
+  const isAllowedHost = (rawUrl: string): boolean => {
+    let hostname: string;
     try {
-      const url = new URL(ctx.req.url);
-      const hostname = url.hostname;
-      
-      // Check if domain is allowed (exact match or label-boundary subdomain match)
-      const normalizedHost = hostname.replace(/\.+$/, '').toLowerCase();
-      const isAllowed = allowedDomains.some((domain) => {
-        const normalizedDomain = domain.replace(/^\./, '').replace(/\.+$/, '').toLowerCase();
-        return (
-          normalizedDomain.length > 0 &&
-          (normalizedHost === normalizedDomain || normalizedHost.endsWith(`.${normalizedDomain}`))
-        );
-      });
-      if (!isAllowed) {
-        await next();
-        return;
-      }
-      
-      // Add cookies to request
-      const cookieString = await cookieJar.get(ctx.req.url);
-      if (cookieString) {
-        const headers = new Headers(ctx.req.headers);
-        headers.set('Cookie', cookieString);
-        ctx.req = cloneRequest(ctx.req, { headers });
-        ctx.request = ctx.req;
-      }
-      
-      await next();
-      
-      // Extract cookies from response
-      if (ctx.res) {
-        for (const cookie of getSetCookies(ctx.res.headers)) {
-          await cookieJar.set(ctx.req.url, cookie);
-        }
-      }
+      hostname = new URL(rawUrl).hostname;
     } catch {
-      // Invalid URL, skip cookie handling
+      return false;
+    }
+    // Exact match or label-boundary subdomain match
+    const normalizedHost = hostname.replace(/\.+$/, '').toLowerCase();
+    return allowedDomains.some((domain) => {
+      const normalizedDomain = domain.replace(/^\./, '').replace(/\.+$/, '').toLowerCase();
+      return (
+        normalizedDomain.length > 0 &&
+        (normalizedHost === normalizedDomain || normalizedHost.endsWith(`.${normalizedDomain}`))
+      );
+    });
+  };
+
+  return async (ctx: Context, next: () => Promise<void>) => {
+    if (!isAllowedHost(ctx.req.url)) {
       await next();
+      return;
+    }
+
+    // Add cookies to request
+    const cookieString = await cookieJar.get(ctx.req.url);
+    if (cookieString) {
+      const headers = new Headers(ctx.req.headers);
+      headers.set('Cookie', cookieString);
+      ctx.req = cloneRequest(ctx.req, { headers });
+      ctx.request = ctx.req;
+    }
+
+    // Errors from the rest of the chain propagate (they used to trigger a second next() call)
+    await next();
+
+    // Extract cookies from response (only when the responding host is allowed too)
+    if (ctx.res) {
+      const target = responseCookieUrl(ctx);
+      if (!isAllowedHost(target)) return;
+      for (const cookie of getSetCookies(ctx.res.headers)) {
+        await cookieJar.set(target, cookie);
+      }
     }
   };
 }

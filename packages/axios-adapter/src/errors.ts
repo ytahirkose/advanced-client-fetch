@@ -11,7 +11,8 @@ export const AXIOS_ERROR_CODES = {
   ETIMEDOUT: 'ETIMEDOUT',
   ERR_CANCELED: 'ERR_CANCELED',
   ERR_BAD_REQUEST: 'ERR_BAD_REQUEST',
-  ERR_BAD_RESPONSE: 'ERR_BAD_RESPONSE'
+  ERR_BAD_RESPONSE: 'ERR_BAD_RESPONSE',
+  ERR_INVALID_URL: 'ERR_INVALID_URL'
 } as const;
 
 export class BaseAxiosError extends Error implements AxiosError {

@@ -138,6 +138,7 @@ export {
   isHeaders,
   isIdempotentMethod,
   buildURL,
+  isWithinBaseURL,
   mergeHeaders,
   normalizeBody,
   getBodySize,
@@ -236,6 +237,7 @@ export {
   createEnhancedSecurity,
   createSafeClient,
   createSecurityGuards,
+  DEFAULT_SENSITIVE_HEADERS,
   type SecurityViolation,
 } from './security';
 
@@ -247,9 +249,11 @@ export {
   formatCookie,
   createCookieJar,
   createCookieMiddleware,
+  createDomainCookieMiddleware,
   splitSetCookieHeader,
   getSetCookies,
   MemoryCookieJar,
+  type MemoryCookieJarOptions,
 } from './cookie-manager';
 
 // Bounded SSE & NDJSON streaming exports

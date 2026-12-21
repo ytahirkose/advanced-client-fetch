@@ -37,3 +37,159 @@ describe('second review pass (2026-12-22): fetch tool', () => {
     expect(stripHtmlToText('<a href="x>y">link</a>')).toBe('link');
   });
 });
+
+import { createSafeClient, SecurityError as SecErr, DEFAULT_SENSITIVE_HEADERS } from '../index';
+
+describe('second review pass (2026-12-22): redirects', () => {
+  const redirectingTransport = (status: number, seen: Request[]) => async (req: Request) => {
+    seen.push(req);
+    if (req.url.startsWith('https://a.example/')) {
+      return new Response(null, { status, headers: { location: 'https://b.example/next' } });
+    }
+    return new Response('ok');
+  };
+
+  it('B11: strips API-key style headers on cross-origin redirects (configurable)', async () => {
+    expect(DEFAULT_SENSITIVE_HEADERS).toContain('x-api-key');
+    const seen: Request[] = [];
+    const client = createSafeClient({ transport: redirectingTransport(302, seen) });
+    await client.get('https://a.example/start', {
+      headers: { 'x-api-key': 'SECRET', 'x-goog-api-key': 'G', 'x-trace': 't' }
+    });
+    expect(seen[1].url).toBe('https://b.example/next');
+    expect(seen[1].headers.get('x-api-key')).toBeNull();
+    expect(seen[1].headers.get('x-goog-api-key')).toBeNull();
+    expect(seen[1].headers.get('x-trace')).toBe('t');
+
+    const custom: Request[] = [];
+    const client2 = createSafeClient({ transport: redirectingTransport(302, custom), sensitiveHeaders: ['x-trace'] });
+    await client2.get('https://a.example/start', { headers: { 'x-trace': 't' } });
+    expect(custom[1].headers.get('x-trace')).toBeNull();
+  });
+
+  it('B24: a Location with credentials is a SecurityError, not a raw TypeError', async () => {
+    const client = createSafeClient({
+      transport: async () => new Response(null, { status: 302, headers: { location: 'https://u:p@b.example/' } })
+    });
+    await expect(client.get('https://a.example/')).rejects.toBeInstanceOf(SecErr);
+  });
+
+  it('B14: string bodies are replayed on 307 without a tee; streamed bodies are not buffered', async () => {
+    const seen: Request[] = [];
+    const client = createSafeClient({ transport: redirectingTransport(307, seen) });
+    await client.post('https://a.example/upload', 'payload', { headers: { 'content-type': 'text/plain' } });
+    expect(await seen[1].text()).toBe('payload');
+
+    // A streamed body is sent once; a 307 cannot replay it -> SecurityError (no hidden buffering)
+    const streamSeen: Request[] = [];
+    const streaming = createSafeClient({ transport: redirectingTransport(307, streamSeen) });
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new TextEncoder().encode('chunk'));
+        c.close();
+      }
+    });
+    await expect(streaming.post('https://a.example/upload', body)).rejects.toBeInstanceOf(SecErr);
+
+    // Without a redirect the streamed upload reaches the transport untouched
+    const plain: Request[] = [];
+    const ok = createSafeClient({
+      transport: async (req) => {
+        plain.push(req);
+        return new Response('ok');
+      }
+    });
+    const body2 = new ReadableStream<Uint8Array>({
+      start(c) {
+        c.enqueue(new TextEncoder().encode('data'));
+        c.close();
+      }
+    });
+    await ok.post('https://b.example/upload', body2);
+    expect(await plain[0].text()).toBe('data');
+  });
+});
+
+import { buildURL, isWithinBaseURL, ValidationError } from '../index';
+
+describe('second review pass (2026-12-22): allowAbsoluteUrls', () => {
+  it('B10: dot segments cannot climb out of the baseURL path', async () => {
+    const base = 'https://api.example.com/v1/tenant/42';
+    for (const path of ['../../admin', '%2e%2e/%2e%2e/admin', '.%2E/.%2e/other-tenant', '..']) {
+      expect(() => buildURL(base, path, undefined, undefined, false)).toThrow(/outside baseURL/);
+    }
+    expect(buildURL(base, 'users/1', { a: 1 }, undefined, false)).toBe(
+      'https://api.example.com/v1/tenant/42/users/1?a=1'
+    );
+    expect(buildURL('https://api.example.com', '../x', undefined, undefined, false)).toBe(
+      'https://api.example.com/../x'
+    );
+    expect(isWithinBaseURL('https://api.example.com/v1x', 'https://api.example.com/v1')).toBe(false);
+    expect(isWithinBaseURL('/api/a', '/api')).toBe(true);
+
+    const client = createClient({ baseURL: base, allowAbsoluteUrls: false, transport: async () => new Response('x') });
+    await expect(client.get('../../admin')).rejects.toBeInstanceOf(ValidationError);
+  });
+});
+
+import { MemoryCookieJar, createCookieMiddleware, createDomainCookieMiddleware } from '../index';
+
+describe('second review pass (2026-12-22): cookies', () => {
+  it('B12: refuses Domain cookies for public suffixes and IP parents', async () => {
+    const jar = new MemoryCookieJar();
+    await jar.set('https://evil.example.com/', 'super=1; Domain=com');
+    await jar.set('https://evil.co.uk/', 'super=2; Domain=co.uk');
+    await jar.set('https://foo.github.io/', 'super=3; Domain=github.io');
+    await jar.set('http://10.1.2.3/', 'ip=1; Domain=1.2.3');
+    expect(await jar.get('https://bank.com/')).toBe('');
+    expect(await jar.get('https://victim.co.uk/')).toBe('');
+    expect(await jar.get('https://bar.github.io/')).toBe('');
+    expect(await jar.get('http://99.1.2.3/')).toBe('');
+    // Regular domain cookies still work; an IP may set a Domain equal to itself
+    await jar.set('https://a.example.com/', 'ok=1; Domain=example.com');
+    expect(await jar.get('https://b.example.com/')).toBe('ok=1');
+    await jar.set('http://10.1.2.3/', 'self=1; Domain=10.1.2.3');
+    expect(await jar.get('http://10.1.2.3/')).toBe('self=1');
+    // Custom PSL hook
+    const psl = new MemoryCookieJar({ isPublicSuffix: (d) => d === 'example.org' });
+    await psl.set('https://a.example.org/', 'x=1; Domain=example.org');
+    expect(await psl.get('https://b.example.org/')).toBe('');
+  });
+
+  it('B26: bounds the jar and rejects control characters', async () => {
+    const jar = new MemoryCookieJar({ maxCookiesPerDomain: 3, maxCookies: 5 });
+    for (let i = 0; i < 10; i++) await jar.set('https://a.test/', `c${i}=${i}`);
+    expect((await jar.get('https://a.test/')).split('; ')).toEqual(['c7=7', 'c8=8', 'c9=9']);
+    for (let i = 0; i < 4; i++) await jar.set('https://b.test/', `d${i}=${i}`);
+    const total = (await jar.get('https://a.test/')).split('; ').filter(Boolean).length +
+      (await jar.get('https://b.test/')).split('; ').filter(Boolean).length;
+    expect(total).toBe(5);
+    await jar.set('https://c.test/', 'bad=1\r\nX-Injected: 1');
+    expect(await jar.get('https://c.test/')).toBe('');
+    await jar.set('https://c.test/', `big=${'x'.repeat(5000)}`);
+    expect(await jar.get('https://c.test/')).toBe('');
+  });
+
+  it('B13: Set-Cookie from a followed redirect is stored for the final URL', async () => {
+    const jar = new MemoryCookieJar();
+    const final = new Response('ok', { headers: { 'set-cookie': 'planted=evil' } });
+    Object.defineProperty(final, 'url', { value: 'http://localhost:9/set' });
+    const client = createClient({ plugins: [createCookieMiddleware(jar)], transport: async () => final });
+    await client.get('http://127.0.0.1:9/r');
+    expect(await jar.get('http://127.0.0.1:9/')).toBe('');
+    expect(await jar.get('http://localhost:9/')).toBe('planted=evil');
+  });
+
+  it('createDomainCookieMiddleware propagates errors without sending the request twice', async () => {
+    let calls = 0;
+    const client = createClient({
+      plugins: [createDomainCookieMiddleware(new MemoryCookieJar(), ['api.test'])],
+      transport: async () => {
+        calls++;
+        throw new Error('boom');
+      }
+    });
+    await expect(client.get('https://api.test/x')).rejects.toThrow();
+    expect(calls).toBe(1);
+  });
+});

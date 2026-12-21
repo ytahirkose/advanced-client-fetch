@@ -37,6 +37,27 @@ export function isIdempotentMethod(method: string): boolean {
   return idempotentMethods.includes(method.toUpperCase());
 }
 
+const URL_PLACEHOLDER_BASE = 'http://base.invalid';
+
+/**
+ * `true` when `url` resolves to the same origin as `baseURL` and to its path or below it (after
+ * WHATWG dot-segment normalisation, so `../` and `%2e%2e/` are taken into account). Relative
+ * `baseURL`s (e.g. `/api` in a browser) are compared as paths.
+ */
+export function isWithinBaseURL(url: string, baseURL: string): boolean {
+  let target: URL;
+  let base: URL;
+  try {
+    base = new URL(baseURL, URL_PLACEHOLDER_BASE);
+    target = new URL(url, base);
+  } catch {
+    return false;
+  }
+  if (target.origin !== base.origin) return false;
+  const basePath = base.pathname.replace(/\/+$/, '');
+  return target.pathname === basePath || target.pathname.startsWith(`${basePath}/`) || basePath === '';
+}
+
 /**
  * Build the request URL from `baseURL`, `url` and `query`.
  *
@@ -63,6 +84,10 @@ export function buildURL(
     const raw = typeof url === 'string' ? url : url.toString();
     const base = baseURL.endsWith('/') ? baseURL.slice(0, -1) : baseURL;
     fullURL = `${base}/${raw.replace(/^\/+/, '')}`;
+    // Dot segments (`../`, `%2e%2e/`) must not climb out of the baseURL path either.
+    if (!isWithinBaseURL(fullURL, baseURL)) {
+      throw new Error(`URL ${raw} resolves outside baseURL ${baseURL} (allowAbsoluteUrls: false)`);
+    }
   } else if (typeof url === 'string') {
     // Check if URL is absolute (including non-http schemes so SSRF guards see them as schemes, not relative paths)
     if (isAbsoluteURL(url) || /^(?:[a-z][a-z0-9+.-]*:\/\/|data:|javascript:|vbscript:|blob:|about:|file:)/i.test(url)) {

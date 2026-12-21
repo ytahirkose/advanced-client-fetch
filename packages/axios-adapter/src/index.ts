@@ -117,6 +117,13 @@ function mergeRawHeaders(
   return out;
 }
 
+function withHeaderGroups(headers: Record<string, any>): Record<string, any> {
+  for (const group of METHOD_HEADER_KEYS) {
+    if (!headers[group] || typeof headers[group] !== 'object') headers[group] = {};
+  }
+  return headers;
+}
+
 /** Flatten axios-style headers ({ common, get, post, ...flat }) for one method */
 function flattenHeaders(headers: any, method: string): Record<string, string> {
   const result: Record<string, string> = {};
@@ -203,9 +210,32 @@ function serializeParams(
   return defaultParamsSerializer(params);
 }
 
+const URL_PLACEHOLDER_BASE = 'http://base.invalid';
+
+/** Same origin as `baseURL` and at or below its path after dot-segment normalisation. */
+function isWithinBaseURL(url: string, baseURL: string): boolean {
+  try {
+    const base = new URL(baseURL, URL_PLACEHOLDER_BASE);
+    const target = new URL(url, base);
+    if (target.origin !== base.origin) return false;
+    const basePath = base.pathname.replace(/\/+$/, '');
+    return basePath === '' || target.pathname === basePath || target.pathname.startsWith(`${basePath}/`);
+  } catch {
+    return false;
+  }
+}
+
 /** Build the final URL (baseURL + url + params), as axios getUri does */
 function buildFullURL(config: AxiosRequestConfig): string {
   const url = combineURL(config.baseURL, config.url, config.allowAbsoluteUrls !== false);
+  if (config.allowAbsoluteUrls === false && config.baseURL && !isWithinBaseURL(url, config.baseURL)) {
+    // `../` / `%2e%2e/` segments would otherwise climb out of the baseURL path
+    throw new BaseAxiosError(
+      `URL ${config.url} resolves outside baseURL ${config.baseURL} (allowAbsoluteUrls: false)`,
+      config,
+      AXIOS_ERROR_CODES.ERR_INVALID_URL
+    );
+  }
   const query = serializeParams(config.params, config.paramsSerializer);
   if (!query) return url;
   const hashIndex = url.indexOf('#');
@@ -269,7 +299,9 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
   let interceptorId = 0;
 
   const defaults: AxiosRequestConfig = {
-    headers: headers ? { ...(headers as any) } : {},
+    // Deep copy (method groups included) so instances created from one config object never share
+    // header objects, and pre-create the axios groups (`defaults.headers.common.X = ...`).
+    headers: withHeaderGroups(mergeRawHeaders({}, headers)),
     timeout: timeout ?? 0,
     baseURL,
     ...(allowAbsoluteUrls !== undefined ? { allowAbsoluteUrls } : {}),
