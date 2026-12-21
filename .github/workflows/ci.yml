@@ -13,7 +13,7 @@ jobs:
 
     strategy:
       matrix:
-        node-version: [20, 22]
+        node-version: [20, 22, 24]
 
     steps:
     - name: Checkout code
@@ -44,3 +44,9 @@ jobs:
 
     - name: Build
       run: pnpm build
+
+    - name: Smoke test dist (ESM/CJS, shared core, browser safety)
+      run: pnpm test:dist
+
+    - name: Pack dry run
+      run: npm pack --dry-run

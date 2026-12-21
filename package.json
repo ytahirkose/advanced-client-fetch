@@ -1,12 +1,19 @@
 {
   "name": "advanced-client-fetch",
-  "version": "1.7.1",
+  "version": "1.8.0",
   "description": "SSRF-hardened universal HTTP client for AI agents, webhooks, and modern apps with redirect-hop validation, bounded SSE/NDJSON streaming, fetch_url tool, retry/dedupe/cache plugins, and zero runtime dependencies.",
   "type": "module",
   "private": false,
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "typesVersions": {
+    "*": {
+      "all": [
+        "./dist/all.d.ts"
+      ]
+    }
+  },
   "exports": {
     ".": {
       "import": {
@@ -29,12 +36,14 @@
       }
     },
     "./llms.txt": "./llms.txt",
+    "./llms-full.txt": "./llms-full.txt",
     "./package.json": "./package.json"
   },
   "sideEffects": false,
   "files": [
     "dist",
     "llms.txt",
+    "llms-full.txt",
     "AGENTS.md",
     "SECURITY.md",
     "skills",
@@ -43,7 +52,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "pnpm -r build && node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsup",
+    "build": "pnpm -r build && node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsup && node scripts/build-llms-full.mjs",
     "build:core": "pnpm --filter @advanced-client-fetch/core build",
     "build:plugins": "pnpm --filter @advanced-client-fetch/plugins build",
     "build:presets": "pnpm --filter @advanced-client-fetch/presets build",
@@ -58,7 +67,8 @@
     "typecheck": "pnpm -r typecheck",
     "analyze": "node scripts/analyze-bundle.js",
     "analyze:size": "pnpm build && pnpm analyze",
-    "prepublishOnly": "pnpm build && pnpm test"
+    "prepublishOnly": "pnpm build && pnpm test && pnpm test:dist",
+    "test:dist": "node scripts/smoke-dist.mjs"
   },
   "keywords": [
     "http",
@@ -94,7 +104,13 @@
     "ssrf",
     "ai-agent",
     "llm",
-    "dns-rebinding"
+    "dns-rebinding",
+    "mcp",
+    "ai-tools",
+    "dns-pinning",
+    "standard-schema",
+    "undici",
+    "function-calling"
   ],
   "author": {
     "name": "Yasar Tahir Kose",
@@ -111,8 +127,7 @@
   },
   "homepage": "https://ytahirkose.github.io/advanced-client-fetch/",
   "engines": {
-    "node": ">=18.0.0",
-    "pnpm": ">=8.0.0"
+    "node": ">=18.0.0"
   },
   "workspaces": [
     "packages/*"
