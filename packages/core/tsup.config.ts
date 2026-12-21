@@ -31,6 +31,7 @@ export default defineConfig({
     __ACF_VERSION__: JSON.stringify(pkg.version)
   },
   external: [
+    /^node:/,
     'fs',
     'path',
     'url',

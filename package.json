@@ -68,7 +68,7 @@
     "analyze": "node scripts/analyze-bundle.js",
     "analyze:size": "pnpm build && pnpm analyze",
     "prepublishOnly": "pnpm build && pnpm test && pnpm test:dist",
-    "test:dist": "node scripts/smoke-dist.mjs"
+    "test:dist": "node scripts/smoke-dist.mjs && node scripts/smoke-runtime.mjs"
   },
   "keywords": [
     "http",

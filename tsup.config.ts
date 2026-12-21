@@ -3,7 +3,8 @@ import { defineConfig, type Options } from 'tsup';
 
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 
-const NODE_BUILTINS = [
+const NODE_BUILTINS: (string | RegExp)[] = [
+  /^node:/,
   'fs',
   'path',
   'url',

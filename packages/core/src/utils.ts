@@ -225,11 +225,21 @@ export function getRegisteredRequestBody(request: Request): BodyInit | undefined
 }
 
 /**
- * Generate request ID using crypto API for better security
+ * Generate a request ID for correlation/logging (NOT a secret).
+ *
+ * Uses Web Crypto when the runtime exposes it as a global and falls back to `Math.random()` otherwise
+ * (Node.js 18 has no global `crypto` unless started with `--experimental-global-webcrypto`).
  */
 export function generateRequestId(): string {
   const timestamp = performance.now().toString(36);
-  const random = crypto.getRandomValues(new Uint8Array(4));
+  const webCrypto = (globalThis as { crypto?: { getRandomValues?: (a: Uint8Array) => Uint8Array } }).crypto;
+  let random: Uint8Array;
+  if (webCrypto && typeof webCrypto.getRandomValues === 'function') {
+    random = webCrypto.getRandomValues(new Uint8Array(4));
+  } else {
+    random = new Uint8Array(4);
+    for (let i = 0; i < random.length; i++) random[i] = Math.floor(Math.random() * 256);
+  }
   const randomStr = Array.from(random, byte => byte.toString(36)).join('');
   return `req_${timestamp}_${randomStr}`;
 }

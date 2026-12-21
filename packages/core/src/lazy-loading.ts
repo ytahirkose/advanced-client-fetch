@@ -84,22 +84,26 @@ export function getLazyCacheStats(): { size: number; keys: string[] } {
 }
 
 // Common lazy loaders
+/**
+ * @deprecated Internal helper kept for backward compatibility; will be removed in 2.0.
+ * Node entries use `node:` specifiers so browser bundlers can resolve/skip them.
+ */
 export const lazyLoaders: Record<string, () => Promise<any>> = {
   // Node.js specific modules
-  nodeHttp: () => import('http'),
-  nodeHttps: () => import('https'),
-  nodeUrl: () => import('url'),
-  nodeCrypto: () => import('crypto'),
-  nodeFs: () => import('fs'),
-  nodePath: () => import('path'),
-  nodeStream: () => import('stream'),
-  nodeEvents: () => import('events'),
-  nodeBuffer: () => import('buffer'),
-  nodeOs: () => import('os'),
-  nodeZlib: () => import('zlib'),
+  nodeHttp: () => import('node:http'),
+  nodeHttps: () => import('node:https'),
+  nodeUrl: () => import('node:url'),
+  nodeCrypto: () => import('node:crypto'),
+  nodeFs: () => import('node:fs'),
+  nodePath: () => import('node:path'),
+  nodeStream: () => import('node:stream'),
+  nodeEvents: () => import('node:events'),
+  nodeBuffer: () => import('node:buffer'),
+  nodeOs: () => import('node:os'),
+  nodeZlib: () => import('node:zlib'),
   
   // Browser specific modules
-  browserCrypto: () => Promise.resolve(crypto),
+  browserCrypto: () => Promise.resolve((globalThis as { crypto?: unknown }).crypto),
   browserFetch: () => Promise.resolve(fetch),
   browserHeaders: () => Promise.resolve(Headers),
   browserRequest: () => Promise.resolve(Request),

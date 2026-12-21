@@ -50,3 +50,35 @@ jobs:
 
     - name: Pack dry run
       run: npm pack --dry-run
+
+  node18-runtime:
+    name: Node 18 runtime smoke (built package)
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup pnpm
+      uses: pnpm/action-setup@v4
+      with:
+        version: 10
+
+    - name: Setup Node.js 22 (build toolchain)
+      uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: 'pnpm'
+
+    - name: Install dependencies & build
+      run: pnpm install --frozen-lockfile && pnpm build
+
+    - name: Setup Node.js 18 (runtime under test)
+      uses: actions/setup-node@v4
+      with:
+        node-version: 18
+
+    - name: Smoke test dist + runtime on Node 18
+      run: |
+        node --version
+        node scripts/smoke-dist.mjs
+        node scripts/smoke-runtime.mjs

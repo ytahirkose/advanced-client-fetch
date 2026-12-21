@@ -56,6 +56,41 @@ for (const file of ['dist/index.js', 'dist/all.js']) {
   assert.ok(!/(?:^|[;\s])import\s*[^(]*?from\s*["']node:/.test(src), `${file}: static node: import`);
 }
 
+// Browser bundlers (webpack 5, esbuild --platform=browser) reject bare Node built-in specifiers such as
+// import('http'); only lazily loaded `node:` specifiers are allowed in the bundles.
+const BARE_BUILTIN = /\b(?:import\(|require\()\s*["'](?:fs|path|url|util|crypto|stream|events|buffer|os|http|https|zlib|net|tls|dns)(?:\/[a-z]+)?["']/;
+for (const file of ['dist/index.js', 'dist/all.js', 'dist/index.cjs', 'dist/all.cjs']) {
+  const src = readFileSync(new URL(file, root), 'utf8');
+  assert.ok(!BARE_BUILTIN.test(src), `${file}: bare Node built-in specifier (use node:)`);
+}
+
+// Real browser bundle through esbuild (shipped with tsup) when available
+try {
+  let esbuild;
+  try {
+    esbuild = require('esbuild');
+  } catch {
+    esbuild = createRequire(require.resolve('tsup'))('esbuild');
+  }
+  for (const entry of ['dist/index.js', 'dist/all.js']) {
+    await esbuild.build({
+      entryPoints: [new URL(entry, root).pathname],
+      bundle: true,
+      write: false,
+      platform: 'browser',
+      format: 'esm',
+      logLevel: 'silent',
+      external: ['node:*']
+    });
+  }
+} catch (error) {
+  if (error && error.code === 'MODULE_NOT_FOUND') {
+    console.warn('esbuild not resolvable, skipped browser bundle check');
+  } else {
+    throw error;
+  }
+}
+
 // End-to-end through the built bundle with a mock transport
 const client = esmAll.createClient({
   plugins: [esmAll.retry({ retries: 1, minDelay: 1, maxDelay: 1 })],
