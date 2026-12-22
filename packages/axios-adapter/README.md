@@ -56,7 +56,7 @@ Testing without a network: pass `transport: createMockTransport([...])` from `ad
 | `defaults` | Supported | Mutable; applied on every request. `defaults.headers.common` and per-method groups (`get`, `post`, ...) exist up front, so `api.defaults.headers.common['X-App'] = 'web'` works |
 | `.interceptors.request` / `.interceptors.response` | Supported | Axios ordering: request interceptors run in **reverse** insertion order, response interceptors in insertion order; `onRejected` handlers are called and can recover by returning a value |
 | `baseURL`, `params`, `paramsSerializer`, `validateStatus`, `auth` (basic), `timeout` | Supported | Per request and via `defaults` |
-| `allowAbsoluteUrls` (axios ≥ 1.8) | Supported | `false` keeps every `url` below `baseURL` (use it when `url` can come from user input); protocol-relative (`//evil.example`) and `../` paths that would escape it reject with `ERR_INVALID_URL` (1.6.0) |
+| `allowAbsoluteUrls` (axios ≥ 1.8) | Supported | `false` keeps every `url` below `baseURL` (use it when `url` can come from user input); protocol-relative `//evil.example/x` becomes a path below `baseURL`, and `../` / encoded dot segments that would escape it reject with `ERR_INVALID_URL` (1.6.0) |
 | `fetchOptions` / `transport` (core options) | Supported | e.g. `fetchOptions: { dispatcher: new ProxyAgent(...) }` for proxies or `createSafeLookup()` DNS pinning |
 | `transformRequest` / `transformResponse` | Supported | `transformResponse` receives the parsed body |
 | `responseType` | Supported | `json` (lenient: non-JSON bodies stay strings), `text`, `blob`, `arraybuffer`, `stream` |

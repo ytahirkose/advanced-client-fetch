@@ -507,12 +507,12 @@ describe('independent review fixes: URL containment (L1/L4)', () => {
     );
   });
 
-  it('protocol-relative URLs: unchanged with allowAbsoluteUrls: true, rejected with false', async () => {
+  it('protocol-relative URLs: unchanged with allowAbsoluteUrls: true, a path below baseURL with false (as in 1.8)', async () => {
     expect(buildURL('https://api.example.com', '//cdn.example/x')).toBe('//cdn.example/x');
-    expect(() => buildURL('https://api.example.com', '//evil.example/x', undefined, undefined, false)).toThrow(/Protocol-relative/);
-    expect(() => buildURL('https://api.example.com', '\\\\evil.example/x', undefined, undefined, false)).toThrow(/Protocol-relative/);
-    const client = createClient({ baseURL: 'https://api.example.com', allowAbsoluteUrls: false, transport: async () => new Response('x') });
-    await expect(client.get('//evil.example/x')).rejects.toBeInstanceOf(ValidationError);
+    expect(buildURL('https://api.example.com/v1', '//users', undefined, undefined, false)).toBe('https://api.example.com/v1/users');
+    expect(buildURL('https://api.example.com/v1', '//evil.example/x', undefined, undefined, false)).toBe(
+      'https://api.example.com/v1/evil.example/x'
+    );
   });
 });
 
@@ -524,5 +524,22 @@ describe('independent review fixes: wrapped responses keep url on clone (N1)', (
     const wrapped = attachResponseCleanup(original, () => {});
     expect(wrapped.url).toBe('https://final.example/after-redirect');
     expect(wrapped.clone().url).toBe('https://final.example/after-redirect');
+  });
+});
+
+describe('second review fixes: more dot-segment disguises (L4)', () => {
+  const base = 'https://api.example.com/v1';
+  it('rejects ..; path parameters, deep encodings, overlong UTF-8, %u and fullwidth separators', () => {
+    for (const path of ['..;/admin', 'x/..;/..;/admin', '%2e%2e;/admin', '%2525252e%2525252e%2525252fadmin', '%c0%ae%c0%ae/admin',
+      '..%c0%afadmin', '%e0%80%ae%e0%80%ae/admin', 'x/%2e%2e%u002fadmin', '%u002e%u002e%u005cadmin', '..%ef%bc%8fadmin', '..%00/admin', 'x/%20..%20%2fadmin']) {
+      expect(() => buildURL(base, path, undefined, undefined, false), path).toThrow(/outside baseURL/);
+    }
+  });
+  it('keeps legitimate encoded IDs (no false positives)', () => {
+    for (const path of ['files/a%2Fb', 'files/report..final.pdf', 'files/..hidden', 'files/a..b%2Fc', 'q/%2E%2Ebashrc', 'tags/C%2B%2B',
+      'users/john%40x.com', 'search/100%25', 'pkg/%40scope%2Fname', 'x/%2E%2E%2E', 'x/a%2F..b', 'x/%252F', 'x/..%2e', 'x/%2e', 'x/...',
+      'x/%E2%80%A5', 'x/a%2F.%2Fb', 'items/%2e%2e%20draft', 'x/%ZZ..%2f', 'matrix;v=1/a']) {
+      expect(() => buildURL(base, path, undefined, undefined, false), path).not.toThrow();
+    }
   });
 });

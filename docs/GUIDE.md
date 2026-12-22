@@ -124,7 +124,7 @@ await api.get('/feed', { fetchOptions: { cache: 'no-store' } });
 By default an absolute URL passed to a method replaces `baseURL` (axios / fetch semantics); a
 protocol-relative `//other.host/...` is passed through as is (browsers resolve it against the page
 origin). If a path can come from user or LLM input, set `allowAbsoluteUrls: false`: every URL,
-including `https://other.host/...`, is then resolved *below* `baseURL` (`//other.host/...` is rejected), and since
+including `https://other.host/...` and `//other.host/...`, is then resolved *below* `baseURL`, and since
 1.9.0 the path must stay below the `baseURL` path too (`../admin` and encoded forms such as
 `%2e%2e/admin`, `..%2fadmin` and other encoded dot segments reject with `ValidationError`). Default headers such as `Authorization` can therefore
 never reach another host or another part of the API. It can be overridden per request, and
@@ -531,7 +531,7 @@ try {
 }
 ```
 
-Set `allowAbsoluteUrls: false` (axios ≥ 1.8 option, client-wide or per request) to keep every `url` below `baseURL`; protocol-relative (`//evil.example`) and `../` paths that would escape it reject with `ERR_INVALID_URL`. Core client options such as `fetchOptions` (e.g. an undici `dispatcher`) and `transport` are accepted too.
+Set `allowAbsoluteUrls: false` (axios ≥ 1.8 option, client-wide or per request) to keep every `url` below `baseURL`; protocol-relative `//evil.example/x` is treated as a path below `baseURL` (`<baseURL>/evil.example/x`) and `../` / encoded dot segments that would escape it reject with `ERR_INVALID_URL`. Core client options such as `fetchOptions` (e.g. an undici `dispatcher`) and `transport` are accepted too.
 
 Supports `.get/.post/.put/.patch/.delete/.head/.options/.request`, calling the instance as `api(config)` / `api(url, config)`, `.create()`, mutable `defaults`, `interceptors` with axios ordering (request interceptors run in reverse insertion order; `onRejected` handlers can recover), per-request `baseURL`, `params`/`paramsSerializer`, `validateStatus`, basic `auth`, `CancelToken` (`new CancelToken(executor)` and `CancelToken.source()`, with `reason` / `promise` / `throwIfRequested()`), `getUri`, `isAxiosError`, `isCancel`, and axios error codes. `instance.create()` starts from the instance's current `defaults` (including changes made after the instance was created), `defaults.headers.common` and per-method groups exist up front, and response headers have case-insensitive `get()` / `has()` helpers (non-enumerable, so keys and JSON are unchanged).
 

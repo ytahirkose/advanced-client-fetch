@@ -164,11 +164,11 @@ describe('allowAbsoluteUrls (review 2026-12)', () => {
   it('false keeps every URL below baseURL so default credentials cannot leak', async () => {
     const { client, seen } = makeClient(false);
     await client.get('https://evil.example.net/steal');
-    // since 1.9.0 a protocol-relative URL is rejected (it used to be treated as a path below baseURL)
-    await expect(client.get('//evil.example.net/steal')).rejects.toMatchObject({ name: 'ValidationError' });
+    await client.get('//evil.example.net/steal');
     await client.get('/users', { query: { page: 1 } });
     expect(seen).toEqual([
       'https://api.example.com/v1/https://evil.example.net/steal',
+      'https://api.example.com/v1/evil.example.net/steal',
       'https://api.example.com/v1/users?page=1'
     ]);
   });

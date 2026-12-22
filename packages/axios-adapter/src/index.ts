@@ -286,22 +286,48 @@ function serializeParams(
 const URL_PLACEHOLDER_BASE = 'http://base.invalid';
 
 /** Same origin as `baseURL` and at or below its path after dot-segment normalisation. */
+/** Overlong UTF-8 / IIS `%uXXXX` spellings of `.`, `/` and `\` that some servers still decode. */
+const NONSTANDARD_SEPARATORS: [RegExp, string][] = [
+  [/%c0%ae|%e0%80%ae|%c0%2e/gi, '.'],
+  [/%c0%af|%e0%80%af|%c0%2f/gi, '/'],
+  [/%c1%9c|%c0%5c|%e0%81%9c/gi, '\\']
+];
+
+function decodeSegmentOnce(value: string): string {
+  let out = value;
+  for (const [pattern, replacement] of NONSTANDARD_SEPARATORS) out = out.replace(pattern, replacement);
+  out = out.replace(/%u([0-9a-f]{4})/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+  try {
+    out = decodeURIComponent(out);
+  } catch {
+    // malformed sequences elsewhere: decode the ASCII escapes only
+    out = out.replace(/%([0-7][0-9a-f])/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+  }
+  // fullwidth `．` `／` `＼` (normalised to ASCII by some stacks)
+  return out.replace(/\uff0e/g, '.').replace(/\uff0f/g, '/').replace(/\uff3c/g, '\\');
+}
+
+/** `..`, also with a `;param` suffix (Tomcat/Spring) or surrounding whitespace/control characters. */
+function isDotDotPart(part: string): boolean {
+  const withoutParams = part.split(';')[0];
+  return withoutParams.replace(/[\u0000-\u0020]/g, '') === '..';
+}
+
 /**
- * True when a path segment, percent-decoded (up to 3 times, for servers/proxies that decode
- * `%2F` / `%5C` or decode twice), contains a `..` component, e.g. `..%2fadmin`, `%2E%2E%5C`,
- * `%252e%252e%252f`. Encoded slashes that do not form a dot segment (`group%2Fproject`) are fine.
+ * True when a path segment is a `..` segment in disguise: `..;` path parameters, or a form that
+ * percent-decodes (repeatedly, until stable, at most 5 rounds) to one, including encoded `/` `\`,
+ * double encoding, overlong UTF-8 (`%c0%ae`), IIS `%u002e` and fullwidth separators. Encoded slashes
+ * that do not form a dot segment (`group%2Fproject`, `a%2F..b`) are fine.
  */
 function hasEncodedDotSegment(pathname: string): boolean {
   for (const segment of pathname.split('/')) {
-    if (!segment.includes('%')) continue;
     let value = segment;
-    for (let i = 0; i < 3 && value.includes('%'); i++) {
-      try {
-        value = decodeURIComponent(value);
-      } catch {
-        break;
-      }
-      if (value.split(/[\\/]/).some((part) => part.trim() === '..')) return true;
+    for (let round = 0; round <= 5; round++) {
+      if (value.split(/[\\/]/).some(isDotDotPart)) return true;
+      if (!/%|\uff0e|\uff0f|\uff3c/i.test(value)) break;
+      const next = decodeSegmentOnce(value);
+      if (next === value) break;
+      value = next;
     }
   }
   return false;

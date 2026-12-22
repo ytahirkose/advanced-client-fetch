@@ -352,7 +352,7 @@ No API was removed. These defaults changed (security or correctness fixes); each
 |---|---|
 | `createSafeFetchTool()` resolves DNS and checks every address on Node.js / Bun / Deno | `createSafeFetchTool({ resolveHost: false })` |
 | `createSafeClient()` strips credential headers (`DEFAULT_SENSITIVE_HEADERS`) on cross-origin redirects; `user:pass@` redirect targets are rejected | none (security fix); `sensitiveHeaders: [...]` adds your own names to the defaults |
-| `allowAbsoluteUrls: false` also rejects paths that leave the `baseURL` path (`../`, encoded dot segments) and protocol-relative `//host` URLs (previously treated as a path) | build the URL yourself and pass `allowAbsoluteUrls: true` |
+| `allowAbsoluteUrls: false` also rejects paths that leave the `baseURL` path (`../`, encoded dot segments); `//host` stays a path below `baseURL`, as before | build the URL yourself and pass `allowAbsoluteUrls: true` |
 | `MemoryCookieJar` rejects public-suffix / mismatched-IP `Domain` cookies and is bounded | `new MemoryCookieJar({ isPublicSuffix: () => false, maxCookies: Infinity, maxCookiesPerDomain: Infinity })` |
 | `createNodeClient()` caches only responses with `Cache-Control: max-age` / `Expires` | `createNodeClient({ cache: { requireCacheHeaders: false } })` |
 | `rateLimit()` counts per origin instead of per URL | `rateLimit({ ..., keyGenerator: (req) => req.url })` |
@@ -361,7 +361,7 @@ No API was removed. These defaults changed (security or correctness fixes); each
 | SSE `retry:` in a block without data is reported on the next event | ignore `event.retry` |
 | Error bodies of `stream` / `document` / `sse()` / `ndjson()` requests are not read (`error.data` is `undefined`) | read `error.response.body` yourself |
 
-Axios adapter 1.6.0: `allowAbsoluteUrls: false` rejects `//host` and `../` with `ERR_INVALID_URL`;
+Axios adapter 1.6.0: with `allowAbsoluteUrls: false`, `//host/...` is treated as a path below `baseURL` (`//users` → `<baseURL>/users`) (unchanged) and `../` / encoded dot segments reject with `ERR_INVALID_URL`;
 `create()` starts from the parent's *current* `defaults`; `CancelToken` also works as a constructor.
 `CancelToken.source().token` is now an axios-style token, not a bare `AbortSignal`: use
 `token.signal` where you passed the token to native `fetch`.

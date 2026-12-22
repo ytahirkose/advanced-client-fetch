@@ -111,3 +111,22 @@ describe('independent review fixes: adapter URL containment (L1)', () => {
     await expect(axios.get('projects/group%2Fproject')).resolves.toMatchObject({ status: 200 });
   });
 });
+
+describe('second review fixes: adapter dot-segment disguises (L4) and //host (L2)', () => {
+  it('rejects ..; and overlong forms; //host stays a path below baseURL', async () => {
+    const seen: string[] = [];
+    const axios = createAxiosAdapter({
+      baseURL: 'https://api.example.com/v1',
+      allowAbsoluteUrls: false,
+      transport: async (req: Request) => {
+        seen.push(req.url);
+        return new Response('{}', { headers: { 'content-type': 'application/json' } });
+      }
+    } as any);
+    for (const path of ['..;/admin', '%c0%ae%c0%ae/admin', 'x/%2e%2e%u002fadmin']) {
+      await expect(axios.get(path)).rejects.toMatchObject({ code: 'ERR_INVALID_URL' });
+    }
+    await axios.get('//users');
+    expect(seen).toEqual(['https://api.example.com/v1/users']);
+  });
+});
