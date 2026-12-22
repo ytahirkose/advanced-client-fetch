@@ -380,3 +380,27 @@ describe('low items (second review pass)', () => {
     expect(calls).toBe(1);
   });
 });
+
+import { idempotencyKey } from '../index';
+
+describe('idempotencyKey (1.9.0)', () => {
+  it('adds one key per logical POST, reused across retries; keeps caller keys; skips GET', async () => {
+    const keys: (string | null)[] = [];
+    let n = 0;
+    const client = createClient({
+      plugins: [idempotencyKey(), retry({ retries: 2, minDelay: 1, maxDelay: 2, methods: ['POST'] })],
+      transport: async (req) => {
+        keys.push(req.headers.get('idempotency-key'));
+        return ++n === 1 ? new Response('busy', { status: 503 }) : new Response('ok');
+      }
+    });
+    await client.post('https://api.test/pay', { a: 1 });
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    await client.post('https://api.test/pay', {}, { headers: { 'Idempotency-Key': 'mine' } });
+    expect(keys.at(-1)).toBe('mine');
+    await client.get('https://api.test/pay');
+    expect(keys.at(-1)).toBeNull();
+  });
+});

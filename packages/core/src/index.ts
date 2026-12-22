@@ -285,6 +285,12 @@ export {
   stripHtmlToText,
   toAnthropicTool,
   toOpenAITool,
+  toAISDKTool,
+  isSafeFetchToolError,
+  toSafeFetchToolError,
+  type AISDKToolLike,
+  type SafeFetchToolErrorCode,
+  type SafeFetchToolErrorResult,
   type ToolDefinitionLike,
   type AnthropicToolDefinition,
   type OpenAIToolDefinition,
@@ -295,3 +301,11 @@ export {
   type SafeFetchToolResult,
   type SafeFetchTool,
 } from './agent-tool';
+
+// In-memory transport for tests/demos
+export {
+  createMockTransport,
+  type MockTransport,
+  type MockRoute,
+  type MockReply,
+} from './mock-transport';

@@ -45,6 +45,7 @@
     "src/rate-limit.ts",
     "src/circuit-breaker.ts",
     "src/dedupe.ts",
+    "src/idempotency.ts",
     "src/metrics.ts",
     "src/progress.ts",
     "src/proxy.ts",

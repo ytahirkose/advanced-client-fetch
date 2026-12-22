@@ -109,3 +109,5 @@ export {
   createHTTPSAgent,
   type HTTPAgentsPluginOptions,
 } from './http-agents.js';
+// Idempotency-Key plugin
+export { idempotencyKey, type IdempotencyKeyOptions } from './idempotency.js';

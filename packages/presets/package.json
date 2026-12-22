@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "🌍 Platform-specific HTTP client presets for Advanced Client Fetch. Optimized configurations for Node.js, Edge runtimes, Browsers, Deno, and Bun with real-world examples.",
   "type": "module",
-  "private": false,
+  "private": true,
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",

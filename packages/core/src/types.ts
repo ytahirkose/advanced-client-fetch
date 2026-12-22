@@ -521,6 +521,11 @@ export interface SecurityOptions {
    * `x-xsrf-token`). Add your own credential headers here.
    */
   sensitiveHeaders?: string[];
+  /**
+   * Reject redirects from `https:` to `http:` (as browsers' mixed-content rules and curl's
+   * `--proto-redir =https` do). Default: `false`.
+   */
+  blockHttpsDowngrade?: boolean;
 }
 
 export interface SafeClientOptions extends ClientOptions, SecurityOptions {

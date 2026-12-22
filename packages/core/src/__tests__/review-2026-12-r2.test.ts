@@ -347,3 +347,72 @@ describe('second review pass (2026-12-22): low items', () => {
     expect(isPrivateIP('2001:4860::8888')).toBe(false);
   });
 });
+
+import { createMockTransport, createSafeFetchTool, isSafeFetchToolError, toAISDKTool } from '../index';
+
+describe('1.9.0 features', () => {
+  it('createMockTransport: routes, times, JSON bodies, recorded calls, 404 fallback', async () => {
+    const transport = createMockTransport([
+      { method: 'GET', url: '/users/1', reply: { body: { id: 1 } } },
+      { url: /\/flaky$/, reply: { status: 503 }, times: 1 },
+      { url: /\/flaky$/, reply: { body: 'ok', headers: { 'content-type': 'text/plain' } } }
+    ]);
+    const client = createClient({ baseURL: 'https://api.test', transport });
+    expect((await client.get('/users/1')).data).toEqual({ id: 1 });
+    await expect(client.get('/flaky')).rejects.toMatchObject({ status: 503 });
+    expect((await client.get('/flaky')).data).toBe('ok');
+    await expect(client.get('/nope')).rejects.toMatchObject({ status: 404 });
+    expect(transport.calls.map((r) => new URL(r.url).pathname)).toEqual(['/users/1', '/flaky', '/flaky', '/nope']);
+  });
+
+  it('N1: returnErrors gives structured, address-free errors; allowedContentTypes; domain aliases', async () => {
+    const tool = createSafeFetchTool({
+      returnErrors: true,
+      resolveHost: async () => ['10.1.2.3'],
+      transport: async () => new Response('x')
+    });
+    const blocked = await tool.execute({ url: 'https://internal.example/' });
+    expect(isSafeFetchToolError(blocked)).toBe(true);
+    if (isSafeFetchToolError(blocked)) {
+      expect(blocked.error.code).toBe('url_not_allowed');
+      expect(blocked.error.message).not.toMatch(/10\.1\.2\.3/);
+    }
+    expect(await tool.execute({ url: '' })).toMatchObject({ error: { code: 'invalid_input' } });
+
+    const typed = createSafeFetchTool({
+      returnErrors: true,
+      resolveHost: false,
+      allowedContentTypes: ['text/'],
+      allowedDomains: ['example.com'],
+      transport: async () => new Response(new Uint8Array(4), { headers: { 'content-type': 'application/octet-stream' } })
+    });
+    expect(await typed.execute({ url: 'https://example.com/file' })).toMatchObject({ error: { code: 'unsupported_content_type' } });
+    expect(await typed.execute({ url: 'https://other.test/' })).toMatchObject({ error: { code: 'url_not_allowed' } });
+
+    const throwing = createSafeFetchTool({ resolveHost: false, transport: async () => new Response('x') });
+    await expect(throwing.execute({ url: 'http://127.0.0.1/' })).rejects.toBeInstanceOf(SecErr);
+  });
+
+  it('N3: toAISDKTool wraps schema and forwards abortSignal', async () => {
+    let got: AbortSignal | undefined;
+    const ai = toAISDKTool(
+      { name: 't', description: 'd', inputSchema: { type: 'object' }, execute: async (_i: { url: string }, o) => { got = o?.abortSignal; return 1; } },
+      (schema) => ({ wrapped: schema })
+    );
+    expect(ai.inputSchema).toEqual({ wrapped: { type: 'object' } });
+    const c = new AbortController();
+    await ai.execute({ url: 'x' }, { abortSignal: c.signal });
+    expect(got).toBe(c.signal);
+  });
+
+  it('N4: blockHttpsDowngrade rejects https -> http redirects', async () => {
+    const client = createSafeClient({
+      blockHttpsDowngrade: true,
+      transport: async (req) =>
+        req.url.startsWith('https:')
+          ? new Response(null, { status: 302, headers: { location: 'http://example.com/plain' } })
+          : new Response('plain')
+    });
+    await expect(client.get('https://example.com/')).rejects.toBeInstanceOf(SecErr);
+  });
+});

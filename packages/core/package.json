@@ -3,7 +3,7 @@
   "version": "1.8.1",
   "description": "🚀 Core HTTP client with fetch-first design, plugin architecture, and security features. Works across all platforms with automatic cookie management and SSRF protection.",
   "type": "module",
-  "private": false,
+  "private": true,
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",

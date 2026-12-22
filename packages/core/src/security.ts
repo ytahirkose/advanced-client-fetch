@@ -559,6 +559,19 @@ export function createSSRFProtection(options: SecurityOptions = {}): Middleware 
           });
         }
 
+        if (
+          options.blockHttpsDowngrade &&
+          currentReq.url.startsWith('https:') &&
+          nextUrl.startsWith('http:')
+        ) {
+          await res.body?.cancel().catch(() => {});
+          throw reportViolation(options, {
+            type: 'redirect',
+            message: `Redirect from HTTPS to HTTP blocked: ${nextUrl}`,
+            url: currentReq.url
+          });
+        }
+
         try {
           await assertUrlAllowed(nextUrl, options, true);
         } catch (err) {
@@ -830,6 +843,7 @@ export function createSafeClient(options: SafeClientOptions = {}): Client {
     customValidators,
     resolveHost,
     sensitiveHeaders,
+    blockHttpsDowngrade,
     security,
     plugins = [],
     ...clientOptions
@@ -856,6 +870,7 @@ export function createSafeClient(options: SafeClientOptions = {}): Client {
     ...(customValidators !== undefined ? { customValidators } : {}),
     ...(resolveHost !== undefined ? { resolveHost } : {}),
     ...(sensitiveHeaders !== undefined ? { sensitiveHeaders } : {}),
+    ...(blockHttpsDowngrade !== undefined ? { blockHttpsDowngrade } : {}),
     ...security
   };
 

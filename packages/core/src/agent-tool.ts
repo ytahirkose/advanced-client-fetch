@@ -5,7 +5,7 @@
 
 import type { SafeClientOptions } from './types';
 import { createSafeClient } from './security';
-import { SecurityError, ValidationError, TimeoutError } from './errors';
+import { SecurityError, ValidationError, TimeoutError, isTimeoutError } from './errors';
 import { combineSignalsWithCleanup } from './signal';
 
 export interface NodeDnsResolverOptions {
@@ -39,6 +39,38 @@ export interface SafeFetchToolOptions
   maxChars?: number;
   /** Strip HTML tags/scripts/styles/comments to clean text for HTML responses (default: true) */
   stripHtml?: boolean;
+  /** Alias of `allowedHosts`: only these hosts (and their subdomains) may be fetched */
+  allowedDomains?: string[];
+  /** Alias of `blockedHosts`: these hosts (and their subdomains) are never fetched */
+  blockedDomains?: string[];
+  /**
+   * Only accept responses whose `Content-Type` starts with one of these (case-insensitive), e.g.
+   * `['text/', 'application/json']`. Other responses are cancelled before their body is read and
+   * fail with code `unsupported_content_type`. Default: every content type.
+   */
+  allowedContentTypes?: string[];
+  /**
+   * Return failures as data instead of throwing: `{ error: { code, message }, url }`, the shape
+   * agent runtimes can pass straight back to the model (like Anthropic's server-side web fetch
+   * tool). Messages never contain resolved IP addresses. Default: `false` (throw).
+   */
+  returnErrors?: boolean;
+}
+
+/** Machine-readable failure code of {@link SafeFetchToolErrorResult}. */
+export type SafeFetchToolErrorCode =
+  | 'invalid_input'
+  | 'url_not_allowed'
+  | 'too_large'
+  | 'unsupported_content_type'
+  | 'timeout'
+  | 'aborted'
+  | 'fetch_failed';
+
+/** Result returned instead of an exception when `returnErrors: true`. */
+export interface SafeFetchToolErrorResult {
+  url: string;
+  error: { code: SafeFetchToolErrorCode; message: string };
 }
 
 export interface SafeFetchToolInput {
@@ -84,7 +116,50 @@ export interface SafeFetchTool {
    * `TimeoutError`-flavoured abort errors (`timeoutMs` covers headers AND body), `ValidationError`
    * (bad input) or `NetworkError`. Non-2xx statuses resolve normally with their `status`.
    */
-  execute(input: SafeFetchToolInput, callOptions?: SafeFetchToolCallOptions): Promise<SafeFetchToolResult>;
+  execute(
+    input: SafeFetchToolInput,
+    callOptions?: SafeFetchToolCallOptions
+  ): Promise<SafeFetchToolResult | SafeFetchToolErrorResult>;
+}
+
+/** Narrow a fetch tool result to the `returnErrors` failure shape. */
+export function isSafeFetchToolError(value: unknown): value is SafeFetchToolErrorResult {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    typeof (value as any).error === 'object' &&
+    (value as any).error !== null &&
+    typeof (value as any).error.code === 'string'
+  );
+}
+
+const IP_LIKE = /\[?(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f]*:[0-9a-f:.]*:[0-9a-f.]*)\]?/gi;
+
+/** Map any error to a stable code + a message without resolved addresses (no DNS oracle). */
+export function toSafeFetchToolError(error: unknown, url: string): SafeFetchToolErrorResult {
+  const err = error as any;
+  let code: SafeFetchToolErrorCode = 'fetch_failed';
+  if (err?.name === 'ValidationError') code = 'invalid_input';
+  else if (err?.name === 'SecurityError') {
+    code = err.type === 'size' ? 'too_large' : err.contentTypeRejected ? 'unsupported_content_type' : 'url_not_allowed';
+  } else if (isTimeoutError(err) || err?.name === 'TimeoutError') code = 'timeout';
+  else if (err?.name === 'AbortError' || err?.code === 'ABORT_ERR' || err?.name === 'AdvancedClientFetchAbortError') {
+    code = 'aborted';
+  }
+  const messages: Record<SafeFetchToolErrorCode, string> = {
+    invalid_input: 'The url must be a non-empty absolute http(s) URL.',
+    url_not_allowed: 'This URL is not allowed (private, local or blocked address, or an unsafe redirect).',
+    too_large: 'The response is larger than the allowed size.',
+    unsupported_content_type: 'The response content type is not allowed.',
+    timeout: 'The request timed out.',
+    aborted: 'The request was cancelled.',
+    fetch_failed: 'The URL could not be fetched.'
+  };
+  const detail = typeof err?.message === 'string' ? err.message.replace(IP_LIKE, '[address]').slice(0, 300) : '';
+  return {
+    url,
+    error: { code, message: code === 'fetch_failed' && detail ? `${messages[code]} ${detail}` : messages[code] }
+  };
 }
 
 interface DnsCacheEntry {
@@ -420,8 +495,19 @@ export function createSafeFetchTool(options: SafeFetchToolOptions = {}): SafeFet
     validateStatus = () => true,
     signal: defaultSignal,
     resolveHost: resolveHostOption,
+    allowedDomains,
+    blockedDomains,
+    allowedContentTypes,
+    returnErrors = false,
     ...safeClientOptions
   } = options;
+  if (allowedDomains) {
+    safeClientOptions.allowedHosts = [...(safeClientOptions.allowedHosts ?? []), ...allowedDomains];
+  }
+  if (blockedDomains) {
+    safeClientOptions.blockedHosts = [...(safeClientOptions.blockedHosts ?? []), ...blockedDomains];
+  }
+  const contentTypePrefixes = allowedContentTypes?.map((type) => type.trim().toLowerCase()).filter(Boolean);
 
   const resolveHost =
     resolveHostOption === false
@@ -467,7 +553,20 @@ export function createSafeFetchTool(options: SafeFetchToolOptions = {}): SafeFet
     async execute(
       input: SafeFetchToolInput,
       callOptions: SafeFetchToolCallOptions = {}
-    ): Promise<SafeFetchToolResult> {
+    ): Promise<SafeFetchToolResult | SafeFetchToolErrorResult> {
+      if (!returnErrors) return run(input, callOptions);
+      try {
+        return await run(input, callOptions);
+      } catch (error) {
+        return toSafeFetchToolError(error, typeof input?.url === 'string' ? input.url : '');
+      }
+    }
+  };
+
+  async function run(
+    input: SafeFetchToolInput,
+    callOptions: SafeFetchToolCallOptions
+  ): Promise<SafeFetchToolResult> {
       if (!input || typeof input.url !== 'string' || input.url.trim().length === 0) {
         throw new ValidationError('fetch_url requires a non-empty string url', 'url', input?.url);
       }
@@ -499,8 +598,7 @@ export function createSafeFetchTool(options: SafeFetchToolOptions = {}): SafeFet
         if (onAbort) signal.removeEventListener('abort', onAbort);
         combined.cleanup();
       }
-    }
-  };
+  }
 
   async function fetchAndExtract(
     url: string,
@@ -522,6 +620,20 @@ export function createSafeFetchTool(options: SafeFetchToolOptions = {}): SafeFet
       const res = await Promise.race([pending, aborted]);
 
       const contentType = res.headers['content-type'] ?? '';
+      if (
+        contentTypePrefixes &&
+        contentTypePrefixes.length > 0 &&
+        !contentTypePrefixes.some((prefix) => contentType.trim().toLowerCase().startsWith(prefix))
+      ) {
+        res.data?.cancel().catch(() => {});
+        const rejected = new SecurityError(
+          `Content-Type "${contentType || '(none)'}" is not in allowedContentTypes`,
+          'validator',
+          res.request.url
+        );
+        (rejected as any).contentTypeRejected = true;
+        throw rejected;
+      }
       let bytesRead = 0;
       const chunks: Uint8Array[] = [];
 
@@ -651,5 +763,33 @@ export function toOpenAITool(
       parameters: tool.inputSchema,
       ...(options.strict !== undefined ? { strict: options.strict } : {})
     }
+  };
+}
+
+/** Tool object in the Vercel AI SDK `tool()` shape (`{ description, inputSchema, execute }`). */
+export interface AISDKToolLike<Input, Output> {
+  description: string;
+  inputSchema: unknown;
+  execute: (input: Input, options?: { abortSignal?: AbortSignal }) => Promise<Output>;
+}
+
+/**
+ * Adapt a tool (e.g. {@link createSafeFetchTool}) to the Vercel AI SDK without adding a dependency:
+ * pass the SDK's own `jsonSchema` helper so the schema is wrapped the way your SDK version expects.
+ *
+ * @example
+ * import { jsonSchema, generateText } from 'ai';
+ * const tools = { fetch_url: toAISDKTool(createSafeFetchTool({ returnErrors: true }), jsonSchema) };
+ */
+export function toAISDKTool<Input, Output>(
+  tool: ToolDefinitionLike & {
+    execute: (input: Input, options?: { abortSignal?: AbortSignal; signal?: AbortSignal }) => Promise<Output>;
+  },
+  jsonSchema: (schema: any) => unknown = (schema) => schema
+): AISDKToolLike<Input, Output> {
+  return {
+    description: tool.description,
+    inputSchema: jsonSchema(tool.inputSchema),
+    execute: (input, options) => tool.execute(input, { abortSignal: options?.abortSignal })
   };
 }
