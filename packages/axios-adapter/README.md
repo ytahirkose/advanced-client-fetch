@@ -6,7 +6,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-Ready-blue.svg)](https://www.typescriptlang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://github.com/ytahirkose/advanced-client-fetch/blob/main/LICENSE)
 
-Axios-compatible adapter powered by `advanced-client-fetch` (~3.4 KB gzipped) with interceptors, transforms, `CancelToken` (constructor and `source()`), `AxiosError` metadata, and optional SSRF/retry plugins across Node.js, Browsers, Edge, Deno, and Bun.
+Axios-compatible adapter powered by `advanced-client-fetch` (~3.9 KB gzipped) with interceptors, transforms, `CancelToken` (constructor and `source()`), `AxiosError` metadata, and optional SSRF/retry plugins across Node.js, Browsers, Edge, Deno, and Bun.
 
 **[Live Demo →](https://ytahirkose.github.io/advanced-client-fetch/)** · **[Full Guide →](https://github.com/ytahirkose/advanced-client-fetch/blob/main/docs/GUIDE.md)** · **[Core Package →](https://github.com/ytahirkose/advanced-client-fetch/blob/main/README.md)**
 

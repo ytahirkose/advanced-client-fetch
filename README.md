@@ -253,7 +253,7 @@ December 2026; please open an issue if one is out of date.
 | `rateLimit` / `circuitBreaker` / `metrics` | `advanced-client-fetch/all` | Fixed- or sliding-window rate limiter (per origin by default), circuit breaker with sliding failure window, timing telemetry |
 | `idempotencyKey()` | `advanced-client-fetch/all` | One `Idempotency-Key` per logical `POST`/`PATCH`, reused across retries |
 | `createNodeClient` / `Edge` / `Browser` / `Deno` / `Bun` | `advanced-client-fetch/all` | Runtime-tuned client presets |
-| `createAxiosAdapter` | `advanced-client-fetch-axios-adapter` | Axios-compatible layer (~3.4 KB gzipped; `allowAbsoluteUrls`, `CancelToken`, interceptors) |
+| `createAxiosAdapter` | `advanced-client-fetch-axios-adapter` | Axios-compatible layer (~3.9 KB gzipped; `allowAbsoluteUrls`, `CancelToken`, interceptors) |
 
 ## Documentation & Links
 
