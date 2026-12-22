@@ -447,3 +447,26 @@ describe('second pass review fixes', () => {
     expect(toSafeFetchToolError(new Error('connect to 10.0.0.1 and fe80::1 failed'), 'x').error.message).not.toMatch(/10\.0\.0\.1|fe80/);
   });
 });
+
+describe('independent review fixes: sensitive headers (H2/N3)', () => {
+  it('a custom sensitiveHeaders list extends the defaults (Authorization/Cookie still stripped)', async () => {
+    const hops: Record<string, string>[] = [];
+    const client = createSafeClient({
+      resolveHost: async () => ['93.184.216.34'],
+      sensitiveHeaders: ['X-My-Token'],
+      transport: async (req) => {
+        hops.push(Object.fromEntries(req.headers.entries()));
+        return hops.length === 1
+          ? new Response(null, { status: 302, headers: { location: 'https://other.example/' } })
+          : new Response('ok');
+      }
+    });
+    await client.get('https://example.com/', {
+      headers: {
+        Authorization: 'a', Cookie: 'c', 'X-My-Token': 't', 'Private-Token': 'p',
+        'X-Amz-Security-Token': 's', 'X-Other': 'o'
+      }
+    });
+    expect(hops[1]).toEqual({ 'x-other': 'o' });
+  });
+});

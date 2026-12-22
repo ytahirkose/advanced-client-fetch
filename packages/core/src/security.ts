@@ -368,8 +368,8 @@ export function blockDangerousHeaders(headers: Headers): Headers {
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 /**
- * Headers removed when a redirect leaves the original origin (credentials and API keys).
- * Override with `SecurityOptions.sensitiveHeaders`.
+ * Headers removed when a redirect leaves the original origin (credentials and API keys). Always
+ * stripped; `SecurityOptions.sensitiveHeaders` adds more names, it cannot remove these.
  */
 export const DEFAULT_SENSITIVE_HEADERS: readonly string[] = Object.freeze([
   'authorization',
@@ -381,7 +381,9 @@ export const DEFAULT_SENSITIVE_HEADERS: readonly string[] = Object.freeze([
   'x-access-token',
   'x-goog-api-key',
   'x-csrf-token',
-  'x-xsrf-token'
+  'x-xsrf-token',
+  'private-token',
+  'x-amz-security-token'
 ]);
 
 function isIPLiteral(hostname: string): boolean {
@@ -490,9 +492,11 @@ export function createSSRFProtection(options: SecurityOptions = {}): Middleware 
     const replaySource =
       currentReq.body !== null && registeredBody === undefined ? currentReq.clone() : undefined;
     let cachedBodyBuffer: ArrayBuffer | undefined;
-    const sensitiveHeaders = (options.sensitiveHeaders ?? DEFAULT_SENSITIVE_HEADERS).map((h) =>
-      h.toLowerCase()
-    );
+    // The configured names EXTEND the defaults (a custom list must never re-enable forwarding
+    // Authorization / Cookie to another origin)
+    const sensitiveHeaders = [
+      ...new Set([...DEFAULT_SENSITIVE_HEADERS, ...(options.sensitiveHeaders ?? [])].map((h) => h.toLowerCase()))
+    ];
 
     if (currentReq.redirect !== 'manual') {
       currentReq = cloneRequest(currentReq, { redirect: 'manual' });

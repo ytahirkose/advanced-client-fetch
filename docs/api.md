@@ -139,9 +139,9 @@ Library errors are passed through unchanged; other errors thrown by your middlew
 - `createNodeDnsResolver({ ttlMs?, maxEntries? })` — `resolveHost` implementation (Node.js).
 - `SecurityOptions.resolveHost?: (hostname) => Promise<string[]>` enables DNS checks; without it
   only IP-literal hosts are validated (`createSafeFetchTool` sets it by default on Node.js / Bun / Deno).
-- `SecurityOptions.sensitiveHeaders?: string[]` — headers removed on cross-origin redirects. Default
-  `DEFAULT_SENSITIVE_HEADERS` (`authorization`, `cookie`, `proxy-authorization`, `x-api-key`, `api-key`,
-  `x-auth-token`, `x-access-token`, `x-goog-api-key`, `x-csrf-token`, `x-xsrf-token`). Redirects whose
+- `SecurityOptions.sensitiveHeaders?: string[]` — extra headers removed on cross-origin redirects, added
+  to `DEFAULT_SENSITIVE_HEADERS` (always stripped): (`authorization`, `cookie`, `proxy-authorization`, `x-api-key`, `api-key`,
+  `x-auth-token`, `x-access-token`, `x-goog-api-key`, `x-csrf-token`, `x-xsrf-token`, `private-token`, `x-amz-security-token`). Redirects whose
   `Location` contains `user:pass@` are rejected.
 - `SecurityOptions.blockHttpsDowngrade?: boolean` (default `false`) — reject `https:` → `http:` redirects.
 - `createRedirectSecurity()` strips spoofable headers (Host, Origin, Referer, X-Forwarded-*, ...);

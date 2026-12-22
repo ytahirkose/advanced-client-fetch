@@ -328,7 +328,7 @@ Built-in hardening against Server-Side Request Forgery: IPv4 private/loopback/CG
 - Validates the initial URL before any request executes.
 - Forces `redirect: 'manual'` and intercepts `301`, `302`, `303`, `307`, and `308` responses with a `Location` header.
 - Resolves each `Location` relative to the hop URL and re-runs `validateUrlForSSRF()` **before** issuing the next hop request (blocking `https://api.example.com/go` → `302 http://169.254.169.254/latest/meta-data/` before connecting).
-- Strips credential headers on cross-origin redirects: `DEFAULT_SENSITIVE_HEADERS` (`authorization`, `cookie`, `proxy-authorization`, `x-api-key`, `api-key`, `x-auth-token`, `x-access-token`, `x-goog-api-key`, `x-csrf-token`, `x-xsrf-token`). Add your own with `sensitiveHeaders: [...DEFAULT_SENSITIVE_HEADERS, 'x-my-token']`.
+- Strips credential headers on cross-origin redirects: `DEFAULT_SENSITIVE_HEADERS` (`authorization`, `cookie`, `proxy-authorization`, `x-api-key`, `api-key`, `x-auth-token`, `x-access-token`, `x-goog-api-key`, `x-csrf-token`, `x-xsrf-token`, `private-token`, `x-amz-security-token`). Add your own with `sensitiveHeaders: ['x-my-token']` (names are added to the defaults, which are always stripped).
 - Rejects a redirect `Location` with `user:pass@`; `blockHttpsDowngrade: true` also rejects `https:` → `http:` hops.
 - Replays registered request bodies for `307`/`308` without buffering a copy; a streamed upload that would need a replay fails with `SecurityError` (`type: 'redirect'`).
 - Preserves HTTP method semantics (`303` → `GET`, `301`/`302` `POST` → `GET`, `307`/`308` → preserves method and body) and enforces `maxRedirects` (firing `onSecurityViolation` with `type: 'redirect'`).

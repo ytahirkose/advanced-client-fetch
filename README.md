@@ -25,10 +25,10 @@ The `@advanced-client-fetch/*` workspace packages in this repository are interna
 
 ## Quick Start: SSRF-Hardened Client (`createSafeClient`)
 
-`createSafeClient` validates the initial URL AND every `301/302/303/307/308` redirect hop (`redirect: 'manual'`) before issuing the request, blocks loopback/private/reserved/cloud-metadata IP literals (including IPv4-mapped, IPv4-translated `::ffff:0:0:0/96`, NAT64 and 6to4 IPv6 forms), enforces `maxRedirects`, and strips credential headers on cross-origin redirects (`Authorization`, `Cookie`, `Proxy-Authorization`, `X-API-Key`, `Api-Key`, `X-Auth-Token`, `X-Access-Token`, `X-Goog-Api-Key`, `X-CSRF-Token`, `X-XSRF-Token` — exported as `DEFAULT_SENSITIVE_HEADERS`). A redirect `Location` containing `user:pass@` is rejected:
+`createSafeClient` validates the initial URL AND every `301/302/303/307/308` redirect hop (`redirect: 'manual'`) before issuing the request, blocks loopback/private/reserved/cloud-metadata IP literals (including IPv4-mapped, IPv4-translated `::ffff:0:0:0/96`, NAT64 and 6to4 IPv6 forms), enforces `maxRedirects`, and strips credential headers on cross-origin redirects (`Authorization`, `Cookie`, `Proxy-Authorization`, `X-API-Key`, `Api-Key`, `X-Auth-Token`, `X-Access-Token`, `X-Goog-Api-Key`, `X-CSRF-Token`, `X-XSRF-Token`, `Private-Token`, `X-Amz-Security-Token` — exported as `DEFAULT_SENSITIVE_HEADERS`). A redirect `Location` containing `user:pass@` is rejected:
 
 ```ts
-import { createSafeClient, createNodeDnsResolver, DEFAULT_SENSITIVE_HEADERS } from 'advanced-client-fetch';
+import { createSafeClient, createNodeDnsResolver } from 'advanced-client-fetch';
 import { retry } from 'advanced-client-fetch/all';
 
 // Fetcher for AI Agent `fetch_url` tools & webhook dispatchers
@@ -39,7 +39,7 @@ const safeFetch = createSafeClient({
   // Dynamically imports `node:dns/promises` — safe in browser/Edge bundles
   resolveHost: createNodeDnsResolver({ ttlMs: 0 }),
   // Strip your own credential headers too on cross-origin redirects
-  sensitiveHeaders: [...DEFAULT_SENSITIVE_HEADERS, 'x-my-token'],
+  sensitiveHeaders: ['x-my-token'], // added to DEFAULT_SENSITIVE_HEADERS (always stripped)
   blockHttpsDowngrade: true, // reject https: -> http: redirects (default: false)
   onSecurityViolation: (v) => console.warn('Blocked:', v.type, v.url),
   plugins: [retry({ retries: 2 })]
@@ -200,7 +200,7 @@ requests get a `404` (or `fallback`).
 | Change | Opt out / restore |
 |--------|-------------------|
 | `createSafeFetchTool()` checks DNS on Node.js / Bun / Deno | `resolveHost: false` (or pass your own `resolveHost`) |
-| Credential headers in `DEFAULT_SENSITIVE_HEADERS` are stripped on cross-origin redirects (`createSafeClient`, fetch tool) | `sensitiveHeaders: [...]` sets the list |
+| Credential headers in `DEFAULT_SENSITIVE_HEADERS` are stripped on cross-origin redirects (`createSafeClient`, fetch tool) | none (security fix); `sensitiveHeaders: [...]` adds names |
 | `allowAbsoluteUrls: false` also keeps the *path* below `baseURL` (`../admin` → `ValidationError`) | none (security fix) |
 | `MemoryCookieJar` rejects public-suffix `Domain=` cookies and is bounded (50 per domain, 3000 total, 4096 bytes each) | `createCookieJar({ isPublicSuffix, maxCookiesPerDomain, maxCookies, maxCookieSize })` |
 | `createNodeClient()` caches only responses with `Cache-Control: max-age`/`s-maxage` or `Expires` | `createNodeClient({ cache: { requireCacheHeaders: false } })` |

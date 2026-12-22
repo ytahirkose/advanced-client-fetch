@@ -189,7 +189,7 @@ const api = createClient({
 ## Security Caveats
 
 - `createSafeClient` without `resolveHost` checks only IP-literal hostnames; pass `createNodeDnsResolver()` in Node.js to verify resolved A/AAAA records on the initial URL and every redirect hop. `createSafeFetchTool` does this by default on Node.js / Bun / Deno (`resolveHost: false` opts out).
-- Cross-origin redirects strip `DEFAULT_SENSITIVE_HEADERS` (`authorization`, `cookie`, `proxy-authorization`, `x-api-key`, `api-key`, `x-auth-token`, `x-access-token`, `x-goog-api-key`, `x-csrf-token`, `x-xsrf-token`); extend with `sensitiveHeaders`. `blockHttpsDowngrade: true` rejects `https:` -> `http:` hops.
+- Cross-origin redirects strip `DEFAULT_SENSITIVE_HEADERS` (`authorization`, `cookie`, `proxy-authorization`, `x-api-key`, `api-key`, `x-auth-token`, `x-access-token`, `x-goog-api-key`, `x-csrf-token`, `x-xsrf-token`, `private-token`, `x-amz-security-token`); extend with `sensitiveHeaders`. `blockHttpsDowngrade: true` rejects `https:` -> `http:` hops.
 - Even with `resolveHost`, `fetch()` performs its own DNS lookup afterwards (TOCTOU window); on Node.js add `createSafeLookup()` via `fetchOptions.dispatcher` for a connect-time check. IP-literal URLs skip `lookup`, so keep `createSafeClient` in front. With an HTTP proxy only the proxy address is checked.
 - `allowLocalhost` covers loopback (`127.0.0.0/8`, `::1`, `localhost`, `0.0.0.0`); `allowPrivateIPs` covers every other private/reserved range.
 - Browsers return opaque responses for `redirect: 'manual'`, so `createSafeClient` rejects redirects there; run SSRF-sensitive fetches server-side.

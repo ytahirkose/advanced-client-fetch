@@ -150,7 +150,7 @@ for await (const record of client.ndjson<{ id: number; text: string }>(
 
 - Pass `resolveHost: createNodeDnsResolver()` to `createSafeClient` on Node.js servers fetching user/LLM-provided URLs (leave `ttlMs: 0` to avoid stale DNS rebinding windows). `createSafeFetchTool` already does this by default on Node.js / Bun / Deno; do not pass `resolveHost: false` for untrusted URLs.
 - Use `returnErrors: true` on the fetch tool in agent loops; check results with `isSafeFetchToolError()`.
-- Custom credential headers (e.g. `x-my-token`) must be added to `sensitiveHeaders: [...DEFAULT_SENSITIVE_HEADERS, 'x-my-token']` to be stripped on cross-origin redirects.
+- Custom credential headers (e.g. `x-my-token`) must be added with `sensitiveHeaders: ['x-my-token']` (extends the defaults) to be stripped on cross-origin redirects.
 - Add `idempotencyKey()` when retrying `POST`/`PATCH` (`retryAll()`); retries reuse the key.
 - Do NOT put `cache()` or `dedupe()` inside `createSafeClient({ plugins })` — plugins run per redirect hop.
 - For DNS-rebinding immunity on Node.js, add `fetchOptions: { dispatcher: new Agent({ connect: { lookup: createSafeLookup() } }) }`.
