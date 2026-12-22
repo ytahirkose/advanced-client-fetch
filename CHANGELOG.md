@@ -24,7 +24,7 @@
 - **Downloads stayed linked/abortable incorrectly** with `timeout()` or `retry({ timeoutPerAttempt | totalTimeout })`: the timeout aborted a body that was already being read, or abort listeners leaked for raw `Response` results. Signals stay linked until the body ends, then are released.
 - **`circuitBreaker()`:** concurrent failures each wrote a stale copy of the circuit, so a burst of 503s never opened it.
 - **`cacheWithSWR()`:** background revalidation reused the caller's context (an outer middleware could see the revalidation response or a closed signal); it now runs on its own forked context and signal.
-- **SSE / NDJSON parsers:** tiny network chunks kept their whole backing buffers alive (up to ~250× memory for a long line); line bytes are copied into a growable buffer.
+- **SSE / NDJSON parsers:** tiny network chunks kept their whole backing buffers alive (up to ~250× memory for a long line); a line that spans chunks is now copied into a reusable buffer, while lines inside one chunk stay zero-copy.
 - **`createSafeLookup`:** a throwing `isAllowed` crashed the process from inside a DNS callback; it now blocks the address. The callback runs exactly once.
 - **`createSecurityGuards` rate limiter:** pruning ran on every request once more than 1000 hosts were tracked (O(n) per request); it is amortised and LRU-capped.
 - **`maxContentLength`** is now enforced for `responseType: 'stream'` / `'document'` while the body is read, not only via `Content-Length`.

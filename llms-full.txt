@@ -1021,6 +1021,7 @@ signals to a download).
 | `cacheAuthenticated` | `false` | Cache requests with `Authorization`/`Cookie` |
 | `validateResponse` | `200`/`203`, not `no-store`/`private` (SWR also `no-cache`, `max-age=0`) | Storability check; `206` and `Range` requests are never cached |
 | `staleTtl` (SWR) | `ttl` | Extra stale window |
+| `revalidateTimeout` (SWR) | `30000` | Deadline of a background revalidation |
 | `revalidate` (SWR) | middleware chain | Custom background fetcher (runs on its own context and signal) |
 | `cacheOnlyGET` | `true` | `false` also caches other methods (body included in the key) |
 | `maxEntryBytes` | 5 MiB | Larger bodies are not stored |

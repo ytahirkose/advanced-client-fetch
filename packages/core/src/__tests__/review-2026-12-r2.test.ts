@@ -470,3 +470,27 @@ describe('independent review fixes: sensitive headers (H2/N3)', () => {
     expect(hops[1]).toEqual({ 'x-other': 'o' });
   });
 });
+
+describe('independent review fixes: parser performance (M3)', () => {
+  it('lines inside one chunk are not copied (no per-line allocation)', async () => {
+    const text = 'data: {"token":"hi"}\n\n'.repeat(10_000);
+    const bytes = new TextEncoder().encode(text);
+    const stream = new ReadableStream<Uint8Array>({
+      start(c) {
+        for (let i = 0; i < bytes.length; i += 65536) c.enqueue(bytes.subarray(i, i + 65536));
+        c.close();
+      }
+    });
+    const spy = vi.spyOn(Uint8Array.prototype, 'set');
+    let count = 0;
+    try {
+      for await (const _ of parseSSEStream(stream)) count++;
+    } finally {
+      const copies = spy.mock.calls.length;
+      spy.mockRestore();
+      // only lines that span a chunk boundary are copied (a handful), not one copy per line
+      expect(copies).toBeLessThan(100);
+    }
+    expect(count).toBe(10_000);
+  });
+});

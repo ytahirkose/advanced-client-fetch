@@ -59,15 +59,34 @@ function createStreamAbortError(signal: AbortSignal): Error {
 }
 
 /**
- * Growable byte buffer for the current line. Slices are copied (amortised O(n) with capacity
- * doubling) instead of being kept as views: a view keeps its whole network chunk alive, so a
- * server trickling 1-byte chunks could otherwise make a 1 MiB line cost hundreds of MiB.
+ * Bytes of the current line. A line that lies within one network chunk is returned as a zero-copy
+ * view; only a line that spans chunks is copied into a reusable growable buffer. So at most one
+ * chunk is ever retained through a view (tiny trickled chunks cannot pin their backing buffers),
+ * and the common case allocates nothing per line. The returned bytes are valid until the next push.
  */
 class LineBuffer {
+  private single: Uint8Array | undefined;
   private buf = new Uint8Array(0);
   private len = 0;
+  private copying = false;
 
   push(bytes: Uint8Array): void {
+    if (!this.copying) {
+      if (this.single === undefined) {
+        this.single = bytes;
+        return;
+      }
+      // Second piece: switch to copying (the first view is released here)
+      const first = this.single;
+      this.single = undefined;
+      this.copying = true;
+      this.len = 0;
+      this.append(first);
+    }
+    this.append(bytes);
+  }
+
+  private append(bytes: Uint8Array): void {
     const needed = this.len + bytes.byteLength;
     if (needed > this.buf.byteLength) {
       const grown = new Uint8Array(Math.max(needed, this.buf.byteLength * 2, 256));
@@ -80,12 +99,21 @@ class LineBuffer {
 
   /** Bytes of the current line; the buffer starts empty again afterwards. */
   take(): Uint8Array {
+    if (!this.copying) {
+      const out = this.single ?? EMPTY_BYTES;
+      this.single = undefined;
+      return out;
+    }
     const out = this.buf.subarray(0, this.len);
-    this.buf = new Uint8Array(0);
+    this.copying = false;
     this.len = 0;
+    // keep a moderate buffer for reuse; drop very large ones
+    if (this.buf.byteLength > 64 * 1024) this.buf = new Uint8Array(0);
     return out;
   }
 }
+
+const EMPTY_BYTES = new Uint8Array(0);
 
 function stripLeadingBOM(bytes: Uint8Array): Uint8Array {
   if (bytes.byteLength >= 3 && bytes[0] === BOM_0 && bytes[1] === BOM_1 && bytes[2] === BOM_2) {

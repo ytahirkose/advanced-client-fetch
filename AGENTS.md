@@ -42,7 +42,7 @@ If `pnpm` is not on `PATH`, run it through Corepack: `corepack pnpm run <script>
   - `createSSRFProtection` validates initial URL and every `301/302/303/307/308` redirect hop (`redirect: 'manual'`), cancels rejected/replaced bodies, releases request body tees in `finally`, strips `DEFAULT_SENSITIVE_HEADERS` (+ `sensitiveHeaders`) cross-origin, never tees a registered streamed request body (307/308 needing it fails with `SecurityError('redirect')`), and fails closed when `resolveHost` errors, returns empty, or returns non-IP strings.
   - `parseSSEStream` / `parseNDJSONStream` enforce raw UTF-8 byte caps before decoding and always cancel readers & detach abort listeners in `finally`.
   - Avoid backtracking regexes on untrusted HTML/headers; `stripHtmlToText` must remain linear-time (including the raw-text closing-tag search).
-  - Line parsers copy chunk bytes (`LineBuffer`); never keep `subarray` views of network chunks across reads.
+  - Line parsers (`LineBuffer`) keep a zero-copy view only for a line inside one chunk and copy lines that span chunks; never keep views of several network chunks across reads.
   - `createSafeFetchTool` defaults `resolveHost` to `createNodeDnsResolver()` on Node-like runtimes; tests must stub `resolveHost` or mock `node:dns/promises`.
   - `deepMerge` must reject `__proto__`, `constructor`, and `prototype`.
 - **Cookie & plugin safety:** `dedupe()` defaults to in-flight-only sharing on `GET`/`HEAD`/`OPTIONS` and its default key hashes `DEDUPE_KEY_HEADERS` (credentials + `Accept*`); `cache()` skips `Authorization`/`Cookie` requests unless `cacheAuthenticated: true`, and never stores `206`/`Range`, `Set-Cookie`, streaming or > `maxEntryBytes` responses; successful unsafe methods invalidate the URL.
