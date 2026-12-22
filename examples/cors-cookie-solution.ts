@@ -1,282 +1,91 @@
 /**
- * CORS + Cookie Authentication Solution
- * 
- * This example demonstrates how Advanced Client Fetch solves the common CORS + cookie
- * authentication problem in frontend development.
+ * CORS + cookie authentication.
+ *
+ * Browser: the browser owns cookies. Send them with `withCredentials: true` (the server must answer
+ * with `Access-Control-Allow-Credentials: true` and an explicit origin), and let `xsrf()` copy the
+ * XSRF cookie into a header on same-origin unsafe requests. In development, a dev-server proxy
+ * (e.g. Vite `server.proxy: { '/api': { target: 'https://api.company.com', changeOrigin: true } }`)
+ * makes the API same-origin, so no CORS is needed at all.
+ *
+ * Server (Node.js BFF, scripts, tests): there is no browser cookie store, so use the built-in RFC 6265
+ * jar. Since 1.9.0 it refuses "supercookies" (`Domain=` set to a public suffix such as `com` or
+ * `co.uk`), is bounded, and stores cookies for the final URL after redirects.
+ *
+ * The server part runs offline with `createMockTransport`.
  */
+import {
+  createClient,
+  createCookieJar,
+  createDomainCookieMiddleware,
+  createMockTransport,
+  isHttpError
+} from 'advanced-client-fetch';
+import { createBrowserClient, xsrf } from 'advanced-client-fetch/all';
 
-// ============================================================================
-// 1. DEVELOPMENT SETUP (Vite Proxy)
-// ============================================================================
-
-// vite.config.ts
-export const viteConfig = {
-  server: {
-    proxy: {
-      '/api': {
-        target: 'https://api.company.com',
-        changeOrigin: true,
-        configure: (proxy, options) => {
-          // Advanced Client Fetch handles cookie forwarding automatically
-          proxy.on('proxyRes', (proxyRes, req, res) => {
-            // Rewrite Set-Cookie headers for localhost
-            const setCookieHeaders = proxyRes.headers['set-cookie'];
-            if (setCookieHeaders) {
-              const rewritten = setCookieHeaders.map(cookie => {
-                return cookie
-                  .replace(/Domain=api\.company\.com/gi, 'Domain=localhost')
-                  .replace(/; Secure/gi, '') // Remove Secure for localhost
-                  .replace(/SameSite=Strict/gi, 'SameSite=Lax'); // Relax SameSite
-              });
-              proxyRes.headers['set-cookie'] = rewritten;
-            }
-          });
-        }
-      }
-    }
-  }
-};
-
-// ============================================================================
-// 2. FRONTEND CLIENT SETUP
-// ============================================================================
-
-import { createBrowserClient } from '@advanced-client-fetch/presets/browser';
-
-// Create client with automatic cookie management
-const apiClient = createBrowserClient({
-  baseURL: '/api', // Proxy through same origin
-  cookies: true,   // Automatic cookie management
-  credentials: 'include', // Send cookies with requests
-  cors: true,      // Handle CORS properly
-  middleware: [
-    // Additional middleware can be added here
-  ]
-});
-
-// ============================================================================
-// 3. AUTHENTICATION FLOW
-// ============================================================================
-
-class AuthService {
-  private client = apiClient;
-
-  async login(email: string, password: string) {
-    try {
-      // Login request - cookies will be automatically set
-      const response = await this.client.post('/auth/login', {
-        email,
-        password
-      });
-
-      // Advanced Client Fetch automatically handles:
-      // - Set-Cookie header parsing
-      // - Cookie storage
-      // - Cookie sending on subsequent requests
-      
-      return response.data;
-    } catch (error) {
-      console.error('Login failed:', error);
-      throw error;
-    }
-  }
-
-  async getProfile() {
-    try {
-      // Profile request - cookies will be automatically sent
-      const response = await this.client.get('/auth/profile');
-      
-      // No need to manually handle cookies!
-      // Advanced Client Fetch does it automatically
-      
-      return response.data;
-    } catch (error) {
-      console.error('Profile fetch failed:', error);
-      throw error;
-    }
-  }
-
-  async logout() {
-    try {
-      // Logout request
-      await this.client.post('/auth/logout');
-      
-      // Advanced Client Fetch will automatically clear cookies
-      // when the server responds with Set-Cookie: auth_token=; Max-Age=0
-      
-    } catch (error) {
-      console.error('Logout failed:', error);
-      throw error;
-    }
-  }
+// 1. Browser ---------------------------------------------------------------------------
+export function createBrowserApi() {
+  return createBrowserClient({
+    baseURL: '/api', // same-origin through the dev proxy / reverse proxy
+    withCredentials: true, // fetch credentials: 'include'
+    plugins: [xsrf({ cookieName: 'XSRF-TOKEN', headerName: 'X-XSRF-TOKEN' })] // presets keep your plugins
+  });
 }
 
-// ============================================================================
-// 4. REACT HOOK INTEGRATION
-// ============================================================================
-
-import { useState, useEffect } from 'react';
-
-export function useAuth() {
-  const [user, setUser] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const authService = new AuthService();
-
-  useEffect(() => {
-    // Check if user is already authenticated
-    authService.getProfile()
-      .then(user => {
-        setUser(user);
-        setLoading(false);
-      })
-      .catch(() => {
-        setUser(null);
-        setLoading(false);
-      });
-  }, []);
-
-  const login = async (email: string, password: string) => {
-    setLoading(true);
-    try {
-      const user = await authService.login(email, password);
-      setUser(user);
-      return user;
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const logout = async () => {
-    setLoading(true);
-    try {
-      await authService.logout();
-      setUser(null);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  return { user, loading, login, logout };
-}
-
-// ============================================================================
-// 5. ADVANCED COOKIE MANAGEMENT
-// ============================================================================
-
-import { createCookieJar, createCookieMiddleware } from '@advanced-client-fetch/core';
-
-class AdvancedAuthService {
-  private client = apiClient;
-  private cookieJar = createCookieJar();
-
-  constructor() {
-    // Add custom cookie middleware
-    this.client = createBrowserClient({
-      baseURL: '/api',
-      cookies: true,
-      credentials: 'include',
-      middleware: [
-        createCookieMiddleware(this.cookieJar)
-      ]
-    });
-  }
-
-  async getAuthToken() {
-    // Get specific cookie
-    const token = this.cookieJar.get('auth_token');
-    return token?.value;
-  }
-
-  async setAuthToken(token: string) {
-    // Set specific cookie
-    this.cookieJar.set({
-      name: 'auth_token',
-      value: token,
-      domain: 'localhost',
-      path: '/',
-      httpOnly: true,
-      secure: false, // false for localhost
-      sameSite: 'lax'
-    });
-  }
-
-  async clearAuthToken() {
-    // Clear specific cookie
-    this.cookieJar.delete('auth_token', 'localhost', '/');
-  }
-
-  async getAllCookies() {
-    // Get all cookies
-    return this.cookieJar.getAll();
-  }
-}
-
-// ============================================================================
-// 6. PRODUCTION NGINX CONFIGURATION
-// ============================================================================
-
-export const nginxConfig = `
-# nginx.conf
-server {
-    listen 80;
-    server_name localhost;
-
-    # Proxy API requests
-    location /api/ {
-        proxy_pass https://api.company.com/;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        
-        # Handle cookies
-        proxy_cookie_domain api.company.com localhost;
-        proxy_cookie_path / /;
-        
-        # CORS headers
-        add_header Access-Control-Allow-Origin $http_origin;
-        add_header Access-Control-Allow-Credentials true;
-        add_header Access-Control-Allow-Methods "GET, POST, PUT, DELETE, OPTIONS";
-        add_header Access-Control-Allow-Headers "Content-Type, Authorization, X-Requested-With";
-        
-        # Handle preflight requests
-        if ($request_method = 'OPTIONS') {
-            add_header Access-Control-Allow-Origin $http_origin;
-            add_header Access-Control-Allow-Credentials true;
-            add_header Access-Control-Allow-Methods "GET, POST, PUT, DELETE, OPTIONS";
-            add_header Access-Control-Allow-Headers "Content-Type, Authorization, X-Requested-With";
-            add_header Access-Control-Max-Age 1728000;
-            add_header Content-Type "text/plain; charset=utf-8";
-            add_header Content-Length 0;
-            return 204;
-        }
-    }
-}
-`;
-
-// ============================================================================
-// 7. USAGE EXAMPLE
-// ============================================================================
-
-async function example() {
-  const authService = new AuthService();
-  
+export async function loadProfile() {
+  const api = createBrowserApi();
   try {
-    // Login - cookies are automatically handled
-    const user = await authService.login('user@example.com', 'password');
-    console.log('Logged in:', user);
-    
-    // Get profile - cookies are automatically sent
-    const profile = await authService.getProfile();
-    console.log('Profile:', profile);
-    
-    // Logout - cookies are automatically cleared
-    await authService.logout();
-    console.log('Logged out');
-    
+    const { data } = await api.get<{ name: string }>('/me');
+    return data;
   } catch (error) {
-    console.error('Authentication error:', error);
+    if (isHttpError(error) && error.status === 401) return null; // not logged in
+    throw error;
   }
 }
 
-export default example;
+// 2. Server-side session with a cookie jar ---------------------------------------------------
+async function serverDemo() {
+  const transport = createMockTransport([
+    {
+      method: 'POST',
+      url: 'https://app.example.com/login',
+      reply: new Response(null, {
+        status: 204,
+        headers: [
+          ['set-cookie', 'session=abc123; Path=/; Secure; HttpOnly; SameSite=Lax'],
+          ['set-cookie', 'tracker=1; Domain=com; Path=/'] // supercookie: rejected by the jar
+        ]
+      })
+    },
+    {
+      url: 'https://app.example.com/me',
+      reply: (req) =>
+        req.headers.get('cookie')?.includes('session=abc123')
+          ? Response.json({ name: 'Ada' })
+          : Response.json({ message: 'login required' }, { status: 401 })
+    },
+    { url: 'https://other.example.net/', reply: (req) => Response.json({ cookie: req.headers.get('cookie') }) }
+  ]);
+
+  const jar = createCookieJar({
+    // Optional: plug in a complete Public Suffix List; a small built-in list is always checked
+    isPublicSuffix: (domain) => domain === 'com' || domain === 'co.uk',
+    maxCookiesPerDomain: 50,
+    maxCookies: 3000,
+    maxCookieSize: 4096
+  });
+
+  // Only app.example.com (and subdomains) may read or write the jar
+  const client = createClient({ transport, plugins: [createDomainCookieMiddleware(jar, ['app.example.com'])] });
+
+  await client.post('https://app.example.com/login', { user: 'ada', password: 'demo' });
+  console.log('cookies for app.example.com:', await jar.get('https://app.example.com/'));
+  console.log('supercookie stored for example.com?', (await jar.get('https://shop.example.com/')) !== '');
+
+  const { data: me } = await client.get<{ name: string }>('https://app.example.com/me');
+  console.log('profile:', me.name);
+
+  const { data: other } = await client.get<{ cookie: string | null }>('https://other.example.net/');
+  console.log('cookie sent to another site:', other.cookie); // null
+}
+
+await serverDemo();

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>advanced-client-fetch v1.8.1 — SSRF-Safe Client &amp; Plugin Playground</title>
+  <title>advanced-client-fetch v1.9.0 — SSRF-Safe Client &amp; Plugin Playground</title>
   <style>
     :root {
       --bg: #0b1020;
@@ -56,6 +56,7 @@
       text-decoration: none;
     }
     .badge.ok { color: var(--green); border-color: rgba(52, 211, 153, 0.35); }
+    .badge.warn { color: var(--amber); border-color: rgba(251, 191, 36, 0.35); }
     .scenarios {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
@@ -230,7 +231,7 @@
   <div class="container">
     <header>
       <div>
-        <h1>advanced-client-fetch v1.8.1</h1>
+        <h1>advanced-client-fetch v1.9.0</h1>
         <p class="subtitle">SSRF-safe HTTP client for AI Agents &amp; Webhooks — powered by custom mock <code>transport</code> + real middleware plugins</p>
       </div>
       <div class="badges">
@@ -310,33 +311,35 @@
 
       <section class="card">
         <div>
-          <h2>6. New in 1.8 — Credential &amp; Agent Safety <span class="pill">allowAbsoluteUrls · schema · dedupe · fetch_url</span></h2>
-          <p>Runs against the real library with mock transports: <code>allowAbsoluteUrls: false</code> keeps an attacker-supplied absolute URL below <code>baseURL</code>, Standard Schema <code>schema</code> rejects a malformed body, <code>dedupe()</code> never merges two users' requests, and the <code>fetch_url</code> tool's <code>timeoutMs</code> deadline stops a server that stalls mid-body.</p>
+          <h2>6. Credential &amp; Agent Safety (1.8 – 1.9) <span class="pill">allowAbsoluteUrls · schema · dedupe · fetch_url</span></h2>
+          <p>Runs against the real library with <code>createMockTransport</code>: <code>allowAbsoluteUrls: false</code> keeps attacker-supplied absolute, <code>//host</code> and <code>../</code> paths below <code>baseURL</code>, Standard Schema <code>schema</code> rejects a malformed body, <code>dedupe()</code> never merges two users' requests, the <code>fetch_url</code> tool's DNS check blocks hostnames that resolve to private addresses and <code>returnErrors: true</code> hands the model structured error codes, and <code>timeoutMs</code> stops a server that stalls mid-body.</p>
         </div>
         <div class="btn-row">
           <button id="btn-abs-url" class="primary">allowAbsoluteUrls Attack</button>
           <button id="btn-schema" class="primary">Schema Validation</button>
           <button id="btn-dedupe-users" class="primary">Per-User Dedupe</button>
+          <button id="btn-tool-dns" class="primary">fetch_url DNS Check + returnErrors</button>
           <button id="btn-tool-deadline" class="primary">fetch_url Deadline + Tool Shapes</button>
         </div>
       </section>
 
       <section class="card matrix-card">
         <div>
-          <h2>7. Axios Adapter Compatibility Matrix (<code>advanced-client-fetch-axios-adapter@1.5.0</code>) <span class="pill">~3.4 KB gzipped</span></h2>
-          <p>Drop-in Axios replacement backed by Web Fetch + <code>advanced-client-fetch</code> plugins &amp; SSRF protection across Node 18+, Browsers, Edge, Deno, and Bun.</p>
+          <h2>7. Axios Adapter Compatibility Matrix (<code>advanced-client-fetch-axios-adapter@1.6.0</code>) <span class="pill">~3.4 KB gzipped</span></h2>
+          <p>Axios-compatible API backed by Web Fetch + <code>advanced-client-fetch</code> plugins &amp; SSRF protection across Node 18+ (Node 18 is EOL; covered by a runtime smoke test in CI), Browsers, Edge, Deno, and Bun.</p>
         </div>
         <table class="matrix-table">
           <thead>
             <tr><th>Capability</th><th>Axios Adapter</th><th>Notes</th></tr>
           </thead>
           <tbody>
-            <tr><td><code>get / post / put / patch / delete / head / options / request</code></td><td class="ok">Supported</td><td>Full method helpers + <code>.create(defaults)</code> isolated child instances</td></tr>
+            <tr><td><code>get / post / put / patch / delete / head / options / request</code></td><td class="ok">Supported</td><td>Full method helpers + <code>.create(defaults)</code> child instances that start from the parent's current <code>defaults</code></td></tr>
             <tr><td><code>interceptors.request</code> &amp; <code>interceptors.response</code></td><td class="ok">Supported</td><td>Async <code>.use()</code>, <code>.eject()</code>, <code>.clear()</code> + URL/data mutations</td></tr>
             <tr><td><code>transformRequest</code> / <code>transformResponse</code> / <code>params</code></td><td class="ok">Supported</td><td>Compatible request/response transform pipelines</td></tr>
-            <tr><td><code>CancelToken.source()</code> &amp; <code>AbortSignal</code></td><td class="ok">Supported</td><td>Real <code>AbortController</code> cancellation + <code>isCancel()</code></td></tr>
+            <tr><td><code>new CancelToken(executor)</code>, <code>CancelToken.source()</code> &amp; <code>AbortSignal</code></td><td class="ok">Supported</td><td>Real <code>AbortController</code> cancellation + <code>isCancel()</code>, <code>reason</code>, <code>throwIfRequested()</code></td></tr>
+            <tr><td>Response <code>headers.get()</code> / <code>has()</code></td><td class="ok">Supported</td><td>Case-insensitive helpers (non-enumerable; keys and JSON unchanged)</td></tr>
             <tr><td><code>AxiosError</code> &amp; <code>isAxiosError()</code></td><td class="ok">Supported</td><td>Preserves HTTP <code>status</code>, <code>response</code>, and error codes</td></tr>
-            <tr><td><code>allowAbsoluteUrls: false</code> / <code>fetchOptions</code></td><td class="ok">Supported</td><td>Keeps <code>url</code> below <code>baseURL</code> (axios ≥ 1.8); <code>fetchOptions.dispatcher</code> replaces <code>httpAgent</code>/<code>proxy</code></td></tr>
+            <tr><td><code>allowAbsoluteUrls: false</code> / <code>fetchOptions</code></td><td class="ok">Supported</td><td>Keeps <code>url</code> below <code>baseURL</code> (axios ≥ 1.8); <code>//host</code> and <code>../</code> escapes reject with <code>ERR_INVALID_URL</code>; <code>fetchOptions.dispatcher</code> replaces <code>httpAgent</code>/<code>proxy</code></td></tr>
             <tr><td><code>plugins: [createSSRFProtection(), retry(), cache()]</code></td><td class="ok">Built-in</td><td>Pass any <code>advanced-client-fetch</code> security or resilience plugin</td></tr>
           </tbody>
         </table>
@@ -369,20 +372,25 @@
         { label: '../dist/all.js', path: '../dist/all.js' },
         { label: './dist/index.js', path: './dist/index.js' },
         { label: '../dist/index.js', path: '../dist/index.js' },
-        { label: 'esm.sh/advanced-client-fetch@1.8.1/all', path: 'https://esm.sh/advanced-client-fetch@1.8.1/all' },
-        { label: 'esm.sh/advanced-client-fetch@1.8.1', path: 'https://esm.sh/advanced-client-fetch@1.8.1' }
+        { label: 'esm.sh/advanced-client-fetch@1.9.0/all', path: 'https://esm.sh/advanced-client-fetch@1.9.0/all' },
+        { label: 'esm.sh/advanced-client-fetch@1.9.0', path: 'https://esm.sh/advanced-client-fetch@1.9.0' }
       ];
 
+      // Prefer a bundle that ships the real plugins (`/all`). A core-only bundle is kept as a
+      // fallback, and the page then says that plugin scenarios use inline stand-ins.
+      let coreOnly = null;
       for (const c of candidates) {
         try {
           const mod = await import(c.path);
           if (typeof mod.createClient === 'function' && typeof mod.createSafeClient === 'function') {
-            return { source: c.label, mod };
+            if (typeof mod.retry === 'function') return { source: c.label, mod, realPlugins: true };
+            coreOnly ??= { source: c.label, mod, realPlugins: false };
           }
         } catch {
           // Try next candidate
         }
       }
+      if (coreOnly) return coreOnly;
 
       // Inline minimal fallback if offline without dist/
       function fallbackCreateClient({ baseURL = '', transport, plugins = [] } = {}) {
@@ -471,6 +479,7 @@
 
       return {
         source: 'inline fallback',
+        realPlugins: false,
         mod: {
           createClient: fallbackCreateClient,
           createSafeClient: fallbackCreateSafeClient,
@@ -481,11 +490,18 @@
       };
     }
 
-    const { source, mod } = await loadLibrary();
-    badgeEl.textContent = `Loaded: ${source}`;
-    badgeEl.classList.add('ok');
+    const { source, mod, realPlugins } = await loadLibrary();
+    const libVersion = typeof mod.VERSION === 'string' ? ` v${mod.VERSION}` : '';
+    if (realPlugins) {
+      badgeEl.textContent = `Loaded: ${source}${libVersion} · real plugins`;
+      badgeEl.classList.add('ok');
+    } else {
+      badgeEl.textContent = `Loaded: ${source}${libVersion} · plugin stand-ins`;
+      badgeEl.classList.add('warn');
+      appendLog(`Loaded ${source}: the real plugins (advanced-client-fetch/all) could not be loaded, so retry / dedupe / cache / timeout scenarios use simplified inline stand-ins.`, 'warn');
+    }
 
-    // Provide lightweight plugin shims only if a core-only bundle loaded
+    // Lightweight plugin stand-ins, used only when no `/all` bundle could be loaded (see badge)
     const createClient = mod.createClient;
     const createSafeClient = mod.createSafeClient;
     const isSafeUrl = mod.isSafeUrl || mod.validateUrlForSSRF;
@@ -880,10 +896,10 @@
       logEl.innerHTML = '';
     });
 
-    // Scenario 6: features added in 1.8
+    // Scenario 6: features added in 1.8 / 1.9
     const needs18 = (names) => {
       const missing = names.filter((n) => typeof mod[n] !== 'function');
-      if (missing.length) appendLog(`  Requires the 1.8 build (missing: ${missing.join(', ')})`, 'warn');
+      if (missing.length) appendLog(`  Requires a newer build (missing: ${missing.join(', ')})`, 'warn');
       return missing.length === 0;
     };
 
@@ -901,6 +917,16 @@
       await make(false).get(userPath);
       appendLog(`  default (true): ${seen[0]}`, 'err');
       appendLog(`  allowAbsoluteUrls: false → ${seen[1]}`, 'ok');
+      await make(false).get('//attacker.example.net/collect');
+      appendLog(`  '//attacker.example.net/collect' → ${seen[2]}`, 'ok');
+      for (const escape of ['../admin', '%2e%2e/admin']) {
+        try {
+          await make(false).get(escape);
+          appendLog(`  '${escape}' was NOT rejected (older build?)`, 'warn');
+        } catch (err) {
+          appendLog(`  '${escape}' → ${err.name}: path must stay below /v1`, 'ok');
+        }
+      }
     });
 
     document.getElementById('btn-schema').addEventListener('click', async () => {
@@ -935,11 +961,47 @@
       appendLog(`  transport calls: ${calls} (alice shared, bob separate)`, calls === 2 ? 'ok' : 'warn');
     });
 
+    document.getElementById('btn-tool-dns').addEventListener('click', async () => {
+      appendLog('--- Scenario 6d: fetch_url DNS check + returnErrors (1.9) ---', 'info');
+      if (!needs18(['createSafeFetchTool', 'createMockTransport', 'isSafeFetchToolError'])) return;
+      const transport = mod.createMockTransport([
+        { url: 'https://docs.example.com/', reply: { headers: { 'content-type': 'text/html' }, body: '<h1>Docs</h1><script>track()<\/script><p>Hello agent</p>' } },
+        { url: 'https://docs.example.com/report.pdf', reply: { headers: { 'content-type': 'application/pdf' }, body: '%PDF-1.7' } }
+      ]);
+      // On Node.js / Bun / Deno the tool resolves hostnames with createNodeDnsResolver() by default.
+      // Browsers have no DNS API, so this page passes a simulated resolver with the same records.
+      const fakeDns = { 'localtest.me': ['127.0.0.1'], 'metadata.example.net': ['169.254.169.254'] };
+      const tool = mod.createSafeFetchTool({
+        transport,
+        resolveHost: async (host) => fakeDns[host] ?? ['93.184.215.14'],
+        allowedContentTypes: ['text/', 'application/json'],
+        returnErrors: true
+      });
+      appendLog('  createSafeFetchTool({ returnErrors: true, allowedContentTypes: [\'text/\', \'application/json\'] })', 'info');
+      for (const url of [
+        'https://docs.example.com/',
+        'http://localtest.me:3000/admin',
+        'http://metadata.example.net/latest/meta-data/',
+        'http://[::ffff:127.0.0.1]/',
+        'https://docs.example.com/report.pdf',
+        'file:///etc/passwd'
+      ]) {
+        const result = await tool.execute({ url });
+        if (mod.isSafeFetchToolError(result)) {
+          appendLog(`  ${url} → { error: { code: '${result.error.code}' } }`, 'err');
+        } else {
+          appendLog(`  ${url} → ${result.status} ${JSON.stringify(result.text)}`, 'ok');
+        }
+      }
+      appendLog('  Blocked calls never reached the transport; error messages never include resolved IPs.', 'info');
+    });
+
     document.getElementById('btn-tool-deadline').addEventListener('click', async () => {
-      appendLog('--- Scenario 6d: fetch_url tool deadline & provider shapes ---', 'info');
+      appendLog('--- Scenario 6e: fetch_url tool deadline & provider shapes ---', 'info');
       if (!needs18(['createSafeFetchTool', 'toAnthropicTool', 'toOpenAITool'])) return;
       const tool = mod.createSafeFetchTool({
         timeoutMs: 400,
+        resolveHost: async () => ['93.184.215.14'], // simulated DNS (Node.js resolves for real by default)
         transport: async () => new Response(new ReadableStream({
           start(c) { c.enqueue(new TextEncoder().encode('<p>partial')); },
           pull() { return new Promise(() => {}); } // server stalls after the first chunk
@@ -953,6 +1015,9 @@
       }
       appendLog(`  Anthropic: ${JSON.stringify(Object.keys(mod.toAnthropicTool(tool)))}`, 'info');
       appendLog(`  OpenAI: ${JSON.stringify(mod.toOpenAITool(tool, { strict: true }).function.name)} (strict)`, 'info');
+      if (typeof mod.toAISDKTool === 'function') {
+        appendLog(`  Vercel AI SDK: ${JSON.stringify(Object.keys(mod.toAISDKTool(tool)))} (pass the SDK's jsonSchema as 2nd arg)`, 'info');
+      }
     });
 
     // Run initial SSRF preset display cleanly without cluttering log

@@ -89,7 +89,8 @@ advanced-client-fetch/
 │   └── presets/        # Platform presets
 ├── docs/               # Documentation
 ├── examples/           # Usage examples
-└── tests/              # Integration tests
+├── scripts/            # Build helpers, dist + Node 18 runtime smoke tests
+└── demo/               # Static interactive demo (GitHub Pages)
 ```
 
 ## 🐛 Bug Reports
@@ -112,7 +113,7 @@ When requesting features, please include:
 ## 🔧 Development Setup
 
 ### Prerequisites
-- Node.js 18+
+- Node.js 20+ for development and tests (the published package supports Node.js 18+, checked by the CI runtime smoke job)
 - pnpm 8+
 
 ### Commands
@@ -139,7 +140,7 @@ pnpm lint:fix
 pnpm clean
 
 # Type check
-pnpm type-check
+pnpm typecheck
 ```
 
 ### Package-specific Commands
@@ -153,8 +154,8 @@ pnpm --filter @advanced-client-fetch/plugins build
 pnpm --filter @advanced-client-fetch/plugins test
 
 # Axios adapter
-pnpm --filter @advanced-client-fetch/axios-adapter build
-pnpm --filter @advanced-client-fetch/axios-adapter test
+pnpm --filter advanced-client-fetch-axios-adapter build
+pnpm --filter advanced-client-fetch-axios-adapter test
 
 # Presets package
 pnpm --filter @advanced-client-fetch/presets build
@@ -190,9 +191,7 @@ git commit -m "docs: update README with new examples"
 
 ## 🤝 Community
 
-- [GitHub Discussions](https://github.com/advanced-client-fetch/advanced-client-fetch/discussions) - General discussions
-- [GitHub Issues](https://github.com/advanced-client-fetch/advanced-client-fetch/issues) - Bug reports and feature requests
-- [Discord](https://discord.gg/advanced-client-fetch) - Real-time chat (coming soon)
+- [GitHub Issues](https://github.com/ytahirkose/advanced-client-fetch/issues) - Bug reports and feature requests
 
 ## 📄 License
 

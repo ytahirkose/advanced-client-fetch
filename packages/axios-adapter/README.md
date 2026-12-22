@@ -6,7 +6,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-Ready-blue.svg)](https://www.typescriptlang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://github.com/ytahirkose/advanced-client-fetch/blob/main/LICENSE)
 
-Drop-in Axios-compatible adapter powered by `advanced-client-fetch` (~3 KB gzipped) with interceptors, transforms, `CancelToken`, `AxiosError` metadata, and optional SSRF/retry plugins across Node.js, Browsers, Edge, Deno, and Bun.
+Axios-compatible adapter powered by `advanced-client-fetch` (~3.4 KB gzipped) with interceptors, transforms, `CancelToken` (constructor and `source()`), `AxiosError` metadata, and optional SSRF/retry plugins across Node.js, Browsers, Edge, Deno, and Bun.
 
 **[Live Demo →](https://ytahirkose.github.io/advanced-client-fetch/)** · **[Full Guide →](https://github.com/ytahirkose/advanced-client-fetch/blob/main/docs/GUIDE.md)** · **[Core Package →](https://github.com/ytahirkose/advanced-client-fetch/blob/main/README.md)**
 
@@ -35,22 +35,30 @@ api.interceptors.request.use((config) => {
 
 const { data } = await api.get('/users');
 const created = await api.post('/users', { name: 'Ada Lovelace' });
+
+// axios-style cancellation (constructor form or CancelToken.source())
+let cancel!: (message?: string) => void;
+const pending = api.get('/slow', { cancelToken: new api.CancelToken((c: typeof cancel) => (cancel = c)) });
+cancel('user navigated away'); // pending rejects; api.isCancel(error) === true
 ```
+
+Testing without a network: pass `transport: createMockTransport([...])` from `advanced-client-fetch`.
 
 ## Compatibility Matrix
 
 | Feature | Support | Notes |
 |---------|---------|-------|
-| `.get / .post / .put / .patch / .delete / .head / .options / .request` | Supported | Plus callable instance `api(config)` / `api(url, config)` and `.create(defaults)` |
-| `defaults` | Supported | Mutable; applied on every request (`headers.common`, per-method header groups) |
+| `.get / .post / .put / .patch / .delete / .head / .options / .request` | Supported | Plus callable instance `api(config)` / `api(url, config)` and `.create(defaults)`; a child starts from the parent's *current* `defaults`, including changes made after the parent was created (axios behaviour) |
+| `defaults` | Supported | Mutable; applied on every request. `defaults.headers.common` and per-method groups (`get`, `post`, ...) exist up front, so `api.defaults.headers.common['X-App'] = 'web'` works |
 | `.interceptors.request` / `.interceptors.response` | Supported | Axios ordering: request interceptors run in **reverse** insertion order, response interceptors in insertion order; `onRejected` handlers are called and can recover by returning a value |
 | `baseURL`, `params`, `paramsSerializer`, `validateStatus`, `auth` (basic), `timeout` | Supported | Per request and via `defaults` |
-| `allowAbsoluteUrls` (axios ≥ 1.8) | Supported | `false` keeps every `url` below `baseURL` (use it when `url` can come from user input) |
+| `allowAbsoluteUrls` (axios ≥ 1.8) | Supported | `false` keeps every `url` below `baseURL` (use it when `url` can come from user input); protocol-relative (`//evil.example`) and `../` paths that would escape it reject with `ERR_INVALID_URL` (1.6.0) |
 | `fetchOptions` / `transport` (core options) | Supported | e.g. `fetchOptions: { dispatcher: new ProxyAgent(...) }` for proxies or `createSafeLookup()` DNS pinning |
 | `transformRequest` / `transformResponse` | Supported | `transformResponse` receives the parsed body |
 | `responseType` | Supported | `json` (lenient: non-JSON bodies stay strings), `text`, `blob`, `arraybuffer`, `stream` |
-| `CancelToken.source()` / `AbortSignal` / `.isCancel()` | Supported | Backed by native `AbortController` |
-| `AxiosError` / `.isAxiosError()` | Supported | Axios codes `ERR_BAD_REQUEST`, `ERR_BAD_RESPONSE`, `ERR_NETWORK`, `ECONNABORTED`, `ERR_CANCELED`; `error.response.data` / `headers` populated |
+| `new CancelToken(executor)` / `CancelToken.source()` / `AbortSignal` / `.isCancel()` | Supported | Backed by native `AbortController`; tokens expose `reason`, `promise`, `throwIfRequested()` |
+| Response `headers` | Supported | Plain lower-cased object plus case-insensitive `get()` / `has()` helpers (non-enumerable, so keys and JSON are unchanged) |
+| `AxiosError` / `.isAxiosError()` | Supported | Axios codes `ERR_BAD_REQUEST`, `ERR_BAD_RESPONSE`, `ERR_NETWORK`, `ECONNABORTED`, `ERR_CANCELED`, `ERR_INVALID_URL`; `error.response.data` / `headers` populated |
 | `maxContentLength` / `maxBodyLength` / `maxRedirects: 0` / `withCredentials` | Supported | Enforced by the core client |
 | `onUploadProgress` / `onDownloadProgress` | With plugin | Add `progress()` from `advanced-client-fetch/all` to `plugins` |
 | `proxy`, `httpAgent`, `httpsAgent`, `socketPath`, `decompress`, `maxRate`, `xsrf*`, `adapter` | Not supported | Accepted for typing only (`@deprecated`); use `fetchOptions.dispatcher`, a custom `transport` or plugins |

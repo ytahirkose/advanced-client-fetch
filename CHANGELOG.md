@@ -2,6 +2,68 @@
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-22
+
+### Behaviour changes (please read)
+- **`createSafeFetchTool()` checks DNS by default on Node.js / Bun / Deno.** Hostnames are resolved (`createNodeDnsResolver()`) before every request and redirect hop, and every address must be public, so names such as `localtest.me` that resolve to `127.0.0.1` are blocked. Adds one cached DNS lookup per host; fails closed where DNS is unavailable. Opt out with `resolveHost: false`, or pass your own `resolveHost`.
+- **Credential headers are stripped on cross-origin redirects** in `createSafeClient()` / the fetch tool: `Authorization`, `Cookie`, `Proxy-Authorization`, `X-API-Key`, `Api-Key`, `X-Auth-Token`, `X-Access-Token`, `X-Goog-Api-Key`, `X-CSRF-Token`, `X-XSRF-Token` (`DEFAULT_SENSITIVE_HEADERS`). Add your own with `sensitiveHeaders: [...DEFAULT_SENSITIVE_HEADERS, 'x-my-token']`. A redirect `Location` with `user:pass@` is rejected.
+- **`allowAbsoluteUrls: false` also keeps the path below `baseURL`** (`'../admin'` and encoded variants throw `ValidationError`); previously only the host was pinned. `isWithinBaseURL()` is exported.
+- **`MemoryCookieJar` rejects "supercookies"**: `Domain=` set to a public suffix (`com`, `co.uk`, `github.io`, … a small built-in list; plug in a full list with `new MemoryCookieJar({ isPublicSuffix })`) is rejected unless it equals the host (then the cookie is host-only); `Domain=` on IP hosts must match exactly; cookies with control characters are rejected. The jar is bounded (`maxCookiesPerDomain` 50, `maxCookies` 3000, `maxCookieSize` 4096, oldest evicted). Cookies are stored for the final URL after redirects.
+- **`createNodeClient()` caches only responses with explicit freshness** (`Cache-Control: max-age`/`s-maxage` or `Expires`) — it used to cache every 200 GET for 5 minutes. Opt out: `createNodeClient({ cache: { requireCacheHeaders: false } })`.
+- **`rateLimit()` default key is the request origin** (one budget per upstream host, as APIs enforce limits) instead of the full URL, where every query string got its own budget. Restore with `keyGenerator: (req) => req.url`. `defaultRateLimitKey` is exported.
+- **`cache()` / `cacheWithSWR()` / `cacheWithCustomTTL()`** never store responses with `Set-Cookie`, streaming responses (SSE / NDJSON / `responseType: 'stream'`) or bodies larger than `maxEntryBytes` (default 5 MiB); honour request `Cache-Control: no-store` / `no-cache`; a successful `POST`/`PUT`/`PATCH`/`DELETE` invalidates cached entries of the same URL; `cacheOnlyGET: false` keys bodies. `MemoryCacheStorage` evicts least-recently-used entries.
+- **Presets keep your `plugins`.** `createNodeClient({ plugins: [...] })` (and browser/edge/deno/bun) used to drop them silently; they now run after the preset middleware.
+- **SSE `retry:`** in a block without `data:` is reported on the next event (EventSource behaviour) instead of being dropped.
+- **Error bodies of `responseType: 'stream'` / `'document'` requests (and `sse()` / `ndjson()`) are not read** when the status is an error; `error.data` is `undefined` and `error.response.body` is still readable. (An endless error stream used to hang the call.)
+
+### Security & Bug Fixes (`advanced-client-fetch`)
+- **Node 18:** the client crashed with `crypto is not defined` on Node 18 without `--experimental-global-webcrypto` (every request id). Node 18 is now smoke-tested in CI on the built package.
+- **`stripHtmlToText` / fetch tool:** quadratic-time search for `</script>`/`</style>` let a crafted page burn seconds of CPU per call; now linear. Quote handling and numeric entities (`&#0;`, surrogates, out-of-range → U+FFFD) fixed.
+- **`dedupe()`:** with `retry()` before it (the order used by every preset) a retryable 503 hung the request forever; one caller's abort or timeout rejected every waiting caller; single callers got a needlessly buffered clone; streaming (SSE/NDJSON) requests were shared. Each caller now gets its own response and abort; the shared request is aborted only when every caller aborted. `MemoryDedupeStorage` honours `maxAge` and is bounded (`maxEntries`, default 1000).
+- **Redirect replay (`createSafeClient`):** 307/308 replays used a tee of every request body (doubling memory for uploads); registered bodies are replayed directly and a streamed upload that would need replay fails with `SecurityError('redirect')` instead of being buffered.
+- **Downloads stayed linked/abortable incorrectly** with `timeout()` or `retry({ timeoutPerAttempt | totalTimeout })`: the timeout aborted a body that was already being read, or abort listeners leaked for raw `Response` results. Signals stay linked until the body ends, then are released.
+- **`circuitBreaker()`:** concurrent failures each wrote a stale copy of the circuit, so a burst of 503s never opened it.
+- **`cacheWithSWR()`:** background revalidation reused the caller's context (an outer middleware could see the revalidation response or a closed signal); it now runs on its own forked context and signal.
+- **SSE / NDJSON parsers:** tiny network chunks kept their whole backing buffers alive (up to ~250× memory for a long line); line bytes are copied into a growable buffer.
+- **`createSafeLookup`:** a throwing `isAllowed` crashed the process from inside a DNS callback; it now blocks the address. The callback runs exactly once.
+- **`createSecurityGuards` rate limiter:** pruning ran on every request once more than 1000 hosts were tracked (O(n) per request); it is amortised and LRU-capped.
+- **`maxContentLength`** is now enforced for `responseType: 'stream'` / `'document'` while the body is read, not only via `Content-Length`.
+- **Query params:** `Date` values are serialised as ISO 8601 and objects as JSON (were local date strings / `[object Object]`); params are inserted before a `#fragment`; a query string in `baseURL` is kept.
+- **`CancelToken.subscribe()`** on an already-cancelled token no longer retains the listener.
+- **`isLocalhost()`** matched hostnames such as `127.0.0.1.nip.io`; the `127.0.0.0/8` rule now applies to IP literals only. `isPrivateIP()` also covers `2001:2::/48`, `2001:10::/28`, `2001:20::/28`, `3fff::/20`, `5f00::/16`.
+- **`metrics()`:** a throwing `onMetrics` sink no longer turns a successful request into a failure.
+- **`createProductionNodeClient()`** passed an unsupported `staleWhileRevalidate` flag to `cache()`; removed (use `cacheWithSWR()` for SWR).
+- **`createAttemptSignal()`** no longer mutates the caller's signal when no timeout is set.
+- **Lazy loaders** use `node:` specifiers and `globalThis.crypto` (browser bundles no longer reference bare `crypto` / `zlib`).
+
+### Features (`advanced-client-fetch`)
+- **`createSafeFetchTool({ returnErrors: true })`** — failures resolve to `{ url, error: { code, message } }` (`invalid_input`, `url_not_allowed`, `too_large`, `unsupported_content_type`, `timeout`, `aborted`, `fetch_failed`) that agents can hand straight back to the model; messages never contain resolved IP addresses. Helpers `isSafeFetchToolError()`, `toSafeFetchToolError()`.
+- **`allowedContentTypes`** (fetch tool) — reject other content types before reading the body; **`allowedDomains` / `blockedDomains`** aliases.
+- **`toAISDKTool(tool, jsonSchema)`** — Vercel AI SDK adapter without a dependency (pass the SDK's `jsonSchema`).
+- **`createMockTransport(routes)`** — in-memory transport for tests and demos (method/URL/RegExp/predicate routes, `times`, JSON bodies, delays that respect aborts, recorded `calls`).
+- **`idempotencyKey()`** plugin — one `Idempotency-Key` per logical POST/PATCH, reused across retries in any plugin order (kept on `ctx.meta.idempotencyKey`), also as a caller plugin of a preset.
+- **`retry({ retryAfterExceedsCap: 'stop' })`** — return the 429/503 instead of retrying early when `Retry-After` is longer than the cap.
+- **`blockHttpsDowngrade`** security option — reject `https:` → `http:` redirects.
+- **`cache({ requireCacheHeaders, maxEntryBytes })`**, **`createCookieJar(options)`**, **`MemoryCookieJarOptions`**, **`createDomainCookieMiddleware`** (now exported, as documented in SECURITY.md), **`attachResponseCleanup()`**.
+
+### Deprecated
+- `lazyLoaders` / `lazyLoad*` helpers (use dynamic `import('node:…')`).
+- `CacheOptions.respectHeaders` (never had an effect; headers are always respected).
+
+### Features & Fixes (`advanced-client-fetch-axios-adapter@1.6.0`)
+- **Security:** with `allowAbsoluteUrls: false`, protocol-relative (`//evil.example`) and `../` paths escaped `baseURL` (sending default headers elsewhere); they now reject with `ERR_INVALID_URL`.
+- `CancelToken` works as a constructor (`new CancelToken(executor)`) as well as `CancelToken.source()`, with `reason` / `promise` / `throwIfRequested()`.
+- `instance.create()` inherits `instance.defaults` changed after creation (axios behaviour).
+- `defaults.headers.common` / per-method groups exist up front (`axios.defaults.headers.common['X'] = …` works).
+- Response headers have case-insensitive `get()` / `has()` (non-enumerable; keys and JSON unchanged).
+
+### Tooling & docs
+- Node 18 runtime smoke job in CI (built package, ESM + CJS, plugins, safe client, SSE, fetch tool, adapter); `test:dist` runs it.
+- Bundle check that the browser build has no bare Node built-in imports.
+- Internal `@advanced-client-fetch/*` workspace packages are marked `private`.
+- `examples/` rewritten against the published entry points (they run offline with `createMockTransport`) and type-checked in CI (`examples/tsconfig.json`); `examples/basic-usage.js` is now `examples/basic-crud.js`.
+- MIGRATION.md samples fixed (`plugins`, `window`/`requests`, `withCredentials`, mock-transport tests) and an "Upgrading to 1.9.0" table added; SECURITY.md, AGENTS.md, CONTRIBUTING.md, README, GUIDE, API reference, llms.txt, SKILL.md and the demo updated. RELEASE_NOTES.md now points to this changelog (the 1.0 notes are kept as a marked historical document).
+
 ## [1.8.1] - 2026-12-21
 
 ### Fixes

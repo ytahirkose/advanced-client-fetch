@@ -1,65 +1,69 @@
 /**
- * Axios Migration Example
- * 
- * This example shows how to migrate from Axios to Advanced Client Fetch
- * using the Axios adapter for a smooth transition.
+ * Migrating from axios (JavaScript / ESM).
+ *
+ * Step 1 — swap the import, keep your code:
+ *     - import axios from 'axios';
+ *     + import { createAxiosAdapter } from 'advanced-client-fetch-axios-adapter';
+ *     + const axios = createAxiosAdapter();
+ *
+ * Step 2 — add what axios does not have: plugins (retry, cache, rate limit), SSRF protection,
+ *          `allowAbsoluteUrls: false` for user-controlled paths.
+ *
+ * Step 3 (optional) — move hot paths to the native client (`res.data` envelope, `query` instead
+ *          of `params`, plugins instead of interceptors).
+ *
+ * Runs offline with `createMockTransport`.
  */
+import { createAxiosAdapter } from 'advanced-client-fetch-axios-adapter';
+import { createClient, createMockTransport } from 'advanced-client-fetch';
+import { retry, cache, rateLimit } from 'advanced-client-fetch/all';
 
-import { createAxiosAdapter } from '@advanced-client-fetch/axios-adapter';
-import { retry, cache, rateLimit } from '@advanced-client-fetch/plugins';
+const transport = createMockTransport([
+  { method: 'GET', url: /\/users(\?.*)?$/, reply: { body: [{ id: 1, name: 'Leanne' }] } },
+  { method: 'GET', url: /\/users\/1$/, reply: { body: { id: 1, name: 'Leanne' } } },
+  { method: 'POST', url: /\/users$/, reply: async (req) => Response.json({ id: 11, ...(await req.json()) }, { status: 201 }) }
+]);
 
-// Create Axios-compatible client
+// Step 1 + 2: axios API, plus plugins from advanced-client-fetch/all
 const axios = createAxiosAdapter({
   baseURL: 'https://jsonplaceholder.typicode.com',
-  timeout: 5000,
+  timeout: 5_000,
+  transport, // remove to use the network
   plugins: [
     retry({ retries: 3 }),
-    cache({ ttl: 60000 }),
-    rateLimit({ requests: 100, window: 60000 })
+    cache({ ttl: 60_000 }),
+    rateLimit({ requests: 100, window: 60_000 }) // per origin by default
   ]
 });
 
-async function axiosMigrationExample() {
-  try {
-    // Same Axios API
-    console.log('=== Axios-compatible API ===');
-    
-    // GET request (same as Axios)
-    const response = await axios.get('/users');
-    console.log('Users:', response.data.length);
-    console.log('Status:', response.status);
-    console.log('Headers:', response.headers);
+axios.interceptors.request.use((config) => {
+  config.headers = { ...config.headers, Authorization: 'Bearer token' };
+  return config;
+});
 
-    // POST request (same as Axios)
-    const newPost = await axios.post('/posts', {
-      title: 'My New Post',
-      body: 'This is the content',
-      userId: 1
-    });
-    console.log('Created post:', newPost.data.id);
+// Unchanged axios code
+const { data: users } = await axios.get('/users', { params: { _limit: 5 } });
+console.log('users:', users.length);
 
-    // Request with config (same as Axios)
-    const config = {
-      params: { userId: 1 },
-      headers: { 'X-Custom-Header': 'MyValue' },
-      timeout: 10000
-    };
-    
-    const posts = await axios.get('/posts', config);
-    console.log('Posts with config:', posts.data.length);
+const { data: user } = await axios.get('/users/1');
+console.log('user:', user.name);
 
-    // Error handling (same as Axios)
-    try {
-      await axios.get('/nonexistent');
-    } catch (error) {
-      console.log('Error status:', error.response?.status);
-      console.log('Error message:', error.message);
-    }
+const { status, data: created } = await axios.post('/users', { name: 'New User' });
+console.log('created:', status, created.id);
 
-  } catch (error) {
-    console.error('Error:', error.message);
-  }
+try {
+  await axios.get('/does-not-exist');
+} catch (error) {
+  if (axios.isAxiosError(error)) console.log('axios error:', error.code, error.response?.status);
 }
 
-// Run the example
-axiosMigrationExample();
+// Step 3: the same requests with the native client
+const client = createClient({
+  baseURL: 'https://jsonplaceholder.typicode.com',
+  headers: { authorization: 'Bearer token' },
+  transport,
+  plugins: [retry({ retries: 3 }), cache({ ttl: 60_000 })]
+});
+
+const res = await client.get('/users', { query: { _limit: 5 } }); // `query` instead of `params`
+console.log('native client:', res.status, res.data.length); // body in `res.data`

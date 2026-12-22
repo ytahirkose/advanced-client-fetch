@@ -1,6 +1,12 @@
-# 🚀 Advanced Client Fetch v1.0.0 - Initial Release
+# Release notes
 
-> **Note (historical document):** the `@advanced-client-fetch/*` package names below were never published. Install `advanced-client-fetch` (core; plugins and presets via `advanced-client-fetch/all`) and `advanced-client-fetch-axios-adapter`. See CHANGELOG.md for current behaviour.
+**Current release notes live in [CHANGELOG.md](./CHANGELOG.md)** (latest: `advanced-client-fetch` 1.9.0 and `advanced-client-fetch-axios-adapter` 1.6.0, 2026-12-22). For upgrade steps see [MIGRATION.md](./MIGRATION.md).
+
+---
+
+## Historical: v1.0.0 initial release notes
+
+> **Historical document — do not copy code from here.** The `@advanced-client-fetch/*` package names were never published and several APIs shown below changed (e.g. `retry({ retries })`, `timeout({ timeout })`, responses are `{ data, status, headers }`, the adapter has no default export). Install `advanced-client-fetch` (plugins and presets via `advanced-client-fetch/all`) and `advanced-client-fetch-axios-adapter`, and use the README for current examples.
 
 ## 🎉 What's New
 

@@ -9,8 +9,8 @@ Use this skill when making outbound HTTP requests to untrusted URLs (AI agents, 
 
 ## Package Choice
 
-- `advanced-client-fetch`: Core client, SSRF helpers, `createSafeLookup`, `createNodeDnsResolver`, `createSafeFetchTool`, `toAnthropicTool`, `toOpenAITool`, `client.sse`, `client.ndjson`, `parseSSEStream`, `parseNDJSONStream`, cookies, errors.
-- `advanced-client-fetch/all`: Core + plugins (`retry`, `timeout`, `cache`, `cacheWithSWR`, `dedupe`, `rateLimit`, `circuitBreaker`, `metrics`, `progress`, `xsrf`) + runtime presets.
+- `advanced-client-fetch`: Core client, SSRF helpers, `createSafeLookup`, `createNodeDnsResolver`, `createSafeFetchTool`, `toAnthropicTool`, `toOpenAITool`, `toAISDKTool`, `isSafeFetchToolError`, `createMockTransport`, `client.sse`, `client.ndjson`, `parseSSEStream`, `parseNDJSONStream`, cookies, errors.
+- `advanced-client-fetch/all`: Core + plugins (`retry`, `timeout`, `cache`, `cacheWithSWR`, `dedupe`, `rateLimit`, `circuitBreaker`, `metrics`, `progress`, `xsrf`, `idempotencyKey`) + runtime presets.
 
 Remember: every standard client method resolves to `{ data, status, statusText, headers, config, request, meta }`.
 
@@ -42,21 +42,28 @@ try {
 ## 2. AI Agent `fetch_url` Tool (`createSafeFetchTool`)
 
 ```ts
-import { createSafeFetchTool, createNodeDnsResolver } from 'advanced-client-fetch';
+import { createSafeFetchTool, isSafeFetchToolError } from 'advanced-client-fetch';
 
 export const fetchUrlTool = createSafeFetchTool({
   name: 'fetch_url',
-  resolveHost: createNodeDnsResolver({ ttlMs: 0 }),
+  // DNS check is on by default on Node.js / Bun / Deno (createNodeDnsResolver); `resolveHost: false` disables it
   maxBytes: 2 * 1024 * 1024,
   timeoutMs: 15_000,
   maxChars: 20_000,
-  stripHtml: true
+  stripHtml: true,
+  allowedContentTypes: ['text/', 'application/json'],
+  returnErrors: true // failures -> { url, error: { code, message } } instead of exceptions
 });
 
 // MCP: { name, description, inputSchema } as-is. Anthropic: toAnthropicTool(fetchUrlTool).
-// OpenAI: toOpenAITool(fetchUrlTool, { strict: true }). Vercel AI SDK: pass { abortSignal } as 2nd arg.
+// OpenAI: toOpenAITool(fetchUrlTool, { strict: true }).
+// Vercel AI SDK: tools: { fetch_url: toAISDKTool(fetchUrlTool, jsonSchema) } (jsonSchema from 'ai').
 const output = await fetchUrlTool.execute({ url: 'https://example.com' }, { abortSignal });
-// output = { url, status, contentType, text, truncated, bytesRead }
+if (isSafeFetchToolError(output)) {
+  // output.error.code: 'url_not_allowed' | 'timeout' | 'too_large' | 'unsupported_content_type' | ...
+} else {
+  // output = { url, status, contentType, text, truncated, bytesRead }
+}
 ```
 
 ## 2b. Connect-time DNS-rebinding guard (`createSafeLookup`, Node.js)
@@ -74,8 +81,23 @@ const safe = createSafeClient({
 ## 2c. Validate responses / keep requests on baseURL
 
 ```ts
-const api = createClient({ baseURL: 'https://api.example.com', allowAbsoluteUrls: false });
+const api = createClient({ baseURL: 'https://api.example.com/v1', allowAbsoluteUrls: false });
 const { data } = await api.get<z.infer<typeof User>>(userPath, { schema: User }); // Standard Schema
+// 'https://evil.test' and '//evil.test' stay below /v1; '../admin' -> ValidationError
+```
+
+## 2d. Tests without network (`createMockTransport`)
+
+```ts
+import { createClient, createMockTransport } from 'advanced-client-fetch';
+
+const transport = createMockTransport([
+  { method: 'GET', url: '/users/1', reply: { body: { id: 1 } } },
+  { url: /\/flaky$/, reply: { status: 503 }, times: 2 },
+  { url: /\/flaky$/, reply: { body: 'ok' } }
+]);
+const api = createClient({ baseURL: 'https://api.test', transport });
+// transport.calls -> recorded Request clones
 ```
 
 ## 3. Bounded SSE Streaming (`client.sse`)
@@ -126,7 +148,10 @@ for await (const record of client.ndjson<{ id: number; text: string }>(
 
 ## Safety Checklist
 
-- Always pass `resolveHost: createNodeDnsResolver()` on Node.js servers fetching user/LLM-provided URLs (leave `ttlMs: 0` to avoid stale DNS rebinding windows).
+- Pass `resolveHost: createNodeDnsResolver()` to `createSafeClient` on Node.js servers fetching user/LLM-provided URLs (leave `ttlMs: 0` to avoid stale DNS rebinding windows). `createSafeFetchTool` already does this by default on Node.js / Bun / Deno; do not pass `resolveHost: false` for untrusted URLs.
+- Use `returnErrors: true` on the fetch tool in agent loops; check results with `isSafeFetchToolError()`.
+- Custom credential headers (e.g. `x-my-token`) must be added to `sensitiveHeaders: [...DEFAULT_SENSITIVE_HEADERS, 'x-my-token']` to be stripped on cross-origin redirects.
+- Add `idempotencyKey()` when retrying `POST`/`PATCH` (`retryAll()`); retries reuse the key.
 - Do NOT put `cache()` or `dedupe()` inside `createSafeClient({ plugins })` — plugins run per redirect hop.
 - For DNS-rebinding immunity on Node.js, add `fetchOptions: { dispatcher: new Agent({ connect: { lookup: createSafeLookup() } }) }`.
 - When a path can come from user/LLM input and the client has `baseURL` + credentials, set `allowAbsoluteUrls: false`.

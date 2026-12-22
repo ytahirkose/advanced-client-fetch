@@ -18,7 +18,9 @@ npm install advanced-client-fetch-axios-adapter
 
 Entry points:
 - `advanced-client-fetch` — lightweight core client, error hierarchy, interceptors, cookie jar, SSRF security utilities.
-- `advanced-client-fetch/all` — core + all plugins (`retry`, `timeout`, `cache`, `dedupe`, `rateLimit`, `circuitBreaker`, `metrics`, `progress`, `xsrf`, `proxy`, `httpAgents`) + platform presets.
+- `advanced-client-fetch/all` — core + all plugins (`retry`, `timeout`, `cache`, `dedupe`, `rateLimit`, `circuitBreaker`, `metrics`, `progress`, `xsrf`, `idempotencyKey`, `proxy`, `httpAgents`) + platform presets.
+
+Supported runtimes: Node.js 18+ (Node 18 is EOL; covered by a runtime smoke test in CI), browsers, Edge runtimes, Deno and Bun.
 
 ---
 
@@ -69,12 +71,39 @@ compatibility only and have no effect (they are marked `@deprecated`); use a cus
 Set `cookies: true` (or pass a `CookieJar`) to enable an automatic server-side cookie jar. The built-in
 `MemoryCookieJar` follows the essentials of RFC 6265: `Domain` cookies reach subdomains (host-only
 cookies do not), same-name cookies on different paths coexist, `Max-Age` beats `Expires`, `Secure` /
-`__Secure-` / `__Host-` rules are enforced and values are sent back exactly as received.
+`__Secure-` / `__Host-` rules are enforced and values are sent back exactly as received. Since 1.9.0 it
+also refuses "supercookies": a `Domain=` naming a public suffix (`com`, `co.uk`, `github.io`, ... from a
+small built-in list) is rejected unless it equals the host (then the cookie is host-only), `Domain=` on
+IP hosts must match exactly, and cookies with control characters are dropped. The jar is bounded
+(oldest evicted) and cookies are stored for the final URL after redirects:
+
+```typescript
+import { createClient, createCookieJar } from 'advanced-client-fetch';
+
+const jar = createCookieJar({
+  // optional: a complete Public Suffix List (e.g. from a PSL library); the built-in list is always checked
+  isPublicSuffix: (domain) => myPublicSuffixes.has(domain),
+  maxCookiesPerDomain: 50, // defaults (RFC 6265 §6.1)
+  maxCookies: 3000,
+  maxCookieSize: 4096
+});
+const client = createClient({ cookies: jar });
+```
+
+`createDomainCookieMiddleware(jar, ['example.com'])` limits the jar to the listed domains (and their
+subdomains).
 
 **Timeouts and streams.** `timeout` covers the time until the response headers arrive (and the body
 for parsed response types). For `responseType: 'stream'`, `client.sse()` and `client.ndjson()` the
 timer stops at the headers, but your `signal` stays linked to the download until the body is fully
-read or cancelled, so `controller.abort()` always stops the transfer.
+read or cancelled, so `controller.abort()` always stops the transfer. `maxContentLength` is enforced
+while such bodies are read. For error statuses the body of a `'stream'` / `'document'` request (and of
+`sse()` / `ndjson()`) is not read: `error.data` is `undefined` and `error.response.body` is still
+readable, so an endless error stream cannot hang the call.
+
+**Query parameters.** `query` values are serialised with `URLSearchParams` semantics; arrays repeat
+the key, `Date` values become ISO 8601 strings and plain objects are JSON-encoded. Parameters are
+inserted before a `#fragment`, and a query string already present in `baseURL` is kept.
 
 ### Extra `fetch()` options (`fetchOptions`)
 
@@ -92,10 +121,21 @@ await api.get('/feed', { fetchOptions: { cache: 'no-store' } });
 
 ### Keep requests on `baseURL` (`allowAbsoluteUrls: false`)
 
-By default an absolute URL passed to a method replaces `baseURL` (axios / fetch semantics). If a path
-can come from user or LLM input, set `allowAbsoluteUrls: false`: every URL, including
-`https://other.host/...` and `//other.host/...`, is then resolved *below* `baseURL`, so default
-headers such as `Authorization` can never reach another host. It can be overridden per request.
+By default an absolute URL passed to a method replaces `baseURL` (axios / fetch semantics); a
+protocol-relative `//other.host/...` is never resolved against another host and is rejected with
+`ValidationError`. If a path can come from user or LLM input, set `allowAbsoluteUrls: false`: every URL,
+including `https://other.host/...` and `//other.host/...`, is then resolved *below* `baseURL`, and since
+1.9.0 the path must stay below the `baseURL` path too (`../admin` and encoded forms such as
+`%2e%2e/admin` reject with `ValidationError`). Default headers such as `Authorization` can therefore
+never reach another host or another part of the API. It can be overridden per request, and
+`isWithinBaseURL(url, baseURL)` exposes the same check.
+
+```typescript
+const api = createClient({ baseURL: 'https://api.example.com/v1', allowAbsoluteUrls: false });
+await api.get('https://evil.test/x'); // -> https://api.example.com/v1/https://evil.test/x
+await api.get('//evil.test/x');       // -> https://api.example.com/v1/evil.test/x
+await api.get('../admin');            // -> ValidationError
+```
 
 ### Response validation (`schema`, Standard Schema v1)
 
@@ -111,7 +151,26 @@ const { data } = await api.get<z.infer<typeof Todo>>('/todos/1', { schema: Todo 
 
 ### Custom Transport (Testing / Mock Server / Service Workers)
 
-Pass a custom `transport: (req: Request, fetchOptions?) => Promise<Response>` to `createClient`:
+For tests and demos, `createMockTransport(routes, { fallback? })` answers from routes instead of the
+network. A route has `url` (exact URL, path such as `/users/1`, `RegExp` or predicate), optional
+`method` and `times`, and a `reply`: a `Response` (cloned per call), `{ status, headers, body, delayMs }`
+(objects become JSON; delays respect aborts) or `(request) => Response`. Unmatched requests get a
+`404`. The transport records `calls` (request clones), and has `on(route)` and `reset()`:
+
+```typescript
+import { createClient, createMockTransport } from 'advanced-client-fetch';
+
+const transport = createMockTransport([
+  { method: 'GET', url: '/users/1', reply: { body: { id: 1 } } },
+  { url: /\/flaky$/, reply: { status: 503 }, times: 2 },
+  { url: /\/flaky$/, reply: { body: 'ok' } }
+]);
+const api = createClient({ baseURL: 'https://api.test', transport });
+await api.get('/users/1'); // data: { id: 1 }
+transport.calls[0].url;    // 'https://api.test/users/1'
+```
+
+Or pass any `transport: (req: Request, fetchOptions?) => Promise<Response>` to `createClient`:
 
 ```typescript
 const api = createClient({
@@ -130,7 +189,7 @@ const api = createClient({
 
 ### Retry (`retry`, `retryIdempotent`, `retryAll`)
 
-Retries network errors, per-attempt timeouts and retryable HTTP status codes (`408`, `429`, `500`, `502`, `503`, `504`) using exponential backoff with full jitter, respects `Retry-After` (capped by `retryAfterCap`, default `maxDelay`), supports `timeoutPerAttempt` / `totalTimeout`, updates `ctx.retryCount`, and never retries user aborts. Each attempt sends a fresh clone of the request, so `retryAll()` can replay `POST` bodies. Only `GET`/`HEAD`/`OPTIONS` are retried by default:
+Retries network errors, per-attempt timeouts and retryable HTTP status codes (`408`, `429`, `500`, `502`, `503`, `504`) using exponential backoff with full jitter, respects `Retry-After` (capped by `retryAfterCap`, default `maxDelay`), supports `timeoutPerAttempt` / `totalTimeout`, updates `ctx.retryCount`, and never retries user aborts. Each attempt sends a fresh clone of the request, so `retryAll()` can replay `POST` bodies. Only `GET`/`HEAD`/`OPTIONS` are retried by default. When `Retry-After` asks for longer than the cap, `retryAfterExceedsCap: 'cap'` (default) waits the cap and retries anyway, `'stop'` returns the response to the caller right away:
 
 ```typescript
 import { createClient, retry } from 'advanced-client-fetch/all';
@@ -144,6 +203,7 @@ const client = createClient({
       factor: 2,
       jitter: true,
       respectRetryAfter: true,
+      retryAfterExceedsCap: 'stop', // Retry-After longer than retryAfterCap: return the 429/503 now
       onRetry: ({ attempt, delay, error }) => {
         console.log(`Attempt #${attempt} failed (${error.message}), retrying in ${delay}ms`);
       }
@@ -154,12 +214,12 @@ const client = createClient({
 
 ### Request Deduplication (`dedupe`)
 
-Coalesces identical concurrent **in-flight** `GET`/`HEAD`/`OPTIONS` requests into a single transport call and calls `Response.clone()` for every caller. The default key (`defaultDedupeKeyGenerator`) is method + URL + a hash of `Authorization`, `Cookie`, `Proxy-Authorization`, `X-API-Key`, `Accept` and `Accept-Language` (`DEDUPE_KEY_HEADERS`), so requests of different users or representations are never merged (before 1.8.0 they were). Nothing is remembered after the request completes unless you opt in with `maxAge` (applies to safe methods and 2xx responses only). `POST`/`PUT`/`PATCH`/`DELETE` are never deduplicated by default.
+Coalesces identical concurrent **in-flight** `GET`/`HEAD`/`OPTIONS` requests into a single transport call. Each caller gets its own response and keeps its own abort/timeout: one caller aborting does not reject the others, and the shared request is aborted only when every caller aborted. Streaming requests (SSE / NDJSON / `responseType: 'stream'`) are never shared, and `dedupe()` works behind `retry()` (the preset order). The default key (`defaultDedupeKeyGenerator`) is method + URL + a hash of `Authorization`, `Cookie`, `Proxy-Authorization`, `X-API-Key`, `Accept` and `Accept-Language` (`DEDUPE_KEY_HEADERS`), so requests of different users or representations are never merged (before 1.8.0 they were). Nothing is remembered after the request completes unless you opt in with `maxAge` (applies to safe methods and 2xx responses only). `POST`/`PUT`/`PATCH`/`DELETE` are never deduplicated by default.
 
 ```typescript
 import { createClient, dedupe, MemoryDedupeStorage, getDedupeStats } from 'advanced-client-fetch/all';
 
-const storage = new MemoryDedupeStorage();
+const storage = new MemoryDedupeStorage(/* maxEntryAge ms */ 300_000, /* maxEntries */ 1000);
 const client = createClient({
   plugins: [
     dedupe({
@@ -191,8 +251,15 @@ const r2 = await client.get('/feed'); // r2.meta.cacheHit === true (0ms)
 const r3 = await client.get('/feed', { cache: false }); // bypass for one request
 ```
 
-Only `GET` is cached, and only complete `200`/`203` responses (never `206` partial content; `Range`
-requests bypass the cache). Requests carrying `Authorization` or `Cookie` are not cached unless
+Only `GET` is cached (`cacheOnlyGET: false` also caches other methods and includes the body in the
+key), and only complete `200`/`203` responses (never `206` partial content; `Range`
+requests bypass the cache). Responses with `Set-Cookie`, streaming responses (SSE / NDJSON /
+`responseType: 'stream'`) and bodies larger than `maxEntryBytes` (default 5 MiB) are never stored. A
+request with `Cache-Control: no-store` bypasses the cache, `no-cache` skips the stored entry, and a
+successful `POST` / `PUT` / `PATCH` / `DELETE` invalidates cached entries of the same URL.
+`requireCacheHeaders: true` stores only responses with explicit freshness (`Cache-Control:
+max-age`/`s-maxage` or `Expires`; the Node.js presets set it). `MemoryCacheStorage` evicts the least
+recently used entry. Requests carrying `Authorization` or `Cookie` are not cached unless
 `cacheAuthenticated: true`; `Cache-Control: no-store | no-cache | private` and `Vary: *` responses are
 never stored, and other `Vary` headers create per-variant entries. `cacheWithSWR` revalidates stale
 entries in the background through the remaining middleware chain and your `transport` (or a custom
@@ -213,9 +280,10 @@ const client = createClient({
 
 ### Additional Built-in Plugins
 
-- `rateLimit({ requests, window, algorithm })` — client-side limiter; `algorithm: 'fixed-window'` (default) or `'sliding-window'`. Requests over the limit are rejected (not queued) with a `RateLimitError` (`retryAfter` in ms).
+- `rateLimit({ requests, window, algorithm })` — client-side limiter; `algorithm: 'fixed-window'` (default) or `'sliding-window'`. Requests over the limit are rejected (not queued) with a `RateLimitError` (`retryAfter` in ms). Since 1.9.0 the default key is the request origin (`defaultRateLimitKey`, one budget per upstream host); use `keyGenerator: (req) => req.url` for per-URL budgets.
+- `idempotencyKey({ header?, methods?, generate? })` — adds one `Idempotency-Key` (default methods `POST`, `PATCH`; `crypto.randomUUID()`) per logical request; every retry of that call reuses the key, whatever the plugin order (also as `plugins: [idempotencyKey()]` of a preset). A key set by the caller is kept.
 - `circuitBreaker({ failureThreshold, window, resetTimeout })` — trips open on repeated failures within a sliding window; open-circuit calls reject with `CircuitBreakerError`. One circuit per origin by default (since 1.8.0; use `keyGenerator: (req) => req.url` for per-URL circuits); only the half-open probe can close the circuit; storage is bounded by `maxEntries` (default 1000) and healthy circuits are dropped.
-- `metrics({ onMetrics, sampling })` — latency, status, retry count and size telemetry
+- `metrics({ onMetrics, sampling })` — latency, status, retry count and size telemetry (a throwing `onMetrics` never fails the request)
 - `progress()` — upload/download progress; per-request callbacks come from `onUploadProgress` / `onDownloadProgress` request options
 - `xsrf()` — reads the XSRF token cookie (`document.cookie` in browsers, the request `Cookie` header elsewhere) and sends it as `X-XSRF-TOKEN` on same-origin unsafe requests. It never generates tokens or sets cookies.
 - `proxy()` / `httpAgents()` — **deprecated, informational only**: they store a proxy/agent on `ctx.state` but do not change how requests are sent. Use `fetchOptions: { dispatcher: new ProxyAgent(...) }` (undici) instead.
@@ -237,11 +305,12 @@ const logger: Middleware = async (ctx, next) => {
 
 ## Security & SSRF Protection (`createSafeClient` & `createSSRFProtection`)
 
-Built-in hardening against Server-Side Request Forgery: IPv4 private/loopback/CGNAT/link-local/metadata (`169.254.169.254`), documentation and benchmark nets (`192.0.0.0/24`, `192.0.2.0/24`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`), multicast/reserved/broadcast, IPv6 (`::1`, `fe80::/10`, `fec0::/10`, `fc00::/7`, `ff00::/8`, Teredo `2001::/32`, `2001:db8::/32`), IPv4 embedded in IPv4-mapped, NAT64 (`64:ff9b::/96`) and 6to4 (`2002::/16`) addresses, **and per-hop HTTP redirect validation**.
+Built-in hardening against Server-Side Request Forgery: IPv4 private/loopback/CGNAT/link-local/metadata (`169.254.169.254`), documentation and benchmark nets (`192.0.0.0/24`, `192.0.2.0/24`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`), multicast/reserved/broadcast, IPv6 (`::1`, `fe80::/10`, `fec0::/10`, `fc00::/7`, `ff00::/8`, Teredo `2001::/32`, `2001:2::/48`, `2001:10::/28`, `2001:20::/28`, `2001:db8::/32`, `3fff::/20`, `5f00::/16`), IPv4 embedded in IPv4-mapped, NAT64 (`64:ff9b::/96`) and 6to4 (`2002::/16`) addresses, **and per-hop HTTP redirect validation**.
 
-> **DNS:** the checks above apply to IP-literal hosts. Hostnames are only resolved when you pass
-> `resolveHost: (hostname) => Promise<string[]>`; then every resolved address must pass. Without it
-> there is **no DNS-rebinding protection**. Even with it, fetch resolves the name again; on Node.js
+> **DNS:** the checks above apply to IP-literal hosts. `createSafeClient` resolves hostnames only when
+> you pass `resolveHost: (hostname) => Promise<string[]>`; then every resolved address must pass.
+> Without it there is **no DNS-rebinding protection**. (`createSafeFetchTool` resolves by default on
+> Node.js / Bun / Deno since 1.9.0; see below.) Even with it, fetch resolves the name again; on Node.js
 > add the connect-time guard `createSafeLookup()` (below) for a strict guarantee.
 >
 > **Address policy:** `allowLocalhost` governs loopback/unspecified addresses (`localhost`,
@@ -259,7 +328,9 @@ Built-in hardening against Server-Side Request Forgery: IPv4 private/loopback/CG
 - Validates the initial URL before any request executes.
 - Forces `redirect: 'manual'` and intercepts `301`, `302`, `303`, `307`, and `308` responses with a `Location` header.
 - Resolves each `Location` relative to the hop URL and re-runs `validateUrlForSSRF()` **before** issuing the next hop request (blocking `https://api.example.com/go` → `302 http://169.254.169.254/latest/meta-data/` before connecting).
-- Strips `authorization`, `cookie`, and `proxy-authorization` headers automatically on cross-origin redirects.
+- Strips credential headers on cross-origin redirects: `DEFAULT_SENSITIVE_HEADERS` (`authorization`, `cookie`, `proxy-authorization`, `x-api-key`, `api-key`, `x-auth-token`, `x-access-token`, `x-goog-api-key`, `x-csrf-token`, `x-xsrf-token`). Add your own with `sensitiveHeaders: [...DEFAULT_SENSITIVE_HEADERS, 'x-my-token']`.
+- Rejects a redirect `Location` with `user:pass@`; `blockHttpsDowngrade: true` also rejects `https:` → `http:` hops.
+- Replays registered request bodies for `307`/`308` without buffering a copy; a streamed upload that would need a replay fails with `SecurityError` (`type: 'redirect'`).
 - Preserves HTTP method semantics (`303` → `GET`, `301`/`302` `POST` → `GET`, `307`/`308` → preserves method and body) and enforces `maxRedirects` (firing `onSecurityViolation` with `type: 'redirect'`).
 
 ```typescript
@@ -346,35 +417,54 @@ lazily, so importing the package stays browser/Edge-safe.
 import {
   createSafeFetchTool,
   createSafeLookup,
-  createNodeDnsResolver,
+  isSafeFetchToolError,
   toAnthropicTool,
-  toOpenAITool
+  toOpenAITool,
+  toAISDKTool
 } from 'advanced-client-fetch';
 import { Agent } from 'undici';
 
 const fetchUrl = createSafeFetchTool({
-  resolveHost: createNodeDnsResolver(),
+  // resolveHost: default createNodeDnsResolver() on Node.js / Bun / Deno; `false` disables it
   fetchOptions: { dispatcher: new Agent({ connect: { lookup: createSafeLookup() } }) },
   maxBytes: 2 * 1024 * 1024, // byte cap (headers + streamed body)
   timeoutMs: 15_000,         // deadline for the whole call, body included
-  maxChars: 20_000           // text returned to the model
+  maxChars: 20_000,          // text returned to the model
+  allowedContentTypes: ['text/', 'application/json', 'application/xml'],
+  // allowedDomains / blockedDomains: aliases of allowedHosts / blockedHosts
+  returnErrors: true         // failures resolve to { url, error: { code, message } }
 });
 
 fetchUrl.name;        // 'fetch_url'
 fetchUrl.inputSchema; // JSON Schema: { url: string } (MCP tool shape)
 const out = await fetchUrl.execute({ url: 'https://example.com' }, { abortSignal });
-// -> { url, status, contentType, text, truncated, bytesRead }
+if (isSafeFetchToolError(out)) out.error.code; // e.g. 'url_not_allowed'
+else out.text;                                 // { url, status, contentType, text, truncated, bytesRead }
 ```
+
+**Default DNS check (since 1.9.0).** On Node.js / Bun / Deno the tool resolves every hostname
+(initial URL and each redirect hop) with `createNodeDnsResolver()` and requires every address to be
+public, so names such as `localtest.me` that resolve to `127.0.0.1` are blocked. It costs one cached
+lookup per host and fails closed when DNS is unavailable. Pass your own `resolveHost`, or
+`resolveHost: false` to only check IP literals. In browsers / Edge there is no DNS API and only
+IP-literal hosts are checked. The connect-time `createSafeLookup()` dispatcher above closes the
+remaining DNS-rebinding window.
 
 - **Anthropic Messages API:** `tools: [toAnthropicTool(fetchUrl)]`, then for each `tool_use` block call
   `fetchUrl.execute(block.input)` and send the JSON result back as a `tool_result`.
 - **OpenAI Chat Completions / Responses:** `tools: [toOpenAITool(fetchUrl, { strict: true })]`.
 - **MCP servers:** register `{ name, description, inputSchema }` as-is and call `execute()` in the
   `tools/call` handler.
-- **Vercel AI SDK:** `tool({ description: fetchUrl.description, inputSchema: jsonSchema(fetchUrl.inputSchema), execute: (input, { abortSignal }) => fetchUrl.execute(input, { abortSignal }) })`.
+- **Vercel AI SDK:** `tools: { fetch_url: toAISDKTool(fetchUrl, jsonSchema) }` (pass the SDK's own
+  `jsonSchema` helper from `ai`; no dependency is added). The adapter forwards `{ abortSignal }`.
 
-Errors (`SecurityError`, timeout, `ValidationError`, `NetworkError`) reject `execute()`; non-2xx
-statuses resolve normally with their `status`, so the model can see a 404 page.
+By default errors (`SecurityError`, timeout, `ValidationError`, `NetworkError`) reject `execute()`.
+With `returnErrors: true` they resolve to `{ url, error: { code, message } }` with `code` one of
+`invalid_input`, `url_not_allowed`, `too_large`, `unsupported_content_type`, `timeout`, `aborted`,
+`fetch_failed` (`SafeFetchToolErrorCode`); messages never contain resolved IP addresses, so the tool
+cannot be used as a DNS oracle. `isSafeFetchToolError(value)` narrows the result and
+`toSafeFetchToolError(error, url)` maps any error to the same shape. Non-2xx statuses resolve normally
+with their `status`, so the model can see a 404 page.
 
 ### Streaming LLM output (SSE / NDJSON)
 
@@ -411,7 +501,7 @@ import {
 } from 'advanced-client-fetch/all';
 ```
 
-Each preset configures defaults for timeouts, retries, caching and in-flight deduplication in its target runtime (presets never deduplicate or replay `POST`/`PUT` responses). Options you pass always win over a specialised preset's defaults (e.g. `createAPIServerClient({ cache: false })`), and `headers` may be a plain object or a `Headers` instance. Presets do not configure proxies, agents or cookies; pass a custom `transport` / `cookies` option instead. The browser preset sends no `User-Agent` header (it would force CORS preflights).
+Each preset configures defaults for timeouts, retries, caching and in-flight deduplication in its target runtime (presets never deduplicate or replay `POST`/`PUT` responses). Your own `plugins` are kept and run after the preset middleware (since 1.9.0). The Node.js preset caches only responses with explicit freshness headers (`createNodeClient({ cache: { requireCacheHeaders: false } })` restores the old "cache every 200 GET" behaviour). Options you pass always win over a specialised preset's defaults (e.g. `createAPIServerClient({ cache: false })`), and `headers` may be a plain object or a `Headers` instance. Presets do not configure proxies, agents or cookies; pass a custom `transport` / `cookies` option instead. The browser preset sends no `User-Agent` header (it would force CORS preflights).
 
 ---
 
@@ -424,7 +514,7 @@ import { createAxiosAdapter } from 'advanced-client-fetch-axios-adapter';
 
 const api = createAxiosAdapter({ baseURL: 'https://api.example.com', timeout: 5000 });
 
-api.defaults.headers = { ...api.defaults.headers, common: { 'x-app': 'web' } };
+api.defaults.headers!.common['x-app'] = 'web';
 api.interceptors.request.use((config) => {
   config.headers = { ...config.headers, Authorization: 'Bearer token' };
   return config;
@@ -441,9 +531,9 @@ try {
 }
 ```
 
-Set `allowAbsoluteUrls: false` (axios ≥ 1.8 option, client-wide or per request) to keep every `url` below `baseURL`. Core client options such as `fetchOptions` (e.g. an undici `dispatcher`) and `transport` are accepted too.
+Set `allowAbsoluteUrls: false` (axios ≥ 1.8 option, client-wide or per request) to keep every `url` below `baseURL`; protocol-relative (`//evil.example`) and `../` paths that would escape it reject with `ERR_INVALID_URL`. Core client options such as `fetchOptions` (e.g. an undici `dispatcher`) and `transport` are accepted too.
 
-Supports `.get/.post/.put/.patch/.delete/.head/.options/.request`, calling the instance as `api(config)` / `api(url, config)`, `.create()`, mutable `defaults`, `interceptors` with axios ordering (request interceptors run in reverse insertion order; `onRejected` handlers can recover), per-request `baseURL`, `params`/`paramsSerializer`, `validateStatus`, basic `auth`, `CancelToken.source()`, `getUri`, `isAxiosError`, `isCancel`, and axios error codes.
+Supports `.get/.post/.put/.patch/.delete/.head/.options/.request`, calling the instance as `api(config)` / `api(url, config)`, `.create()`, mutable `defaults`, `interceptors` with axios ordering (request interceptors run in reverse insertion order; `onRejected` handlers can recover), per-request `baseURL`, `params`/`paramsSerializer`, `validateStatus`, basic `auth`, `CancelToken` (`new CancelToken(executor)` and `CancelToken.source()`, with `reason` / `promise` / `throwIfRequested()`), `getUri`, `isAxiosError`, `isCancel`, and axios error codes. `instance.create()` starts from the instance's current `defaults` (including changes made after the instance was created), `defaults.headers.common` and per-method groups exist up front, and response headers have case-insensitive `get()` / `has()` helpers (non-enumerable, so keys and JSON are unchanged).
 
 ---
 

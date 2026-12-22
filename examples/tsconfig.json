@@ -1,0 +1,26 @@
+{
+  // Type-checks the examples against the built package (run `pnpm build` first):
+  //   npx tsc -p examples/tsconfig.json
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "types": ["node"],
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "allowJs": true,
+    "checkJs": true,
+    "baseUrl": ".",
+    "paths": {
+      "advanced-client-fetch": ["../dist/index.d.ts"],
+      "advanced-client-fetch/all": ["../dist/all.d.ts"],
+      "advanced-client-fetch-axios-adapter": ["../packages/axios-adapter/dist/index.d.ts"],
+      // Minimal typing so the examples type-check without installing undici (`npm i undici` in real apps)
+      "undici": ["./types/undici.d.ts"]
+    }
+  },
+  "include": ["./**/*.ts", "./**/*.js"]
+}

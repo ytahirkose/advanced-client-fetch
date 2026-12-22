@@ -6,7 +6,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-blue.svg)](https://www.typescriptlang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/ytahirkose/advanced-client-fetch/blob/main/LICENSE)
 
-**SSRF-hardened HTTP Client for AI Agents, Webhooks & Modern Apps.** Zero runtime dependencies, fetch-first universal runtime support (Node 18+, Browsers, Edge, Deno, Bun), hop-by-hop redirect SSRF validation, composable retry/dedupe/cache middleware, and an optional Axios adapter.
+**SSRF-hardened HTTP Client for AI Agents, Webhooks & Modern Apps.** Zero runtime dependencies, fetch-first universal runtime support (Node 18+, Browsers, Edge, Deno, Bun — Node 18 is EOL; covered by a runtime smoke test in CI), hop-by-hop redirect SSRF validation, composable retry/dedupe/cache middleware, and an optional Axios adapter.
 
 **[Live Demo →](https://ytahirkose.github.io/advanced-client-fetch/)** · **[Full Guide →](https://github.com/ytahirkose/advanced-client-fetch/blob/main/docs/GUIDE.md)** · **[Security →](https://github.com/ytahirkose/advanced-client-fetch/blob/main/SECURITY.md)** · **[llms.txt →](https://github.com/ytahirkose/advanced-client-fetch/blob/main/llms.txt)** · **[Axios Adapter →](https://github.com/ytahirkose/advanced-client-fetch/blob/main/packages/axios-adapter/README.md)** · **[Changelog →](https://github.com/ytahirkose/advanced-client-fetch/blob/main/CHANGELOG.md)**
 
@@ -18,17 +18,17 @@ npm install advanced-client-fetch
 
 One package, two entry points:
 
-- `advanced-client-fetch` — core client, SSRF guards (`createSafeClient`, `createSafeLookup`), `createNodeDnsResolver`, `createSafeFetchTool` (+ `toAnthropicTool` / `toOpenAITool`), bounded SSE/NDJSON parsers, Standard Schema response validation, cookies
-- `advanced-client-fetch/all` — everything in core **plus** plugins (`retry`, `cache`, `dedupe`, ...) and runtime presets
+- `advanced-client-fetch` — core client, SSRF guards (`createSafeClient`, `createSafeLookup`), `createNodeDnsResolver`, `createSafeFetchTool` (+ `toAnthropicTool` / `toOpenAITool` / `toAISDKTool`), bounded SSE/NDJSON parsers, Standard Schema response validation, cookies, `createMockTransport` (offline tests)
+- `advanced-client-fetch/all` — everything in core **plus** plugins (`retry`, `cache`, `dedupe`, `idempotencyKey`, ...) and runtime presets
 
 The `@advanced-client-fetch/*` workspace packages in this repository are internal build inputs and are not published.
 
 ## Quick Start: SSRF-Hardened Client (`createSafeClient`)
 
-`createSafeClient` validates the initial URL AND every `301/302/303/307/308` redirect hop (`redirect: 'manual'`) before issuing the request, blocks loopback/private/reserved/cloud-metadata IP literals (including IPv4-mapped, IPv4-translated `::ffff:0:0:0/96`, NAT64 and 6to4 IPv6 forms), enforces `maxRedirects`, and strips `Authorization`/`Cookie` headers across cross-origin redirects:
+`createSafeClient` validates the initial URL AND every `301/302/303/307/308` redirect hop (`redirect: 'manual'`) before issuing the request, blocks loopback/private/reserved/cloud-metadata IP literals (including IPv4-mapped, IPv4-translated `::ffff:0:0:0/96`, NAT64 and 6to4 IPv6 forms), enforces `maxRedirects`, and strips credential headers on cross-origin redirects (`Authorization`, `Cookie`, `Proxy-Authorization`, `X-API-Key`, `Api-Key`, `X-Auth-Token`, `X-Access-Token`, `X-Goog-Api-Key`, `X-CSRF-Token`, `X-XSRF-Token` — exported as `DEFAULT_SENSITIVE_HEADERS`). A redirect `Location` containing `user:pass@` is rejected:
 
 ```ts
-import { createSafeClient, createNodeDnsResolver } from 'advanced-client-fetch';
+import { createSafeClient, createNodeDnsResolver, DEFAULT_SENSITIVE_HEADERS } from 'advanced-client-fetch';
 import { retry } from 'advanced-client-fetch/all';
 
 // Fetcher for AI Agent `fetch_url` tools & webhook dispatchers
@@ -38,6 +38,9 @@ const safeFetch = createSafeClient({
   maxResponseSize: 5 * 1024 * 1024,
   // Dynamically imports `node:dns/promises` — safe in browser/Edge bundles
   resolveHost: createNodeDnsResolver({ ttlMs: 0 }),
+  // Strip your own credential headers too on cross-origin redirects
+  sensitiveHeaders: [...DEFAULT_SENSITIVE_HEADERS, 'x-my-token'],
+  blockHttpsDowngrade: true, // reject https: -> http: redirects (default: false)
   onSecurityViolation: (v) => console.warn('Blocked:', v.type, v.url),
   plugins: [retry({ retries: 2 })]
 });
@@ -49,21 +52,25 @@ const { data, status } = await safeFetch.get('https://api.example.com/public-fee
 ## AI Agent `fetch_url` Tool & Bounded SSE / NDJSON Streaming
 
 ```ts
-import {
-  createClient,
-  createNodeDnsResolver,
-  createSafeFetchTool
-} from 'advanced-client-fetch';
+import { createClient, createSafeFetchTool, isSafeFetchToolError } from 'advanced-client-fetch';
 
 // 1. Ready-to-register tool object ({ name, description, inputSchema, execute })
+//    On Node.js / Bun / Deno every hostname is resolved and must be public (default since 1.9.0),
+//    so `http://localtest.me/` (-> 127.0.0.1) is blocked too.
 const fetchUrlTool = createSafeFetchTool({
-  resolveHost: createNodeDnsResolver(),
   maxBytes: 2 * 1024 * 1024,
   timeoutMs: 15_000,
-  maxChars: 20_000
+  maxChars: 20_000,
+  allowedContentTypes: ['text/', 'application/json'], // reject PDFs, images, ... before reading
+  returnErrors: true // failures resolve to { url, error: { code, message } } instead of throwing
 });
 const result = await fetchUrlTool.execute({ url: 'https://example.com/docs' });
-// -> { url, status, contentType, text, truncated, bytesRead }
+if (isSafeFetchToolError(result)) {
+  // result.error.code: 'invalid_input' | 'url_not_allowed' | 'too_large' |
+  //   'unsupported_content_type' | 'timeout' | 'aborted' | 'fetch_failed' (no resolved IPs in messages)
+} else {
+  // { url, status, contentType, text, truncated, bytesRead }
+}
 
 // 2. Bounded SSE streaming (stops cleanly on `data: [DONE]`, caps bytes/events)
 const llm = createClient({ baseURL: 'https://api.openai.com' });
@@ -78,8 +85,11 @@ for await (const event of llm.sse('/v1/chat/completions', {
 }
 ```
 
-> **What "SSRF-safe" covers.** Without `resolveHost`, only IP-literal hosts are checked: a public
-> hostname that resolves to a private address (or DNS rebinding) is **not** detected. With
+> **What "SSRF-safe" covers.** `createSafeFetchTool()` resolves hostnames by default on Node.js /
+> Bun / Deno (`createNodeDnsResolver()`; one cached lookup per host, fails closed when DNS is
+> unavailable; opt out with `resolveHost: false`). `createSafeClient()` has no default resolver:
+> without `resolveHost`, only IP-literal hosts are checked and a public hostname that resolves to a
+> private address (or DNS rebinding) is **not** detected. With
 > `resolveHost` (such as `createNodeDnsResolver()`), every resolved address must pass, but fetch
 > performs its own DNS lookup afterwards, so a time-of-check/time-of-use window remains. On Node.js,
 > close it with `createSafeLookup()` (below), which checks the address the socket actually
@@ -119,7 +129,13 @@ const api = createClient({
   allowAbsoluteUrls: false
 });
 await api.get(userPath); // 'https://evil.test/x' -> https://api.example.com/v1/https://evil.test/x
+// '//evil.test/x' -> https://api.example.com/v1/evil.test/x
+// '../admin', '%2e%2e/admin' -> ValidationError (the path stays below /v1, since 1.9.0)
 ```
+
+With the default `allowAbsoluteUrls: true`, an absolute URL replaces `baseURL` (axios / fetch
+semantics), but a protocol-relative `//host/...` is never resolved against another host: it is
+rejected with `ValidationError`. `isWithinBaseURL(url, baseURL)` exposes the containment check.
 
 Security violations reject with typed errors: `SecurityError` (`type`: `ssrf` | `redirect` | `header` | `size` | `validator`) and `RateLimitError`.
 
@@ -133,33 +149,88 @@ const { data } = await api.get<z.infer<typeof User>>('/users/1', { schema: User 
 // invalid body -> ValidationError (field: 'schema', value: issues[])
 ```
 
-## Use the `fetch_url` tool with Claude, OpenAI or MCP
+## Use the `fetch_url` tool with Claude, OpenAI, the Vercel AI SDK or MCP
 
 ```ts
-import { createSafeFetchTool, toAnthropicTool, toOpenAITool } from 'advanced-client-fetch';
+import { createSafeFetchTool, toAnthropicTool, toOpenAITool, toAISDKTool } from 'advanced-client-fetch';
+import { jsonSchema } from 'ai'; // only for the Vercel AI SDK adapter
 
-const fetchUrl = createSafeFetchTool({ timeoutMs: 15_000 }); // deadline covers headers + body
+// Deadline covers headers + body; DNS is checked by default on Node.js; errors come back as data
+const fetchUrl = createSafeFetchTool({
+  timeoutMs: 15_000,
+  returnErrors: true,
+  allowedDomains: ['docs.example.com'], // optional (alias of allowedHosts); blockedDomains too
+});
 
 // Anthropic Messages API:  tools: [toAnthropicTool(fetchUrl)]
 // OpenAI Chat Completions: tools: [toOpenAITool(fetchUrl, { strict: true })]
+// Vercel AI SDK:           tools: { fetch_url: toAISDKTool(fetchUrl, jsonSchema) }  (no dependency on `ai`)
 // MCP: the tool already has the MCP shape { name, description, inputSchema }
-// Vercel AI SDK passes { abortSignal } as the 2nd argument: fetchUrl.execute(input, { abortSignal })
-const result = await fetchUrl.execute({ url: 'https://example.com/docs' });
+const result = await fetchUrl.execute({ url: 'https://example.com/docs' }, { abortSignal });
 ```
+
+With `returnErrors: true`, a blocked URL, timeout or oversized body resolves to
+`{ url, error: { code, message } }` that you can hand straight back to the model;
+`toSafeFetchToolError(err, url)` produces the same shape from any error if you keep the throwing default.
+
+## Test without a network (`createMockTransport`)
+
+```ts
+import { createClient, createMockTransport } from 'advanced-client-fetch';
+import { retry } from 'advanced-client-fetch/all';
+
+const transport = createMockTransport([
+  { method: 'GET', url: '/users/1', reply: { body: { id: 1, name: 'Ada' } } }, // JSON body
+  { url: /\/flaky$/, reply: { status: 503 }, times: 2 },                     // first 2 calls
+  { url: /\/flaky$/, reply: { body: 'ok' } }
+]);
+const api = createClient({ baseURL: 'https://api.test', transport, plugins: [retry({ retries: 2, minDelay: 1 })] });
+
+(await api.get('/users/1')).data; // { id: 1, name: 'Ada' }
+(await api.get('/flaky')).data;   // 'ok' after two 503s
+transport.calls.length;           // 4 recorded Request clones
+```
+
+Routes match by method, exact URL, path, `RegExp` or predicate; replies can be a `Response`, a
+`{ status, headers, body, delayMs }` object (delays respect aborts) or a function. Unmatched
+requests get a `404` (or `fallback`).
+
+## Upgrading to 1.9: default behaviour changes
+
+| Change | Opt out / restore |
+|--------|-------------------|
+| `createSafeFetchTool()` checks DNS on Node.js / Bun / Deno | `resolveHost: false` (or pass your own `resolveHost`) |
+| Credential headers in `DEFAULT_SENSITIVE_HEADERS` are stripped on cross-origin redirects (`createSafeClient`, fetch tool) | `sensitiveHeaders: [...]` sets the list |
+| `allowAbsoluteUrls: false` also keeps the *path* below `baseURL` (`../admin` → `ValidationError`) | none (security fix) |
+| `MemoryCookieJar` rejects public-suffix `Domain=` cookies and is bounded (50 per domain, 3000 total, 4096 bytes each) | `createCookieJar({ isPublicSuffix, maxCookiesPerDomain, maxCookies, maxCookieSize })` |
+| `createNodeClient()` caches only responses with `Cache-Control: max-age`/`s-maxage` or `Expires` | `createNodeClient({ cache: { requireCacheHeaders: false } })` |
+| `rateLimit()` keys by request origin (`defaultRateLimitKey`) | `rateLimit({ ..., keyGenerator: (req) => req.url })` |
+| `cache()` never stores `Set-Cookie`, streaming or > `maxEntryBytes` (5 MiB) responses; unsafe methods invalidate the URL | `cache({ maxEntryBytes })` changes the size limit |
+| Presets keep your `plugins` (they run after the preset middleware) | — |
+| Error bodies of `responseType: 'stream'` / `'document'` / `sse()` / `ndjson()` are not read (`error.data` is `undefined`, `error.response.body` stays readable) | — |
+
+See the [Changelog](https://github.com/ytahirkose/advanced-client-fetch/blob/main/CHANGELOG.md) for every fix.
 
 ## Comparison
 
-| Feature | `advanced-client-fetch` | `ky` | `ofetch` | `undici` |
-|---------|:-----------------------:|:----:|:--------:|:--------:|
-| Per-hop redirect SSRF validation | Built-in (`createSafeClient`) | No | No | No |
-| DNS-rebinding protection | Built-in (`createNodeDnsResolver` pre-check + `createSafeLookup` connect-time check) | No | No | Custom `connect.lookup` |
-| Standard Schema response validation | Built-in (`schema`) | Built-in | No | No |
-| `dispatcher` / extra fetch options | `fetchOptions` | Yes | Yes | Native |
-| AI agent `fetch_url` tool + HTML stripping | Built-in (`createSafeFetchTool`) | No | No | No |
-| Bounded SSE & NDJSON parsers (`maxEventBytes`, `[DONE]`) | Built-in (`client.sse` / `ndjson`) | No | No | `EventSource` (Node) |
-| Retry / dedupe / SWR cache / rate-limit / circuit breaker | Built-in (`/all`) | Retry + hooks | Retry + hooks | Interceptors (retry, cache) |
-| Universal (Node, Browser, Edge, Deno, Bun) | Yes | Yes | Yes | Node only |
-| Runtime dependencies | **0** | **0** | 3 (`destr`, `ufo`, `node-fetch-native`) | 0 |
+| Feature | `advanced-client-fetch` | `ky` 2.x | `ofetch` | `undici` | `guarded-fetch` |
+|---------|:-----------------------:|:--------:|:--------:|:--------:|:---------------:|
+| Per-hop redirect SSRF validation | Built-in (`createSafeClient`) | No | No | No (SSRF interceptor proposed upstream) | Yes |
+| DNS-rebinding protection | `createNodeDnsResolver` pre-check + `createSafeLookup` connect-time check | No | No | Custom `connect.lookup` | Yes (DNS pinning) |
+| Credential headers stripped on cross-origin redirects | Yes (`DEFAULT_SENSITIVE_HEADERS`, configurable) | — | — | — | Yes (header sanitising) |
+| Standard Schema response validation | Built-in (`schema`) | Built-in (`.json(schema)`) | No | No | — |
+| Total + per-attempt timeouts | `timeout`, `retry({ totalTimeout, timeoutPerAttempt })` | `totalTimeout` + `timeout` | `timeout` | Dispatcher timeouts | — |
+| Response size cap | `maxContentLength` / `maxResponseSize` (streamed bytes counted) | `maxResponseSize` | — | `maxResponseSize` (dispatcher option) | Bounded reads |
+| `dispatcher` / extra fetch options | `fetchOptions` | Yes | Yes | Native | — |
+| AI agent `fetch_url` tool + HTML stripping + provider adapters | Built-in (`createSafeFetchTool`, `toAnthropicTool` / `toOpenAITool` / `toAISDKTool`) | No | No | No | No (a guarded `fetch`) |
+| Bounded SSE & NDJSON parsers (`maxEventBytes`, `[DONE]`) | Built-in (`client.sse` / `ndjson`) | No | No | `EventSource` (Node) | — |
+| Retry / dedupe / SWR cache / rate-limit / circuit breaker | Built-in (`/all`) | Retry (`Retry-After` aware) + hooks | Retry + hooks | Interceptors (retry, cache, dns, redirect) | — |
+| In-memory mock transport | `createMockTransport` | — | — | `MockAgent` | — |
+| Universal (Node, Browser, Edge, Deno, Bun) | Yes | Yes | Yes | Node only | Node.js (built on `undici`) |
+| Runtime dependencies | **0** | **0** | 3 (`destr`, `ufo`, `node-fetch-native`) | 0 | 2 (`undici`, `ipaddr.js`) |
+
+"—" means not a documented feature of that library. Cells reflect each project's public docs as of
+December 2026; please open an issue if one is out of date.
 
 ## Core & Plugin Summary
 
@@ -168,17 +239,21 @@ const result = await fetchUrl.execute({ url: 'https://example.com/docs' });
 | `createSafeClient(opts?)` | `advanced-client-fetch` | SSRF-hardened client with per-hop redirect validation & credential stripping |
 | `createNodeDnsResolver(opts?)` | `advanced-client-fetch` | Dynamic `node:dns/promises` resolver hook with optional TTL cache (browser/Edge-safe) |
 | `createSafeLookup(opts?)` | `advanced-client-fetch` | Connect-time (DNS-rebinding-safe) SSRF guard for undici `Agent` / `http.Agent` (Node.js) |
-| `toAnthropicTool` / `toOpenAITool` | `advanced-client-fetch` | Convert `createSafeFetchTool()` (or any MCP-shaped tool) to provider tool definitions |
-| `createSafeFetchTool(opts?)` | `advanced-client-fetch` | AI-agent `fetch_url` tool with SSRF checks, byte cap, HTML stripping & char truncation |
+| `toAnthropicTool` / `toOpenAITool` / `toAISDKTool` | `advanced-client-fetch` | Convert `createSafeFetchTool()` (or any MCP-shaped tool) to provider tool definitions (AI SDK: pass its `jsonSchema`) |
+| `createSafeFetchTool(opts?)` | `advanced-client-fetch` | AI-agent `fetch_url` tool with SSRF + default DNS checks (Node), byte cap, content-type allowlist, HTML stripping, char truncation and `returnErrors` |
+| `isSafeFetchToolError` / `toSafeFetchToolError` | `advanced-client-fetch` | Narrow / build the `{ url, error: { code, message } }` tool failure shape |
+| `createMockTransport(routes)` | `advanced-client-fetch` | In-memory transport for tests & demos (routes, `times`, delays, recorded `calls`) |
+| `isWithinBaseURL` / `DEFAULT_SENSITIVE_HEADERS` | `advanced-client-fetch` | `baseURL` containment check / credential headers stripped on cross-origin redirects |
 | `client.sse` / `parseSSEStream` | `advanced-client-fetch` | Bounded SSE stream parser (`maxEventBytes`, `maxEvents`, `[DONE]`, abort cleanup) |
 | `client.ndjson` / `parseNDJSONStream` | `advanced-client-fetch` | Bounded NDJSON stream parser (`maxLineBytes`, `maxEvents`, `ignoreInvalidLines`) |
 | `createSSRFProtection(opts?)` | `advanced-client-fetch` | Middleware blocking IPv4/IPv6/FQDN/multicast/metadata SSRF & unsafe redirect hops |
 | `isSafeUrl` / `validateUrlForSSRF` | `advanced-client-fetch` | Fast URL & hostname SSRF validators |
 | `createClient` / `createDefaultClient` | `advanced-client-fetch` | Zero-dep fetch-first client with async interceptors & custom `transport` |
 | `retry` / `timeout` / `dedupe` / `cache` / `cacheWithSWR` | `advanced-client-fetch/all` | Exponential backoff with full jitter (`Retry-After`), `AbortController` timeouts, in-flight GET coalescing & SWR caching |
-| `rateLimit` / `circuitBreaker` / `metrics` | `advanced-client-fetch/all` | Fixed- or sliding-window rate limiter, circuit breaker with sliding failure window, timing telemetry |
+| `rateLimit` / `circuitBreaker` / `metrics` | `advanced-client-fetch/all` | Fixed- or sliding-window rate limiter (per origin by default), circuit breaker with sliding failure window, timing telemetry |
+| `idempotencyKey()` | `advanced-client-fetch/all` | One `Idempotency-Key` per logical `POST`/`PATCH`, reused across retries |
 | `createNodeClient` / `Edge` / `Browser` / `Deno` / `Bun` | `advanced-client-fetch/all` | Runtime-tuned client presets |
-| `createAxiosAdapter` | `advanced-client-fetch-axios-adapter` | Drop-in Axios compatibility layer (~3.4 KB gzipped, supports `allowAbsoluteUrls`) |
+| `createAxiosAdapter` | `advanced-client-fetch-axios-adapter` | Axios-compatible layer (~3.4 KB gzipped; `allowAbsoluteUrls`, `CancelToken`, interceptors) |
 
 ## Documentation & Links
 

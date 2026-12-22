@@ -173,38 +173,33 @@ const api = createClient({
 ### Step 2: Add Platform-Specific Features
 
 ```typescript
-// Node.js
-import { createNodeClient } from 'advanced-client-fetch/all';
+import { createNodeClient, createEdgeClient, createBrowserClient } from 'advanced-client-fetch/all';
 
-const api = createNodeClient({
+// Node.js: retry, timeout, cache and dedupe are on by default
+const nodeApi = createNodeClient({
   baseURL: 'https://api.example.com',
   retry: { retries: 3 },
   cookies: true // in-memory cookie jar
 });
-// Proxies / keep-alive agents are not preset options: pass a custom `transport`, and use
-// `createSafeClient` (from 'advanced-client-fetch') for SSRF protection.
+// Proxies / keep-alive agents: pass an undici dispatcher via `fetchOptions: { dispatcher }`.
+// For user/LLM-controlled URLs use `createSafeClient` (from 'advanced-client-fetch').
 
-// Edge Runtime
-import { createEdgeClient } from 'advanced-client-fetch/all';
-
-const api = createEdgeClient({
+// Edge runtime: retry, timeout, dedupe, metrics (no cache option)
+const edgeApi = createEdgeClient({
   baseURL: 'https://api.example.com',
-  retry: { retries: 3 },
-  cache: { ttl: 300000 }
+  retry: { retries: 3 }
 });
 
-// Browser
-import { createBrowserClient } from 'advanced-client-fetch/all';
-
-const api = createBrowserClient({
+// Browser: send cookies cross-site with withCredentials
+const browserApi = createBrowserClient({
   baseURL: 'https://api.example.com',
-  cookies: true,
-  cors: true,
-  credentials: 'include'
+  withCredentials: true
 });
 ```
 
 ### Step 3: Add Resilience Features
+
+Middleware goes into the `plugins` option (outermost first):
 
 ```typescript
 import { createClient } from 'advanced-client-fetch';
@@ -212,26 +207,11 @@ import { retry, cache, circuitBreaker, rateLimit } from 'advanced-client-fetch/a
 
 const api = createClient({
   baseURL: 'https://api.example.com',
-  middleware: [
-    retry({
-      retries: 3,
-      minDelay: 100,
-      maxDelay: 2000,
-      jitter: true
-    }),
-    cache({
-      ttl: 300000,
-      respectHeaders: true
-    }),
-    circuitBreaker({
-      failureThreshold: 5,
-      windowMs: 60000,
-      resetTimeout: 30000
-    }),
-    rateLimit({
-      maxRequests: 1000,
-      windowMs: 60000
-    })
+  plugins: [
+    retry({ retries: 3, minDelay: 100, maxDelay: 2000 }),
+    cache({ ttl: 300000 }), // Cache-Control / Vary are always respected
+    circuitBreaker({ failureThreshold: 5, window: 60000, resetTimeout: 30000 }),
+    rateLimit({ requests: 1000, window: 60000 })
   ]
 });
 ```
@@ -239,20 +219,9 @@ const api = createClient({
 ### Step 4: Update Request Methods
 
 ```typescript
-// Before (Axios)
-const users = await axios.get('/users');
-const user = await axios.post('/users', { name: 'John' });
-
-// After (Advanced Client Fetch native)
-const users = await api.get('/users');
-const user = await api.post('/users', { name: 'John' });
-
-// Or use convenience methods
-const users = await api.json('/users');
-const user = await api.json('/users', { 
-  method: 'POST', 
-  body: { name: 'John' } 
-});
+// Same shape as axios: the parsed body is on `.data`
+const { data: users } = await api.get('/users', { query: { page: 1 } });
+const { data: created } = await api.post('/users', { name: 'Ada' });
 ```
 
 ## 🔧 Common Migration Patterns
@@ -260,63 +229,38 @@ const user = await api.json('/users', {
 ### 1. CORS + Cookie Authentication
 
 ```typescript
-// Before (Axios with manual cookie handling)
-import axios from 'axios';
+// Before (Axios)
+axios.defaults.withCredentials = true;
 
-const api = axios.create({
-  baseURL: 'https://api.example.com',
-  withCredentials: true
-});
-
-// Manual cookie handling
-api.interceptors.request.use((config) => {
-  const token = getCookie('auth_token');
-  if (token) {
-    config.headers['Authorization'] = `Bearer ${token}`;
-  }
-  return config;
-});
-
-// After (Advanced Client Fetch with automatic cookie management)
+// After
 import { createBrowserClient } from 'advanced-client-fetch/all';
 
 const api = createBrowserClient({
   baseURL: 'https://api.example.com',
-  cookies: true, // Automatic cookie management
-  credentials: 'include'
+  withCredentials: true // fetch credentials: 'include'
 });
-
-// No manual cookie handling needed!
+// The server must still answer with Access-Control-Allow-Credentials: true and an explicit origin.
 ```
 
 ### 2. Retry Logic
 
 ```typescript
-// Before (Axios with manual retry)
-import axios from 'axios';
+// Before (Axios + axios-retry)
 import axiosRetry from 'axios-retry';
+axiosRetry(axios, { retries: 3, retryDelay: axiosRetry.exponentialDelay });
 
-const api = axios.create({
-  baseURL: 'https://api.example.com'
-});
-
-axiosRetry(api, {
-  retries: 3,
-  retryDelay: axiosRetry.exponentialDelay
-});
-
-// After (Advanced Client Fetch with built-in retry)
+// After
 import { createClient } from 'advanced-client-fetch';
 import { retry } from 'advanced-client-fetch/all';
 
 const api = createClient({
-  baseURL: 'https://api.example.com',
-  middleware: [
+  plugins: [
     retry({
       retries: 3,
       minDelay: 100,
       maxDelay: 2000,
-      jitter: true
+      respectRetryAfter: true,
+      retryAfterExceedsCap: 'stop' // return a 429 that asks for a longer wait than maxDelay
     })
   ]
 });
@@ -325,40 +269,12 @@ const api = createClient({
 ### 3. Caching
 
 ```typescript
-// Before (Axios with manual caching)
-import axios from 'axios';
-
-const cache = new Map();
-
-const api = axios.create({
-  baseURL: 'https://api.example.com'
-});
-
-api.interceptors.request.use((config) => {
-  const key = `${config.method}:${config.url}`;
-  if (cache.has(key)) {
-    return Promise.resolve(cache.get(key));
-  }
-  return config;
-});
-
-api.interceptors.response.use((response) => {
-  const key = `${response.config.method}:${response.config.url}`;
-  cache.set(key, response);
-  return response;
-});
-
-// After (Advanced Client Fetch with built-in caching)
 import { createClient } from 'advanced-client-fetch';
-import { cache } from 'advanced-client-fetch/all';
+import { cache, cacheWithSWR } from 'advanced-client-fetch/all';
 
 const api = createClient({
-  baseURL: 'https://api.example.com',
-  middleware: [
-    cache({
-      ttl: 300000,
-      respectHeaders: true
-    })
+  plugins: [
+    cache({ ttl: 300000 }) // or cacheWithSWR({ ttl: 60000, staleTtl: 300000 })
   ]
 });
 ```
@@ -366,71 +282,34 @@ const api = createClient({
 ### 4. Error Handling
 
 ```typescript
-// Before (Axios error handling)
-import axios from 'axios';
+import { createClient, isHttpError, isTimeoutError, isNetworkError } from 'advanced-client-fetch';
 
-const api = axios.create({
-  baseURL: 'https://api.example.com'
-});
+const api = createClient({ baseURL: 'https://api.example.com' });
 
-api.interceptors.response.use(
-  (response) => response,
-  (error) => {
-    if (error.response?.status === 401) {
-      // Handle unauthorized
-      redirectToLogin();
-    } else if (error.response?.status === 429) {
-      // Handle rate limiting
-      showRateLimitMessage();
-    } else if (error.code === 'ECONNABORTED') {
-      // Handle timeout
-      showTimeoutMessage();
-    }
-    return Promise.reject(error);
-  }
-);
-
-// After (Advanced Client Fetch error handling)
-import { createClient } from 'advanced-client-fetch';
-
-const api = createClient({
-  baseURL: 'https://api.example.com',
-  middleware: [
-    async (ctx, next) => {
-      try {
-        await next();
-      } catch (error) {
-        if (error.status === 401) {
-          redirectToLogin();
-        } else if (error.status === 429) {
-          showRateLimitMessage();
-        } else if (error.name === 'TimeoutError') {
-          showTimeoutMessage();
-        }
-        throw error;
-      }
-    }
-  ]
-});
+try {
+  await api.get('/users/1');
+} catch (error) {
+  if (isHttpError(error)) console.error(error.status, error.data);
+  else if (isTimeoutError(error)) console.error('timed out');
+  else if (isNetworkError(error)) console.error('network down');
+  else throw error;
+}
 ```
 
 ## 🎯 Migration Benefits
 
 ### Immediate Benefits (Axios Compatibility)
 
-- ✅ **Zero Code Changes**: Drop-in replacement
-- ✅ **Better Performance**: Modern fetch API
-- ✅ **Smaller Bundle**: Tree-shakeable
-- ✅ **Platform Support**: Works in Edge runtimes
+- ✅ **Familiar API**: the adapter supports the common axios surface (instances, interceptors, defaults, `CancelToken`, `validateStatus`, transforms); check the compatibility notes in the adapter README for the rest
+- ✅ **Fetch-based**: one code path for Node.js 18+, browsers, Deno, Bun and edge runtimes
+- ✅ **Zero runtime dependencies**
 
 ### Advanced Benefits (Native Advanced Client Fetch)
 
-- 🚀 **Automatic Cookie Management**: No manual cookie handling
-- 🛡️ **Security Features**: SSRF protection, header sanitization
-- 🔄 **Built-in Resilience**: Retry, circuit breaker, rate limiting
-- 📊 **Metrics Collection**: Built-in performance monitoring
-- 🌍 **Platform Optimization**: Optimized for each environment
-- 🔌 **Plugin System**: Extensible middleware architecture
+- ✅ **SSRF-safe client and AI fetch tool** (`createSafeClient`, `createSafeFetchTool`)
+- ✅ **Resilience plugins**: retry, timeout, cache/SWR, dedupe, rate limit, circuit breaker, idempotency keys
+- ✅ **Streaming**: `client.sse()` / `client.ndjson()` with size limits
+- ✅ **Standard Schema validation** (`schema` option)
 
 ## 🧪 Testing Your Migration
 
@@ -444,42 +323,46 @@ import MockAdapter from 'axios-mock-adapter';
 const mock = new MockAdapter(axios);
 mock.onGet('/users').reply(200, { users: [] });
 
-const response = await axios.get('/users');
-expect(response.data).toEqual({ users: [] });
+// After: no global fetch mock needed
+import { createClient, createMockTransport } from 'advanced-client-fetch';
 
-// After (Advanced Client Fetch tests)
-import { createClient } from 'advanced-client-fetch';
-
-const client = createClient();
-// Mock fetch globally
-global.fetch = vi.fn().mockResolvedValue(
-  new Response(JSON.stringify({ users: [] }))
-);
+const transport = createMockTransport([
+  { method: 'GET', url: '/users', reply: { body: { users: [] } } }
+]);
+const client = createClient({ baseURL: 'https://api.example.com', transport });
 
 const response = await client.get('/users');
 expect(response.data).toEqual({ users: [] });
+expect(transport.calls).toHaveLength(1);
 ```
+
+The axios adapter accepts the same `transport` option:
+`createAxiosInstance({ baseURL, transport })`.
 
 ### 2. Integration Tests
 
-```typescript
-// Test with real server
-import { createClient } from 'advanced-client-fetch';
+Run your existing integration tests against a real server; the adapter returns axios-shaped
+responses and errors (`error.response.status`, `error.code`, `axios.isCancel`).
 
-const client = createClient({
-  baseURL: 'https://httpbin.org'
-});
+## ⬆️ Upgrading to 1.9.0 (from 1.8.x)
 
-test('GET request', async () => {
-  const response = await client.get('/get');
-  expect(response.status).toBe(200);
-});
+No API was removed. These defaults changed (security or correctness fixes); each has an opt-out:
 
-test('POST request', async () => {
-  const response = await client.post('/post', { name: 'test' });
-  expect(response.status).toBe(200);
-});
-```
+| Change | Opt-out / old behaviour |
+|---|---|
+| `createSafeFetchTool()` resolves DNS and checks every address on Node.js / Bun / Deno | `createSafeFetchTool({ resolveHost: false })` |
+| `createSafeClient()` strips credential headers (`DEFAULT_SENSITIVE_HEADERS`) on cross-origin redirects; `user:pass@` redirect targets are rejected | `sensitiveHeaders: []` (not recommended) or your own list |
+| `allowAbsoluteUrls: false` also rejects paths that leave the `baseURL` path (`../`) | build the URL yourself and pass `allowAbsoluteUrls: true` |
+| `MemoryCookieJar` rejects public-suffix / mismatched-IP `Domain` cookies and is bounded | `new MemoryCookieJar({ isPublicSuffix: () => false, maxCookies: Infinity, maxCookiesPerDomain: Infinity })` |
+| `createNodeClient()` caches only responses with `Cache-Control: max-age` / `Expires` | `createNodeClient({ cache: { requireCacheHeaders: false } })` |
+| `rateLimit()` counts per origin instead of per URL | `rateLimit({ ..., keyGenerator: (req) => req.url })` |
+| `cache()` family never stores `Set-Cookie`, streaming or > 5 MiB responses; writes invalidate the URL | `cache({ maxEntryBytes: Infinity })` for big bodies; the other rules have no opt-out |
+| Presets keep the `plugins` you pass (they used to be dropped) | remove the `plugins` option |
+| SSE `retry:` in a block without data is reported on the next event | ignore `event.retry` |
+| Error bodies of `stream` / `document` / `sse()` / `ndjson()` requests are not read (`error.data` is `undefined`) | read `error.response.body` yourself |
+
+Axios adapter 1.6.0: `allowAbsoluteUrls: false` rejects `//host` and `../` with `ERR_INVALID_URL`;
+`create()` starts from the parent's *current* `defaults`; `CancelToken` also works as a constructor.
 
 ## ⬆️ Upgrading to 1.8.0 (from 1.7.x)
 
@@ -501,77 +384,50 @@ No API was removed, but a few defaults changed (see CHANGELOG):
 
 ### Issue 1: CORS Errors
 
-```typescript
-// Problem: CORS errors in browser
-// Solution: Use browser preset with CORS support
-
-import { createBrowserClient } from 'advanced-client-fetch/all';
-
-const client = createBrowserClient({
-  baseURL: 'https://api.example.com',
-  cors: true,
-  credentials: 'include'
-});
-```
+CORS is enforced by the browser, not by the HTTP client. The server must send the right
+`Access-Control-Allow-*` headers; with cookies use `withCredentials: true` and an explicit
+`Access-Control-Allow-Origin` (not `*`).
 
 ### Issue 2: Cookie Not Sent
 
 ```typescript
-// Problem: Cookies not being sent
-// Solution: Enable automatic cookie management
-
 import { createBrowserClient } from 'advanced-client-fetch/all';
 
-const client = createBrowserClient({
-  baseURL: 'https://api.example.com',
-  cookies: true,
-  credentials: 'include'
-});
+const api = createBrowserClient({ baseURL: 'https://api.example.com', withCredentials: true });
 ```
+
+In Node.js there is no browser cookie store: use `cookies: true` (in-memory jar) or pass a `CookieJar`.
 
 ### Issue 3: Edge Runtime Compatibility
 
 ```typescript
-// Problem: Code doesn't work in Edge runtime
-// Solution: Use edge preset
-
 import { createEdgeClient } from 'advanced-client-fetch/all';
 
 const client = createEdgeClient({
   baseURL: 'https://api.example.com',
-  retry: { retries: 2 },
-  cache: { ttl: 300000 }
+  retry: { retries: 2 }
 });
 ```
 
 ### Issue 4: Bundle Size
 
 ```typescript
-// Problem: Large bundle size
-// Solution: Use tree-shaking and specific imports
-
-// Instead of importing everything
-import * as advancedClientFetch from 'advanced-client-fetch';
-
-// Import only what you need
+// Core only (client, errors, SSRF-safe client, streaming, fetch tool)
 import { createClient } from 'advanced-client-fetch';
+
+// Plugins and presets come from /all, which shares core with the main entry
 import { retry } from 'advanced-client-fetch/all';
 ```
 
 ## 📚 Additional Resources
 
-- [Advanced Client Fetch Documentation](https://advanced-client-fetch.dev)
-- [Examples Repository](https://github.com/advanced-client-fetch/examples)
-- [Community Discord](https://discord.gg/advanced-client-fetch)
-- [GitHub Issues](https://github.com/advanced-client-fetch/advanced-client-fetch/issues)
+- [README](./README.md) and [Guide](./docs/GUIDE.md)
+- [API reference](./docs/api.md)
+- [Examples](./examples/)
+- [Interactive demo](https://ytahirkose.github.io/advanced-client-fetch/)
+- [CHANGELOG](./CHANGELOG.md)
 
 ## 🤝 Need Help?
 
-If you encounter any issues during migration:
-
-1. Check the [Common Issues](#-common-issues-and-solutions) section
-2. Search [GitHub Issues](https://github.com/advanced-client-fetch/advanced-client-fetch/issues)
-3. Ask in [Discord](https://discord.gg/advanced-client-fetch)
-4. Create a new issue with your specific problem
-
-Happy migrating! 🚀
+1. Read the [Guide](./docs/GUIDE.md) and [API reference](./docs/api.md)
+2. Search or open [GitHub Issues](https://github.com/ytahirkose/advanced-client-fetch/issues)

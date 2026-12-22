@@ -1,54 +1,80 @@
 /**
- * Basic usage example for Advanced Client Fetch
+ * Basic usage (TypeScript): requests, the response envelope, query params, typed errors.
+ *
+ * Runs offline: `createMockTransport` answers instead of the network. Remove the `transport`
+ * option to talk to a real API.
+ *
+ *   node examples/basic-usage.ts        (Node.js 22.18+ / 24 strip TypeScript types natively)
  */
+import {
+  createClient,
+  createMockTransport,
+  isHttpError,
+  isNetworkError,
+  isTimeoutError,
+  type ClientResponse
+} from 'advanced-client-fetch';
+import { retry, timeout } from 'advanced-client-fetch/all';
 
-import { createClient } from '../packages/core/dist/index.js';
-import { retry, timeout } from '../packages/plugins/dist/index.js';
+interface Post {
+  id: number;
+  title: string;
+  userId: number;
+}
 
-// Create a basic client
+const transport = createMockTransport([
+  { method: 'GET', url: '/posts/1', reply: { body: { id: 1, title: 'Hello', userId: 7 } } },
+  {
+    method: 'GET',
+    url: (url) => url.pathname === '/posts',
+    reply: (req) => {
+      const userId = Number(new URL(req.url).searchParams.get('userId'));
+      return Response.json([{ id: 2, title: 'By user', userId }]);
+    }
+  },
+  {
+    method: 'POST',
+    url: '/posts',
+    reply: async (req) => Response.json({ id: 101, ...(await req.json()) }, { status: 201 })
+  },
+  { method: 'GET', url: '/missing', reply: { status: 404, body: { message: 'Not found' } } },
+  { url: '/slow', reply: { body: 'late', delayMs: 1_000 } }
+]);
+
 const client = createClient({
   baseURL: 'https://jsonplaceholder.typicode.com',
-  headers: {
-    'User-Agent': 'advanced-client-fetch/0.1.0',
-  },
-  middleware: [
-    retry({ retries: 3, minDelay: 100, maxDelay: 2000 }),
-    timeout({ timeout: 10000 }),
-  ],
+  headers: { 'user-agent': 'my-app/1.0' },
+  transport,
+  // Plugins come from `advanced-client-fetch/all`; the first plugin is the outermost
+  plugins: [retry({ retries: 1, minDelay: 50 }), timeout({ timeout: 300 })]
 });
 
-async function main() {
-  try {
-    console.log('🚀 Testing Advanced Client Fetch...');
-    
-    // GET request
-    const users = await client.get('/users');
-    console.log('✅ GET /users:', users.length, 'users');
-    
-    // POST request
-    const newPost = await client.post('/posts', {
-      title: 'Advanced Client Fetch Test',
-      body: 'This is a test post',
-      userId: 1,
-    });
-    console.log('✅ POST /posts:', newPost.id);
-    
-    // JSON helper
-    const post = await client.json<{ id: number; title: string }>('/posts/1');
-    console.log('✅ JSON helper:', post.title);
-    
-    // Text helper
-    const text = await client.text('/posts/1');
-    console.log('✅ Text helper:', text.length, 'characters');
-    
-    console.log('🎉 All tests passed!');
-    
-  } catch (error) {
-    console.error('❌ Error:', error);
-  }
+// 1. Every method resolves to an envelope: { data, status, statusText, headers, request, meta }
+const res: ClientResponse<Post> = await client.get<Post>('/posts/1');
+console.log(res.status, res.data.title, res.headers['content-type']);
+
+// 2. Query parameters use `query` (arrays repeat the key, Dates become ISO 8601)
+const { data: posts } = await client.get<Post[]>('/posts', { query: { userId: 7 } });
+console.log('posts of user 7:', posts.length);
+
+// 3. Plain objects are sent as JSON
+const created = await client.post<Post>('/posts', { title: 'New post', userId: 7 });
+console.log('created:', created.status, created.data.id);
+
+// 4. Non-2xx statuses reject with ClientError / ServerError (parsed body in `error.data`)
+try {
+  await client.get('/missing');
+} catch (error) {
+  if (isHttpError(error)) console.log('HTTP error:', error.status, error.data);
 }
 
-// Run if this file is executed directly
-if (import.meta.url === `file://${process.argv[1]}`) {
-  main();
+// 5. Timeouts and network failures have type guards too
+try {
+  await client.get('/slow');
+} catch (error) {
+  if (isTimeoutError(error)) console.log('timed out');
+  else if (isNetworkError(error)) console.log('network error');
+  else throw error;
 }
+
+console.log('requests sent:', transport.calls.length);

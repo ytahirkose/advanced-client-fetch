@@ -1,115 +1,102 @@
 /**
- * Advanced Plugins Example
- * 
- * This example shows how to use advanced plugins
- * for production-ready HTTP clients.
+ * Advanced plugins: retry (Retry-After aware), idempotency keys, circuit breaker, rate limit,
+ * in-flight dedupe, SWR cache and metrics — all from `advanced-client-fetch/all`.
+ *
+ * Runs offline with `createMockTransport`.
+ *
+ *   node examples/advanced-plugins.js
  */
+import {
+  createClient,
+  createMockTransport,
+  retry,
+  idempotencyKey,
+  circuitBreaker,
+  rateLimit,
+  dedupe,
+  cacheWithSWR,
+  metrics,
+  isHttpError,
+  isRateLimitError,
+  isCircuitBreakerError
+} from 'advanced-client-fetch/all';
 
-import { createClient } from '@advanced-client-fetch/core';
-import { 
-  retry, 
-  cache, 
-  rateLimit, 
-  circuitBreaker, 
-  dedupe, 
-  metrics 
-} from '@advanced-client-fetch/plugins';
+let orderAttempts = 0;
+const seenIdempotencyKeys = new Set();
 
-// Create a production-ready client
+const transport = createMockTransport([
+  // Two 503s, then success: retry() replays the POST with the same Idempotency-Key
+  {
+    method: 'POST',
+    url: '/orders',
+    reply: (req) => {
+      seenIdempotencyKeys.add(req.headers.get('idempotency-key'));
+      orderAttempts++;
+      return orderAttempts < 3
+        ? new Response(null, { status: 503, headers: { 'retry-after': '0' } })
+        : Response.json({ id: 'ord_1' }, { status: 201 });
+    }
+  },
+  { url: '/catalog', reply: { body: { items: ['a', 'b'] }, delayMs: 50 } },
+  { url: '/down', reply: { status: 500 } },
+  { url: '/rate-limited', reply: { status: 429, headers: { 'retry-after': '3600' } } }
+]);
+
 const client = createClient({
-  baseURL: 'https://api.example.com',
+  baseURL: 'https://shop.example.com',
+  transport,
   plugins: [
-    // Retry with exponential backoff
+    // Outermost first. Every retry attempt reuses the same Idempotency-Key.
+    metrics({ onMetrics: (m) => console.log(`[metrics] ${m.method} ${m.url} -> ${m.status ?? m.error} (${m.retries} retries)`) }),
+    idempotencyKey(), // POST / PATCH get one Idempotency-Key per logical request
     retry({
       retries: 3,
-      minDelay: 1000,
-      maxDelay: 10000,
-      respectRetryAfter: true,
-      onRetry: (attempt, delay, error) => {
-        console.log(`Retry attempt ${attempt} after ${delay}ms:`, error.message);
-      }
+      minDelay: 10,
+      methods: ['GET', 'HEAD', 'OPTIONS', 'POST'], // POST is safe to retry thanks to the idempotency key
+      retryAfterExceedsCap: 'stop', // Retry-After longer than the cap: return the 429 instead of retrying early
+      onRetry: ({ attempt, delay, response }) => console.log(`  retry #${attempt} in ${delay}ms (status ${response?.status})`)
     }),
-
-    // Cache with SWR
-    cache({
-      ttl: 60000,
-      staleWhileRevalidate: true,
-      keyGenerator: (req) => `${req.method}:${req.url}`
-    }),
-
-    // Rate limiting
-    rateLimit({
-      requests: 100,
-      window: 60000,
-      keyGenerator: (req) => req.url,
-      onLimitReached: (key, limit) => {
-        console.log(`Rate limit reached for ${key}: ${limit}`);
-      }
-    }),
-
-    // Circuit breaker
     circuitBreaker({
-      failureThreshold: 5,
-      window: 60000,
-      resetTimeout: 30000,
-      onStateChange: (key, state, failures) => {
-        console.log(`Circuit breaker ${key} changed to ${state} (${failures} failures)`);
-      }
+      failureThreshold: 3,
+      window: 10_000,
+      resetTimeout: 5_000,
+      onStateChange: (key, state) => console.log(`  circuit ${key} -> ${state}`)
     }),
-
-    // Request deduplication
-    dedupe({
-      maxAge: 30000,
-      maxPending: 10,
-      keyGenerator: (req) => `${req.method}:${req.url}`,
-      onDedupe: (key) => {
-        console.log(`Request deduplicated: ${key}`);
-      }
-    }),
-
-    // Metrics collection
-    metrics({
-      onMetrics: (data) => {
-        console.log('Request metrics:', {
-          url: data.url,
-          method: data.method,
-          status: data.status,
-          duration: data.duration,
-          retries: data.retries,
-          cacheHit: data.cacheHit
-        });
-      },
-      sampling: 0.1 // 10% sampling
-    })
+    // Default key since 1.9.0: the request origin (one budget per upstream host)
+    rateLimit({ requests: 50, window: 1_000, algorithm: 'sliding-window' }),
+    dedupe(), // concurrent identical GETs share one transport call
+    cacheWithSWR({ ttl: 30_000, staleTtl: 60_000 })
   ]
 });
 
-async function advancedExample() {
+// 1. Retried POST with a stable idempotency key
+const order = await client.post('/orders', { sku: 'a', qty: 1 });
+console.log('order:', order.data, '| attempts:', orderAttempts, '| distinct keys:', seenIdempotencyKeys.size);
+
+// 2. Three concurrent GETs -> one transport call (dedupe), then served from cache
+await Promise.all([client.get('/catalog'), client.get('/catalog'), client.get('/catalog')]);
+const cached = await client.get('/catalog');
+console.log('catalog cache hit:', cached.meta.cacheHit);
+
+// 3. Retry-After: 3600 exceeds the cap -> the 429 comes back immediately
+try {
+  await client.get('/rate-limited');
+} catch (error) {
+  if (isHttpError(error)) console.log('429 returned without waiting an hour:', error.status);
+  else throw error;
+}
+
+// 4. Failures open the circuit (one circuit per origin: the two 503s above count too);
+//    later calls fail fast with CircuitBreakerError
+for (let i = 0; i < 3; i++) {
   try {
-    console.log('=== Advanced Plugins Example ===');
-    
-    // Make multiple requests to test plugins
-    const promises = [
-      client.get('/users'),
-      client.get('/users'), // Should be deduplicated
-      client.get('/posts'),
-      client.get('/comments')
-    ];
-
-    const responses = await Promise.all(promises);
-    console.log('All requests completed:', responses.length);
-
-    // Test error handling
-    try {
-      await client.get('/nonexistent');
-    } catch (error) {
-      console.log('Error handled by plugins:', error.message);
-    }
-
+    await client.get('/down', { retry: false });
   } catch (error) {
-    console.error('Error:', error.message);
+    if (isCircuitBreakerError(error)) console.log('circuit open, failing fast');
+    else if (isRateLimitError(error)) console.log('client-side rate limit hit');
+    else if (isHttpError(error)) console.log('upstream error', error.status);
+    else throw error;
   }
 }
 
-// Run the example
-advancedExample();
+console.log('transport calls:', transport.calls.length);
