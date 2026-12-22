@@ -96,11 +96,16 @@ describe('dedupe (second review pass)', () => {
       plugins: [dedupe()],
       transport: async () => {
         seen = json({ a: 1 });
+        // A single caller must read the original body: cloning would leave an unread tee branch
+        seen.clone = () => {
+          throw new Error('cloned');
+        };
         return seen;
       }
     });
-    const res = await client.get('https://api.test/one', { responseType: 'document' });
-    expect(res.data).toBe(seen);
+    const res = await client.get<Response>('https://api.test/one', { responseType: 'document' });
+    expect(await res.data.json()).toEqual({ a: 1 });
+    expect(seen!.bodyUsed).toBe(true);
 
     let calls = 0;
     const sse = createClient({
@@ -461,5 +466,84 @@ describe('second pass review fixes (plugins)', () => {
     pre.abort();
     await expect(client.get('https://api.test/e', { signal: pre.signal })).rejects.toBeDefined();
     expect(calls).toBe(before);
+  });
+});
+
+describe('independent review fixes: dedupe body reads (H1)', () => {
+  /** Headers arrive, then the body stalls until the request signal aborts. */
+  const stallingTransport = (state: { aborted: number; calls: number }) => async (req: Request) => {
+    state.calls++;
+    let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start(c) {
+        ctrl = c;
+        c.enqueue(new TextEncoder().encode('{"a":'));
+      }
+    });
+    req.signal.addEventListener('abort', () => {
+      state.aborted++;
+      try { ctrl.error(req.signal.reason); } catch { /* closed */ }
+    }, { once: true });
+    return new Response(body, { headers: { 'content-type': 'application/json' } });
+  };
+
+  it('client timeout aborts a stalled body read (one caller)', async () => {
+    const state = { aborted: 0, calls: 0 };
+    const client = createClient({ plugins: [dedupe()], timeout: 100, transport: stallingTransport(state) });
+    const started = Date.now();
+    await expect(client.get('https://api.test/stall')).rejects.toMatchObject({ name: expect.stringMatching(/Timeout|Abort/) });
+    expect(Date.now() - started).toBeLessThan(1000);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(state.aborted).toBe(1);
+  });
+
+  it('caller signal aborts a stalled body read (one caller)', async () => {
+    const state = { aborted: 0, calls: 0 };
+    const client = createClient({ plugins: [dedupe()], transport: stallingTransport(state) });
+    const c = new AbortController();
+    setTimeout(() => c.abort(), 50);
+    await expect(client.get('https://api.test/stall', { signal: c.signal })).rejects.toBeDefined();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(state.aborted).toBe(1);
+  });
+
+  it('several callers: each timeout/abort rejects only its caller; the shared call is aborted after the last', async () => {
+    const state = { aborted: 0, calls: 0 };
+    const client = createClient({ plugins: [dedupe()], transport: stallingTransport(state) });
+    const a = new AbortController();
+    const b = new AbortController();
+    const pa = client.get('https://api.test/stall', { signal: a.signal }).catch((e) => e);
+    const pb = client.get('https://api.test/stall', { signal: b.signal }).catch((e) => e);
+    const pc = client.get('https://api.test/stall', { timeout: 120 }).catch((e) => e);
+    setTimeout(() => a.abort(), 30);
+    await expect(pa).resolves.toBeInstanceOf(Error);
+    expect(state.aborted).toBe(0);
+    await expect(pc).resolves.toBeInstanceOf(Error);
+    expect(state.aborted).toBe(0);
+    b.abort();
+    await expect(pb).resolves.toBeInstanceOf(Error);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(state.calls).toBe(1);
+    expect(state.aborted).toBe(1);
+  });
+
+  it('a caller without a signal keeps its body when another caller aborts', async () => {
+    let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+    const client = createClient({
+      plugins: [dedupe()],
+      transport: async () =>
+        new Response(new ReadableStream({ start(c) { ctrl = c; c.enqueue(new TextEncoder().encode('{"a":')); } }), {
+          headers: { 'content-type': 'application/json' }
+        })
+    });
+    const a = new AbortController();
+    const pa = client.get('https://api.test/s2', { signal: a.signal }).catch((e) => e);
+    const pb = client.get('https://api.test/s2');
+    await new Promise((r) => setTimeout(r, 20));
+    a.abort();
+    await pa;
+    ctrl.enqueue(new TextEncoder().encode('1}'));
+    ctrl.close();
+    expect((await pb).data).toEqual({ a: 1 });
   });
 });

@@ -109,8 +109,103 @@ interface SharedRequest extends InFlightRequest {
 }
 
 interface Waiter {
+  /** The caller's own signal (client timeout / user abort) */
+  signal?: AbortSignal;
   resolve(res: Response): void;
   reject(error: unknown): void;
+}
+
+/** Copy url/redirected/type onto a wrapper response (also onto its clones). */
+function keepResponseMeta(wrapped: Response, source: Response): Response {
+  for (const key of ['url', 'redirected', 'type'] as const) {
+    try {
+      Object.defineProperty(wrapped, key, { value: source[key], configurable: true });
+    } catch {
+      // ignore
+    }
+  }
+  const clone = wrapped.clone.bind(wrapped);
+  try {
+    Object.defineProperty(wrapped, 'clone', {
+      value: () => keepResponseMeta(clone(), source),
+      configurable: true,
+      writable: true
+    });
+  } catch {
+    // ignore
+  }
+  return wrapped;
+}
+
+/**
+ * Keep one caller's signal in charge of its own body after the headers were handed out: its abort
+ * or timeout errors that caller's body read (and cancels its branch). `release(aborted)` runs once,
+ * when the body ends, is cancelled, or the caller aborts.
+ */
+function linkBodyToCaller(
+  res: Response,
+  signal: AbortSignal | undefined,
+  release: (aborted: boolean) => void
+): Response {
+  if (!res.body || res.bodyUsed || !signal) {
+    release(false);
+    return res;
+  }
+  const reader = res.body.getReader();
+  let released = false;
+  let controllerRef: ReadableStreamDefaultController<Uint8Array> | undefined;
+  const finish = (aborted: boolean) => {
+    if (released) return;
+    released = true;
+    signal.removeEventListener('abort', onAbort);
+    release(aborted);
+  };
+  const onAbort = () => {
+    if (released) return;
+    try {
+      controllerRef?.error(abortErrorFrom(signal));
+    } catch {
+      // already closed
+    }
+    reader.cancel(signal.reason).catch(() => {});
+    finish(true);
+  };
+  const body = new ReadableStream<Uint8Array>(
+    {
+      start(controller) {
+        controllerRef = controller;
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, { once: true });
+      },
+      async pull(controller) {
+        try {
+          const { done, value } = await reader.read();
+          if (done) {
+            controller.close();
+            finish(false);
+            return;
+          }
+          controller.enqueue(value);
+        } catch (error) {
+          try {
+            controller.error(signal.aborted ? abortErrorFrom(signal) : error);
+          } catch {
+            // already errored
+          }
+          finish(signal.aborted);
+        }
+      },
+      cancel(reason) {
+        finish(true);
+        return reader.cancel(reason);
+      }
+    },
+    { highWaterMark: 0 }
+  );
+  return keepResponseMeta(
+    new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers }),
+    res
+  );
 }
 
 /** Response types that are consumed incrementally and must never be shared or buffered. */
@@ -269,6 +364,7 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
         }
       };
       const waiter: Waiter = {
+        signal,
         resolve: (res) => {
           signal?.removeEventListener('abort', onAbort);
           resolve(res);
@@ -380,8 +476,14 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
           res.body?.cancel().catch(() => {});
           return;
         }
-        for (let i = 1; i < waiters.length; i++) waiters[i].resolve(res.clone());
-        waiters[0].resolve(res);
+        // Every caller keeps its own signal in charge of its body; once every body was aborted or
+        // cancelled before it ended, the shared network call is aborted too.
+        let abortedBodies = 0;
+        const release = (aborted: boolean) => {
+          if (aborted && ++abortedBodies === waiters.length) shared.controller.abort();
+        };
+        const bodies = waiters.map((_, i) => (i === 0 ? res : res.clone()));
+        waiters.forEach((waiter, i) => waiter.resolve(linkBodyToCaller(bodies[i], waiter.signal, release)));
       },
       (error) => {
         const waiters = [...shared.waiting];
