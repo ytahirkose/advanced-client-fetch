@@ -134,8 +134,8 @@ await api.get(userPath); // 'https://evil.test/x' -> https://api.example.com/v1/
 ```
 
 With the default `allowAbsoluteUrls: true`, an absolute URL replaces `baseURL` (axios / fetch
-semantics), but a protocol-relative `//host/...` is never resolved against another host: it is
-rejected with `ValidationError` in every runtime. `isWithinBaseURL(url, baseURL)` exposes the containment check (it also rejects encoded dot segments such as `..%2f`).
+semantics); a protocol-relative `//host/...` is passed through as is (browsers resolve it against the
+page origin, Node rejects it). With `allowAbsoluteUrls: false` it is rejected with `ValidationError`. `isWithinBaseURL(url, baseURL)` exposes the containment check (it also rejects encoded dot segments such as `..%2f`).
 
 Security violations reject with typed errors: `SecurityError` (`type`: `ssrf` | `redirect` | `header` | `size` | `validator`) and `RateLimitError`.
 

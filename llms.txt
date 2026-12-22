@@ -16,7 +16,7 @@ Rules of thumb for generated code:
 - Read the body from `res.data` (not `res.json()`); errors are thrown for non-2xx (`ClientError` / `ServerError`, parsed body in `error.data`).
 - Plugins (`retry`, `cache`, `dedupe`, ...) and presets are imported from `advanced-client-fetch/all`; everything else from `advanced-client-fetch`.
 - For URLs that come from users or LLMs use `createSafeClient` (server-side) and, on Node.js, `fetchOptions: { dispatcher: new Agent({ connect: { lookup: createSafeLookup() } }) }`.
-- If a request path can come from user input and the client has `baseURL` + credentials, set `allowAbsoluteUrls: false` (absolute and `//host` URLs then stay below `baseURL`; `../` escapes throw `ValidationError`).
+- If a request path can come from user input and the client has `baseURL` + credentials, set `allowAbsoluteUrls: false` (absolute URLs then stay below `baseURL`; `//host`, `../` and encoded dot-segment escapes throw `ValidationError`).
 - `createSafeFetchTool()` checks DNS by default on Node.js / Bun / Deno (opt out: `resolveHost: false`); use `returnErrors: true` in agent loops so failures come back as `{ url, error: { code, message } }`.
 - In tests use `transport: createMockTransport([...])` instead of mocking global `fetch`.
 

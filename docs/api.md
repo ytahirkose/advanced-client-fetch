@@ -30,7 +30,7 @@ const client = createClient({
 | `signal` | `AbortSignal` | - | Default abort signal |
 | `transport` | `(req: Request, fetchOptions?) => Promise<Response>` | `fetch` | Transport function |
 | `fetchOptions` | `FetchOptions` | - | Extra `fetch()` init (`dispatcher`, `cache`, `keepalive`, ...); `method`/`headers`/`body`/`signal`/`redirect` are ignored |
-| `allowAbsoluteUrls` | `boolean` | `true` | `false` resolves every request URL below `baseURL`, path included (`../` → `ValidationError`). With `true`, absolute URLs replace `baseURL`; protocol-relative `//host` is always rejected |
+| `allowAbsoluteUrls` | `boolean` | `true` | `false` resolves every request URL below `baseURL`, path included (`../` → `ValidationError`). With `true`, absolute URLs replace `baseURL`; protocol-relative `//host` is passed through (resolved by the runtime; rejected with `false`) |
 | `paramsSerializer` | `(params) => string` | URLSearchParams | Query serializer |
 | `validateStatus` | `(status) => boolean` | `2xx` | Which statuses resolve |
 | `withCredentials` | `boolean` | `false` | `credentials: 'include'` |
@@ -119,7 +119,7 @@ try {
 | `NetworkError` | transport threw |
 | `AdvancedClientFetchAbortError` | abort (`reason: 'aborted'`) or client timeout (`reason: 'timeout'`) |
 | `TimeoutError` | `timeout()` plugin / retry `timeoutPerAttempt` |
-| `ValidationError` | invalid URL/request (incl. `//host`, or a path escaping `baseURL` with `allowAbsoluteUrls: false`), `maxContentLength`, `maxBodyLength`, `schema` failure, invalid NDJSON line |
+| `ValidationError` | invalid URL/request (incl. `//host` or a path escaping `baseURL` with `allowAbsoluteUrls: false`), `maxContentLength`, `maxBodyLength`, `schema` failure, invalid NDJSON line |
 | `SecurityError` | SSRF (incl. connections refused by `createSafeLookup`), redirect, size, header, custom validator violations |
 | `RateLimitError` | `rateLimit()` plugin / security rate limit (`retryAfter`, `limit`) |
 | `CircuitBreakerError` | open circuit (`state`, `failureCount`, `nextAttempt`) |

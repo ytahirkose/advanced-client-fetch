@@ -507,10 +507,11 @@ describe('independent review fixes: URL containment (L1/L4)', () => {
     );
   });
 
-  it('rejects protocol-relative URLs even with allowAbsoluteUrls: true', async () => {
-    expect(() => buildURL('https://api.example.com', '//evil.example/x')).toThrow(/Protocol-relative/);
-    expect(() => buildURL(undefined, '\\\\evil.example/x')).toThrow(/Protocol-relative/);
-    const client = createClient({ transport: async () => new Response('x') });
+  it('protocol-relative URLs: unchanged with allowAbsoluteUrls: true, rejected with false', async () => {
+    expect(buildURL('https://api.example.com', '//cdn.example/x')).toBe('//cdn.example/x');
+    expect(() => buildURL('https://api.example.com', '//evil.example/x', undefined, undefined, false)).toThrow(/Protocol-relative/);
+    expect(() => buildURL('https://api.example.com', '\\\\evil.example/x', undefined, undefined, false)).toThrow(/Protocol-relative/);
+    const client = createClient({ baseURL: 'https://api.example.com', allowAbsoluteUrls: false, transport: async () => new Response('x') });
     await expect(client.get('//evil.example/x')).rejects.toBeInstanceOf(ValidationError);
   });
 });

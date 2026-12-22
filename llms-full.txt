@@ -22,7 +22,7 @@ Rules of thumb for generated code:
 - Read the body from `res.data` (not `res.json()`); errors are thrown for non-2xx (`ClientError` / `ServerError`, parsed body in `error.data`).
 - Plugins (`retry`, `cache`, `dedupe`, ...) and presets are imported from `advanced-client-fetch/all`; everything else from `advanced-client-fetch`.
 - For URLs that come from users or LLMs use `createSafeClient` (server-side) and, on Node.js, `fetchOptions: { dispatcher: new Agent({ connect: { lookup: createSafeLookup() } }) }`.
-- If a request path can come from user input and the client has `baseURL` + credentials, set `allowAbsoluteUrls: false` (absolute and `//host` URLs then stay below `baseURL`; `../` escapes throw `ValidationError`).
+- If a request path can come from user input and the client has `baseURL` + credentials, set `allowAbsoluteUrls: false` (absolute URLs then stay below `baseURL`; `//host`, `../` and encoded dot-segment escapes throw `ValidationError`).
 - `createSafeFetchTool()` checks DNS by default on Node.js / Bun / Deno (opt out: `resolveHost: false`); use `returnErrors: true` in agent loops so failures come back as `{ url, error: { code, message } }`.
 - In tests use `transport: createMockTransport([...])` instead of mocking global `fetch`.
 
@@ -326,9 +326,9 @@ await api.get('/feed', { fetchOptions: { cache: 'no-store' } });
 ### Keep requests on `baseURL` (`allowAbsoluteUrls: false`)
 
 By default an absolute URL passed to a method replaces `baseURL` (axios / fetch semantics); a
-protocol-relative `//other.host/...` is never resolved against another host and is rejected with
-`ValidationError`. If a path can come from user or LLM input, set `allowAbsoluteUrls: false`: every URL,
-including `https://other.host/...` and `//other.host/...`, is then resolved *below* `baseURL`, and since
+protocol-relative `//other.host/...` is passed through as is (browsers resolve it against the page
+origin). If a path can come from user or LLM input, set `allowAbsoluteUrls: false`: every URL,
+including `https://other.host/...`, is then resolved *below* `baseURL` (`//other.host/...` is rejected), and since
 1.9.0 the path must stay below the `baseURL` path too (`../admin` and encoded forms such as
 `%2e%2e/admin`, `..%2fadmin` and other encoded dot segments reject with `ValidationError`). Default headers such as `Authorization` can therefore
 never reach another host or another part of the API. It can be overridden per request, and
@@ -792,7 +792,7 @@ const client = createClient({
 | `signal` | `AbortSignal` | - | Default abort signal |
 | `transport` | `(req: Request, fetchOptions?) => Promise<Response>` | `fetch` | Transport function |
 | `fetchOptions` | `FetchOptions` | - | Extra `fetch()` init (`dispatcher`, `cache`, `keepalive`, ...); `method`/`headers`/`body`/`signal`/`redirect` are ignored |
-| `allowAbsoluteUrls` | `boolean` | `true` | `false` resolves every request URL below `baseURL`, path included (`../` → `ValidationError`). With `true`, absolute URLs replace `baseURL`; protocol-relative `//host` is always rejected |
+| `allowAbsoluteUrls` | `boolean` | `true` | `false` resolves every request URL below `baseURL`, path included (`../` → `ValidationError`). With `true`, absolute URLs replace `baseURL`; protocol-relative `//host` is passed through (resolved by the runtime; rejected with `false`) |
 | `paramsSerializer` | `(params) => string` | URLSearchParams | Query serializer |
 | `validateStatus` | `(status) => boolean` | `2xx` | Which statuses resolve |
 | `withCredentials` | `boolean` | `false` | `credentials: 'include'` |
@@ -881,7 +881,7 @@ try {
 | `NetworkError` | transport threw |
 | `AdvancedClientFetchAbortError` | abort (`reason: 'aborted'`) or client timeout (`reason: 'timeout'`) |
 | `TimeoutError` | `timeout()` plugin / retry `timeoutPerAttempt` |
-| `ValidationError` | invalid URL/request (incl. `//host`, or a path escaping `baseURL` with `allowAbsoluteUrls: false`), `maxContentLength`, `maxBodyLength`, `schema` failure, invalid NDJSON line |
+| `ValidationError` | invalid URL/request (incl. `//host` or a path escaping `baseURL` with `allowAbsoluteUrls: false`), `maxContentLength`, `maxBodyLength`, `schema` failure, invalid NDJSON line |
 | `SecurityError` | SSRF (incl. connections refused by `createSafeLookup`), redirect, size, header, custom validator violations |
 | `RateLimitError` | `rateLimit()` plugin / security rate limit (`retryAfter`, `limit`) |
 | `CircuitBreakerError` | open circuit (`state`, `failureCount`, `nextAttempt`) |

@@ -85,7 +85,8 @@ function hasEncodedDotSegment(pathname: string): boolean {
  * Build the request URL from `baseURL`, `url` and `query`.
  *
  * By default an absolute `url` (`https://...`, or another scheme) replaces `baseURL`; a
- * protocol-relative `//host/...` throws (in every runtime). Pass
+ * protocol-relative `//host/...` is passed through unchanged (browsers resolve it against the page
+ * origin; Node's `Request` rejects it). With `allowAbsoluteUrls = false` it throws. Pass
  * `allowAbsoluteUrls = false` to always resolve `url` below `baseURL`, path included (`../` is
  * rejected); use this when the path can come from user/LLM input, so default headers such as
  * `Authorization` can never be sent to another host or another part of the API.
@@ -107,17 +108,18 @@ export function buildURL(
     // Untrusted paths can never escape baseURL (absolute / protocol-relative / other-scheme URLs
     // are treated as a path below baseURL, as axios does with `allowAbsoluteUrls: false`).
     const raw = typeof url === 'string' ? url : url.toString();
+    // A protocol-relative URL names another host: reject it instead of treating it as a path
+    if (/^[\t\n\r ]*[\\/]{2}/.test(raw)) {
+      throw new Error(
+        `Protocol-relative URL ${raw} resolves outside baseURL ${baseURL} (allowAbsoluteUrls: false)`
+      );
+    }
     fullURL = joinBaseAndPath(baseURL, raw);
     // Dot segments (`../`, `%2e%2e/`) must not climb out of the baseURL path either.
     if (!isWithinBaseURL(fullURL, baseURL)) {
       throw new Error(`URL ${raw} resolves outside baseURL ${baseURL} (allowAbsoluteUrls: false)`);
     }
   } else if (typeof url === 'string') {
-    // Protocol-relative URLs would resolve against the page origin in browsers (and throw on
-    // Node): reject them everywhere instead of letting `//evil.example` pick the host.
-    if (/^[\t\n\r ]*[\\/]{2}/.test(url)) {
-      throw new Error(`Protocol-relative URL ${url} is not allowed; use an absolute http(s) URL`);
-    }
     // Check if URL is absolute (including non-http schemes so SSRF guards see them as schemes, not relative paths)
     if (isAbsoluteURL(url) || /^(?:[a-z][a-z0-9+.-]*:\/\/|data:|javascript:|vbscript:|blob:|about:|file:)/i.test(url)) {
       fullURL = url;

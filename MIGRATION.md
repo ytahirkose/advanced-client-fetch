@@ -352,7 +352,7 @@ No API was removed. These defaults changed (security or correctness fixes); each
 |---|---|
 | `createSafeFetchTool()` resolves DNS and checks every address on Node.js / Bun / Deno | `createSafeFetchTool({ resolveHost: false })` |
 | `createSafeClient()` strips credential headers (`DEFAULT_SENSITIVE_HEADERS`) on cross-origin redirects; `user:pass@` redirect targets are rejected | none (security fix); `sensitiveHeaders: [...]` adds your own names to the defaults |
-| `allowAbsoluteUrls: false` also rejects paths that leave the `baseURL` path (`../`) | build the URL yourself and pass `allowAbsoluteUrls: true` |
+| `allowAbsoluteUrls: false` also rejects paths that leave the `baseURL` path (`../`, encoded dot segments) and protocol-relative `//host` URLs (previously treated as a path) | build the URL yourself and pass `allowAbsoluteUrls: true` |
 | `MemoryCookieJar` rejects public-suffix / mismatched-IP `Domain` cookies and is bounded | `new MemoryCookieJar({ isPublicSuffix: () => false, maxCookies: Infinity, maxCookiesPerDomain: Infinity })` |
 | `createNodeClient()` caches only responses with `Cache-Control: max-age` / `Expires` | `createNodeClient({ cache: { requireCacheHeaders: false } })` |
 | `rateLimit()` counts per origin instead of per URL | `rateLimit({ ..., keyGenerator: (req) => req.url })` |

@@ -122,9 +122,9 @@ await api.get('/feed', { fetchOptions: { cache: 'no-store' } });
 ### Keep requests on `baseURL` (`allowAbsoluteUrls: false`)
 
 By default an absolute URL passed to a method replaces `baseURL` (axios / fetch semantics); a
-protocol-relative `//other.host/...` is never resolved against another host and is rejected with
-`ValidationError`. If a path can come from user or LLM input, set `allowAbsoluteUrls: false`: every URL,
-including `https://other.host/...` and `//other.host/...`, is then resolved *below* `baseURL`, and since
+protocol-relative `//other.host/...` is passed through as is (browsers resolve it against the page
+origin). If a path can come from user or LLM input, set `allowAbsoluteUrls: false`: every URL,
+including `https://other.host/...`, is then resolved *below* `baseURL` (`//other.host/...` is rejected), and since
 1.9.0 the path must stay below the `baseURL` path too (`../admin` and encoded forms such as
 `%2e%2e/admin`, `..%2fadmin` and other encoded dot segments reject with `ValidationError`). Default headers such as `Authorization` can therefore
 never reach another host or another part of the API. It can be overridden per request, and
