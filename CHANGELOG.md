@@ -60,6 +60,8 @@
 - Response headers have case-insensitive `get()` / `has()` (non-enumerable; keys and JSON unchanged).
 
 ### Tooling & docs
+- Unit tests run on Node 20+ (vitest 4 does not support Node 18). Node 18 is checked by a runtime smoke job instead. Known Node 18 difference: cancelling `error.response.body` of an error response may not cancel the underlying connection (older undici tee behaviour).
+- Wrapped responses (timeouts, dedupe, size limits) keep `url` / `redirected` on `clone()`.
 - Node 18 runtime smoke job in CI (built package, ESM + CJS, plugins, safe client, SSE, fetch tool, adapter); `test:dist` runs it.
 - Bundle check that the browser build has no bare Node built-in imports.
 - Internal `@advanced-client-fetch/*` workspace packages are marked `private`.

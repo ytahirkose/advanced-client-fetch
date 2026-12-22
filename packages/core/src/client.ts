@@ -23,6 +23,7 @@ import {
   buildURL,
   attachStreamCleanup,
   attachResponseCleanup,
+  copyResponseMeta,
   mergeHeaders,
   normalizeBody,
   generateRequestId,
@@ -804,13 +805,7 @@ async function handleResponse<T>(
           statusText: original.statusText,
           headers: original.headers
         });
-        for (const key of ['url', 'redirected', 'type'] as const) {
-          try {
-            Object.defineProperty(response, key, { value: original[key], configurable: true });
-          } catch {
-            // ignore
-          }
-        }
+        copyResponseMeta(response, original);
       }
     } else {
       response = await readLimitedBody(response, maxContentLength);

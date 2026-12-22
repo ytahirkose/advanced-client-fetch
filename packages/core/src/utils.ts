@@ -689,12 +689,31 @@ export function attachResponseCleanup(response: Response, cleanup: () => void): 
     cleanup();
     return response;
   }
+  return copyResponseMeta(wrapped, response);
+}
+
+/**
+ * Copy `url` / `redirected` / `type` from `source` onto a wrapper `Response` built around its body,
+ * also onto the wrapper's clones (a plain `clone()` would report `url === ''`).
+ * @internal
+ */
+export function copyResponseMeta(wrapped: Response, source: Response): Response {
   for (const key of ['url', 'redirected', 'type'] as const) {
     try {
-      Object.defineProperty(wrapped, key, { value: response[key], configurable: true });
+      Object.defineProperty(wrapped, key, { value: source[key], configurable: true });
     } catch {
       // ignore
     }
+  }
+  const clone = wrapped.clone.bind(wrapped);
+  try {
+    Object.defineProperty(wrapped, 'clone', {
+      value: () => copyResponseMeta(clone(), source),
+      configurable: true,
+      writable: true
+    });
+  } catch {
+    // ignore
   }
   return wrapped;
 }

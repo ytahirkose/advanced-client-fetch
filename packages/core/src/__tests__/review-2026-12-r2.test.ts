@@ -514,3 +514,14 @@ describe('independent review fixes: URL containment (L1/L4)', () => {
     await expect(client.get('//evil.example/x')).rejects.toBeInstanceOf(ValidationError);
   });
 });
+
+describe('independent review fixes: wrapped responses keep url on clone (N1)', () => {
+  it('attachResponseCleanup wrappers and their clones keep url/redirected', async () => {
+    const { attachResponseCleanup } = await import('../index');
+    const original = new Response('x');
+    Object.defineProperty(original, 'url', { value: 'https://final.example/after-redirect' });
+    const wrapped = attachResponseCleanup(original, () => {});
+    expect(wrapped.url).toBe('https://final.example/after-redirect');
+    expect(wrapped.clone().url).toBe('https://final.example/after-redirect');
+  });
+});

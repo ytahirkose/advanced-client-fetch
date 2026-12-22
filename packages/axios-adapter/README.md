@@ -16,6 +16,10 @@ Axios-compatible adapter powered by `advanced-client-fetch` (~3.9 KB gzipped) wi
 npm install advanced-client-fetch advanced-client-fetch-axios-adapter
 ```
 
+The adapter works with `advanced-client-fetch` ≥ 1.6 (peer range `^1.6.0`); it does not depend on
+1.9-only APIs. Options it passes through to the core client (for example `fetchOptions`, added in
+core 1.8) need a core version that supports them; use core 1.9 for the latest security fixes.
+
 ## Quick Start
 
 ```ts
