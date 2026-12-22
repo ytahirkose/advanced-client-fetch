@@ -233,4 +233,21 @@ describe('createSafeFetchTool DNS default (second review pass)', () => {
     });
     await expect(optedOut.execute({ url: 'http://localtest.me/' })).resolves.toMatchObject({ text: 'ok' });
   });
+
+  it('L3: keeps the pre-1.9 IP-literal check on Cloudflare Workers (no usable node:dns)', async () => {
+    vi.resetModules();
+    vi.stubGlobal('navigator', { userAgent: 'Cloudflare-Workers' });
+    try {
+      const fresh = await import('../agent-tool');
+      mockLookup.mockClear();
+      const tool = fresh.createSafeFetchTool({
+        transport: async () => new Response('ok', { headers: { 'content-type': 'text/plain' } })
+      });
+      await expect(tool.execute({ url: 'http://example.com/' })).resolves.toMatchObject({ text: 'ok' });
+      expect(mockLookup).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  });
 });

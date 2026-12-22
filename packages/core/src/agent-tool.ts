@@ -19,9 +19,12 @@ export interface SafeFetchToolOptions
   extends Omit<SafeClientOptions, 'maxResponseSize' | 'timeout' | 'resolveHost'> {
   /**
    * Resolve hostnames before every request and redirect hop; every resolved address must be
-   * public. Default on Node.js / Bun / Deno: {@link createNodeDnsResolver}() (so names such as
-   * `localtest.me` that resolve to loopback are blocked). Elsewhere (browsers, Edge) there is no
-   * DNS API and only IP-literal hosts are checked. Pass `false` to disable the DNS check.
+   * public. Default: {@link createNodeDnsResolver}() (one uncached lookup per request and redirect
+   * hop) whenever `node:dns/promises` can be imported (Node.js, Bun, Deno), so names such as
+   * `localtest.me` that resolve to loopback are blocked. Where it cannot (browsers, Edge,
+   * Cloudflare Workers even with `nodejs_compat`) only IP-literal hosts are checked, as before 1.9.
+   * Pass `false` to disable the DNS check. Where DNS is importable but resolution fails (e.g. only
+   * an HTTP proxy can resolve names), requests fail closed: pass `resolveHost: false` there.
    *
    * The check happens before fetch performs its own lookup; for connect-time (DNS-rebinding-safe)
    * protection on Node.js also pass `fetchOptions: { dispatcher }` built with `createSafeLookup()`.
@@ -270,7 +273,21 @@ export function createNodeDnsResolver(
 /** True on runtimes that provide `node:dns/promises` (Node.js, Bun, Deno's Node compatibility). */
 function hasNodeDns(): boolean {
   const proc = (globalThis as { process?: { versions?: { node?: string } } }).process;
-  return typeof proc?.versions?.node === 'string';
+  if (typeof proc?.versions?.node !== 'string') return false;
+  // Cloudflare Workers (nodejs_compat) expose process.versions.node without a usable DNS lookup
+  const nav = (globalThis as { navigator?: { userAgent?: string } }).navigator;
+  return nav?.userAgent !== 'Cloudflare-Workers';
+}
+
+let nodeDnsProbe: Promise<boolean> | undefined;
+/** Whether `node:dns/promises` can actually be imported here (checked once per process). */
+function probeNodeDns(): Promise<boolean> {
+  if (!hasNodeDns()) return Promise.resolve(false);
+  nodeDnsProbe ??= (import('node:dns/promises') as Promise<any>).then(
+    (mod) => typeof (mod?.lookup ?? mod?.default?.lookup) === 'function',
+    () => false
+  );
+  return nodeDnsProbe;
 }
 
 const NAMED_HTML_ENTITIES: Record<string, string> = {
@@ -520,10 +537,8 @@ export function createSafeFetchTool(options: SafeFetchToolOptions = {}): SafeFet
   }
   const contentTypePrefixes = allowedContentTypes?.map((type) => type.trim().toLowerCase()).filter(Boolean);
 
-  const resolveHost =
-    resolveHostOption === false
-      ? undefined
-      : resolveHostOption ?? (hasNodeDns() ? createNodeDnsResolver() : undefined);
+  // `undefined` = automatic: DNS checks when `node:dns` can be imported (decided on first call)
+  const explicitResolveHost = resolveHostOption === false ? null : resolveHostOption;
 
   const maxBytes =
     typeof rawMaxBytes === 'number' && Number.isFinite(rawMaxBytes) && rawMaxBytes >= 0
@@ -538,13 +553,24 @@ export function createSafeFetchTool(options: SafeFetchToolOptions = {}): SafeFet
     typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 0;
 
   // The deadline is enforced per call below (it must cover the body read, not only the headers).
-  const client = createSafeClient({
-    ...safeClientOptions,
-    ...(resolveHost ? { resolveHost } : {}),
-    timeout: 0,
-    maxResponseSize: maxBytes,
-    validateStatus
-  });
+  const makeClient = (resolveHost: SafeClientOptions['resolveHost'] | undefined) =>
+    createSafeClient({
+      ...safeClientOptions,
+      ...(resolveHost ? { resolveHost } : {}),
+      timeout: 0,
+      maxResponseSize: maxBytes,
+      validateStatus
+    });
+  let clientPromise: Promise<ReturnType<typeof createSafeClient>> | undefined =
+    explicitResolveHost !== undefined
+      ? Promise.resolve(makeClient(explicitResolveHost ?? undefined))
+      : undefined;
+  const getClient = () => {
+    clientPromise ??= probeNodeDns().then((available) =>
+      makeClient(available ? createNodeDnsResolver() : undefined)
+    );
+    return clientPromise;
+  };
 
   return {
     name,
@@ -616,6 +642,7 @@ export function createSafeFetchTool(options: SafeFetchToolOptions = {}): SafeFet
     signal: AbortSignal,
     aborted: Promise<never>
   ): Promise<SafeFetchToolResult> {
+      const client = await Promise.race([getClient(), aborted]);
       const pending = client.get<ReadableStream<Uint8Array> | null>(url, {
         responseType: 'stream',
         signal
