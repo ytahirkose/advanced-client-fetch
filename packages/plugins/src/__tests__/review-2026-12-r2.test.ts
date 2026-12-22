@@ -547,3 +547,76 @@ describe('independent review fixes: dedupe body reads (H1)', () => {
     expect((await pb).data).toEqual({ a: 1 });
   });
 });
+
+describe('independent review fixes: cache (M1/M2/L2)', () => {
+  it('M1: a lookup waits for another request\'s slow body copy at most briefly and never past its own timeout', async () => {
+    let n = 0;
+    const client = createClient({
+      plugins: [cache({ ttl: 60_000 })],
+      transport: async () => {
+        n++;
+        if (n === 1) {
+          // first response: body trickles for 2.5 s
+          let i = 0;
+          return new Response(
+            new ReadableStream({
+              async pull(c) {
+                await new Promise((r) => setTimeout(r, 250));
+                if (i++ < 10) c.enqueue(new TextEncoder().encode('x'));
+                else c.close();
+              }
+            }),
+            { headers: { 'content-type': 'text/plain' } }
+          );
+        }
+        return new Response('fresh', { headers: { 'content-type': 'text/plain' } });
+      }
+    });
+    const first = client.get('https://api.test/slow');
+    await new Promise((r) => setTimeout(r, 300));
+    const started = Date.now();
+    const second = await client.get('https://api.test/slow', { timeout: 200 }).catch((e) => e);
+    expect(Date.now() - started).toBeLessThan(1200);
+    void second;
+    const third = Date.now();
+    await client.get('https://api.test/slow').catch(() => {});
+    expect(Date.now() - third).toBeLessThan(1500);
+    await first;
+  }, 10_000);
+
+  it('M2: unsafe methods invalidate cached GETs with cacheOnlyGET: false too', async () => {
+    let v = 0;
+    const client = createClient({
+      plugins: [cache({ ttl: 60_000, cacheOnlyGET: false })],
+      transport: async (req) => (req.method === 'POST' ? new Response(null, { status: 204 }) : json({ v: ++v }))
+    });
+    await client.get('https://api.test/m2');
+    await new Promise((r) => setTimeout(r, 5));
+    expect((await client.get('https://api.test/m2')).data).toEqual({ v: 1 });
+    await client.post('https://api.test/m2', { x: 1 });
+    expect((await client.get('https://api.test/m2')).data).toEqual({ v: 2 });
+  });
+
+  it('L2: a hanging SWR revalidation is abandoned at revalidateTimeout and retried later', async () => {
+    let calls = 0;
+    const client = createClient({
+      plugins: [cacheWithSWR({ ttl: 1, staleTtl: 60_000, revalidateTimeout: 50 })],
+      transport: (req) => {
+        calls++;
+        if (calls === 2) {
+          return new Promise<Response>((_, reject) =>
+            req.signal.addEventListener('abort', () => reject(req.signal.reason), { once: true })
+          );
+        }
+        return Promise.resolve(json({ calls }));
+      }
+    });
+    await client.get('https://api.test/swr2');
+    await new Promise((r) => setTimeout(r, 10));
+    await client.get('https://api.test/swr2'); // stale -> revalidation #1 hangs
+    await new Promise((r) => setTimeout(r, 120));
+    await client.get('https://api.test/swr2'); // stale -> revalidation #2 starts
+    await new Promise((r) => setTimeout(r, 30));
+    expect(calls).toBe(3);
+  });
+});

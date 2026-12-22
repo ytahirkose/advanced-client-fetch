@@ -22,6 +22,11 @@ export interface CachePluginOptions extends CacheOptions {
   /** Additional stale window (ms) after ttl during which stale entries are served while revalidating (default: equals ttl) */
   staleTtl?: number;
   /**
+   * Deadline (ms) for a `cacheWithSWR` background revalidation (default: 30000). A revalidation
+   * that takes longer is aborted, so a hanging upstream never blocks later revalidations.
+   */
+  revalidateTimeout?: number;
+  /**
    * Custom revalidation fetcher used in background by cacheWithSWR. By default revalidation is
    * sent through the rest of the middleware chain and the client's transport.
    */
@@ -75,21 +80,28 @@ function hasExplicitFreshness(response: Response): boolean {
   return /(?:^|,)\s*(?:s-)?max-age=\d+/i.test(cc) || response.headers.has('expires');
 }
 
-/**
- * Read a copy of the body (a tee branch) up to `maxBytes`; `undefined` when it is larger, when
- * Content-Length already says so, or when reading fails. The caller's response is untouched.
- */
+/** Longest time a lookup waits for another request's background cache write (ms). */
+const MAX_PENDING_WAIT_MS = 1000;
+/** Background body copies that take longer than this are dropped (ms). */
+const MAX_COPY_MS = 30000;
+
 /**
  * Cache writes run in the background (the caller gets its response without waiting for the whole
- * body); lookups and invalidations of the same base key wait for a pending write first, so a write
- * can never land after an invalidation or be missed by the next request.
+ * body). A lookup of the same key waits briefly for a pending write (bounded, and never past its
+ * own abort/timeout) and otherwise goes to the network. Invalidation never waits: it bumps a
+ * generation so a write that started earlier is dropped instead of landing afterwards.
  */
 class PendingStores {
   private readonly pending = new Map<string, Promise<void>>();
+  private readonly generations = new Map<string, number>();
 
-  run(baseKey: string, work: () => Promise<void>): void {
+  /** Run `work` for `baseKey`; `isCurrent()` turns false once the key was invalidated. */
+  run(baseKey: string, work: (isCurrent: () => boolean) => Promise<void>): void {
+    const generation = this.generations.get(baseKey) ?? 0;
+    const isCurrent = () => (this.generations.get(baseKey) ?? 0) === generation;
     const previous = this.pending.get(baseKey);
-    const task: Promise<void> = (previous ? previous.then(work) : work())
+    const start = () => work(isCurrent);
+    const task: Promise<void> = (previous ? previous.then(start) : start())
       .catch(() => {})
       .finally(() => {
         if (this.pending.get(baseKey) === task) this.pending.delete(baseKey);
@@ -97,12 +109,37 @@ class PendingStores {
     this.pending.set(baseKey, task);
   }
 
-  async settle(baseKey: string): Promise<void> {
+  invalidate(baseKey: string): void {
+    this.generations.set(baseKey, (this.generations.get(baseKey) ?? 0) + 1);
+    // keep the map bounded: generations only matter while a write is pending
+    if (!this.pending.has(baseKey)) this.generations.delete(baseKey);
+    else if (this.generations.size > 10000) this.generations.clear();
+  }
+
+  /** Wait for a pending write of `baseKey`, at most `MAX_PENDING_WAIT_MS` and never past `signal`. */
+  async settle(baseKey: string, signal?: AbortSignal): Promise<void> {
     const task = this.pending.get(baseKey);
-    if (task) await task;
+    if (!task || signal?.aborted) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    await Promise.race([
+      task,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, MAX_PENDING_WAIT_MS);
+        onAbort = () => resolve();
+        signal?.addEventListener('abort', onAbort, { once: true });
+      })
+    ]);
+    if (timer) clearTimeout(timer);
+    if (onAbort) signal?.removeEventListener('abort', onAbort);
   }
 }
 
+/**
+ * Read a copy of the body (a tee branch) up to `maxBytes`; `undefined` when it is larger, when
+ * Content-Length already says so, when it takes longer than `MAX_COPY_MS`, or when reading fails.
+ * The caller's response is untouched.
+ */
 async function bufferForCache(response: Response, maxBytes: number): Promise<Response | undefined> {
   const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > maxBytes) return undefined;
@@ -114,9 +151,16 @@ async function bufferForCache(response: Response, maxBytes: number): Promise<Res
   const reader = copy.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    reader.cancel().catch(() => {});
+  }, MAX_COPY_MS);
+  (timer as any).unref?.();
   try {
     for (;;) {
       const { done, value } = await reader.read();
+      if (timedOut) return undefined;
       if (done) break;
       total += value.byteLength;
       if (total > maxBytes) {
@@ -128,7 +172,10 @@ async function bufferForCache(response: Response, maxBytes: number): Promise<Res
   } catch {
     reader.cancel().catch(() => {});
     return undefined;
+  } finally {
+    clearTimeout(timer);
   }
+  if (timedOut) return undefined;
   const body = new Uint8Array(total);
   let offset = 0;
   for (const chunk of chunks) {
@@ -377,24 +424,18 @@ function createCacheMiddleware(
     } catch {
       return;
     }
-    await pendingStores.settle(baseKey);
+    pendingStores.invalidate(baseKey);
     for (const key of varyIndex.take(baseKey)) {
       await storage.delete(key);
     }
   };
 
-  return async (ctx, next) => {
+  const handle: Middleware = async (ctx, next) => {
     const request = ctx.req;
     const method = request.method.toUpperCase();
 
     if ((cacheOnlyGET && method !== 'GET') || isBypassed(ctx.meta)) {
-      await next();
-      const res = ctx.res ?? ctx.response;
-      // RFC 9111 §4.4: a successful unsafe request invalidates stored responses for its URL
-      if (UNSAFE_METHODS.has(method) && res && res.status >= 200 && res.status < 400) {
-        await invalidate(request);
-      }
-      return;
+      return next();
     }
     const directives = requestDirectives(request);
     if (
@@ -415,7 +456,7 @@ function createCacheMiddleware(
       baseKey = `${baseKey}|body:${bodyKey}`;
     }
     if (!directives.noCache) {
-      await pendingStores.settle(baseKey);
+      await pendingStores.settle(baseKey, ctx.signal);
       const cachedResponse = await storage.get(varyIndex.keyFor(baseKey, request));
       if (cachedResponse) {
         const cloned = cachedResponse.clone();
@@ -448,9 +489,9 @@ function createCacheMiddleware(
       // Clone now (synchronously, before the caller reads the body); read the copy in the background
       const copying = bufferForCache(res, maxBytes);
       copying.catch(() => {});
-      pendingStores.run(baseKey, async () => {
+      pendingStores.run(baseKey, async (isCurrent) => {
         const copy = await copying;
-        if (copy) {
+        if (copy && isCurrent()) {
           const key = varyIndex.keyFor(baseKey, request);
           varyIndex.track(baseKey, key);
           await storage.set(key, copy, responseTTL);
@@ -459,6 +500,18 @@ function createCacheMiddleware(
     }
 
     ctx.meta.cacheHit = false;
+  };
+
+  return async (ctx, next) => {
+    const request = ctx.req;
+    const method = request.method.toUpperCase();
+    await handle(ctx, next);
+    // RFC 9111 §4.4: a successful unsafe request invalidates stored responses for its URL, whatever
+    // `cacheOnlyGET` / bypass says
+    const res = ctx.res ?? ctx.response;
+    if (UNSAFE_METHODS.has(method) && !ctx.meta.cacheHit && res && res.status >= 200 && res.status < 400) {
+      await invalidate(request);
+    }
   };
 }
 
@@ -537,7 +590,8 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
     revalidate,
     keyGenerator,
     validateResponse,
-    maxEntryBytes = DEFAULT_MAX_ENTRY_BYTES
+    maxEntryBytes = DEFAULT_MAX_ENTRY_BYTES,
+    revalidateTimeout = 30000
   } = options;
 
   if (!enabled) {
@@ -561,14 +615,19 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
   const freshnessOf = (response: Response) => Math.min(ttl, calculateTTL(response, ttl));
   /** Store a bounded copy; the caller keeps its own (unbuffered) response. */
   const pendingStores = new PendingStores();
-  const store = async (baseKey: string, req: Request, response: Response): Promise<void> => {
-    const copy = await bufferForCache(response, maxEntryBytes);
-    if (!copy) return;
-    varyIndex.record(baseKey, response);
-    const stamped = stampResponseWithTimestamp(copy, Date.now(), freshnessOf(response));
-    const key = varyIndex.keyFor(baseKey, req);
-    varyIndex.track(baseKey, key);
-    await storage.set(key, stamped, totalTtl);
+  const store = (baseKey: string, req: Request, response: Response): void => {
+    // Clone now (before the caller reads the body); read and store the copy in the background
+    const copying = bufferForCache(response, maxEntryBytes);
+    copying.catch(() => {});
+    pendingStores.run(baseKey, async (isCurrent) => {
+      const copy = await copying;
+      if (!copy || !isCurrent()) return;
+      varyIndex.record(baseKey, response);
+      const stamped = stampResponseWithTimestamp(copy, Date.now(), freshnessOf(response));
+      const key = varyIndex.keyFor(baseKey, req);
+      varyIndex.track(baseKey, key);
+      await storage.set(key, stamped, totalTtl);
+    });
   };
 
   return async (ctx, next) => {
@@ -581,7 +640,7 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
       if (UNSAFE_METHODS.has(method) && res && res.status >= 200 && res.status < 400) {
         try {
           const invalidatedKey = keyGen(new Request(request.url, { headers: request.headers }));
-          await pendingStores.settle(invalidatedKey);
+          pendingStores.invalidate(invalidatedKey);
           for (const key of varyIndex.take(invalidatedKey)) {
             await storage.delete(key);
           }
@@ -602,7 +661,7 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
     }
 
     const baseKey = keyGen(request);
-    await pendingStores.settle(baseKey);
+    await pendingStores.settle(baseKey, ctx.signal);
     const cacheKey = varyIndex.keyFor(baseKey, request);
     const cachedResponse = directives.noCache ? undefined : await storage.get(cacheKey);
 
@@ -628,8 +687,24 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
 
         if (!inFlightRevalidations.has(cacheKey)) {
           const reqCopy = request.clone();
+          const deadline = new AbortController();
+          const deadlineMs = Number.isFinite(revalidateTimeout) && revalidateTimeout > 0 ? revalidateTimeout : 30000;
+          const deadlineTimer = setTimeout(
+            () => deadline.abort(new DOMException('SWR revalidation timed out', 'TimeoutError')),
+            deadlineMs
+          );
+          (deadlineTimer as any).unref?.();
           const fetchFresh = (): Promise<Response | undefined> => {
-            if (revalidate) return revalidate(reqCopy);
+            if (revalidate) {
+              // A custom fetcher cannot see the deadline signal; stop waiting for it at the deadline
+              return Promise.race([
+                revalidate(reqCopy),
+                new Promise<never>((_, reject) => {
+                  if (deadline.signal.aborted) reject(deadline.signal.reason);
+                  deadline.signal.addEventListener('abort', () => reject(deadline.signal.reason), { once: true });
+                })
+              ]);
+            }
             // Defer until the foreground request has finished reading the context, then send
             // the revalidation through the remaining middleware chain + transport (so custom
             // transports, SSRF guards and auth middleware placed after this plugin still apply).
@@ -644,7 +719,7 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
                   res: undefined,
                   response: undefined,
                   error: undefined,
-                  signal: new AbortController().signal,
+                  signal: deadline.signal,
                   meta: { ...ctx.meta, staleWhileRevalidate: false, revalidation: true },
                   state: { ...ctx.state }
                 };
@@ -656,7 +731,7 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
             try {
               const newResponse = await fetchFresh();
               if (newResponse && isCacheable(newResponse)) {
-                await store(baseKey, reqCopy, newResponse);
+                store(baseKey, reqCopy, newResponse);
                 newResponse.body?.cancel().catch(() => {});
               } else {
                 await newResponse?.body?.cancel().catch(() => {});
@@ -664,6 +739,7 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
             } catch {
               // Ignore background revalidation errors
             } finally {
+              clearTimeout(deadlineTimer);
               inFlightRevalidations.delete(cacheKey);
             }
           })();
@@ -682,8 +758,7 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
 
     if (isCacheable(res) && !isStreamingExchange(ctx, res)) {
       // store() clones synchronously; the copy is read in the background
-      const storing = store(baseKey, request, res);
-      pendingStores.run(baseKey, () => storing);
+      store(baseKey, request, res);
     }
 
     ctx.meta.cacheHit = false;
