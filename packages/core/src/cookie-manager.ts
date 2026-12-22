@@ -309,6 +309,32 @@ export class MemoryCookieJar implements CookieJar {
     }
   }
 
+  /**
+   * `true` when a stored Secure cookie called `name` has a domain that domain-matches `domain` (or
+   * the other way round) and a path that path-matches `path`.
+   */
+  private shadowsSecureCookie(name: string, domain: string, path: string): boolean {
+    const now = Date.now();
+    for (const [storedDomain, bucket] of this.store) {
+      const overlaps =
+        storedDomain === domain ||
+        storedDomain.endsWith(`.${domain}`) ||
+        domain.endsWith(`.${storedDomain}`);
+      if (!overlaps) continue;
+      for (const entry of bucket.values()) {
+        if (
+          entry.cookie.secure &&
+          entry.cookie.name === name &&
+          !this.isExpired(entry, now) &&
+          pathMatches(path, entry.path)
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   private deleteEntry(domainKey: string, key: string): void {
     const bucket = this.store.get(domainKey);
     if (bucket?.delete(key)) {
@@ -387,11 +413,13 @@ export class MemoryCookieJar implements CookieJar {
     const isSecure = parsed.protocol === 'https:';
     const rawValue = splitNameValue(cookieString.split(';')[0])[1];
 
-    // Secure cookies may only be set from secure origins; enforce cookie name prefixes
+    // Secure cookies may only be set from secure origins; enforce cookie name prefixes, matched
+    // case-insensitively (RFC 6265bis §5.7, as browsers do: `__host-` is a `__Host-` cookie)
     if (cookie.secure && !isSecure) return;
-    if (cookie.name.startsWith('__Secure-') && !(cookie.secure && isSecure)) return;
+    const lowerName = cookie.name.toLowerCase();
+    if (lowerName.startsWith('__secure-') && !(cookie.secure && isSecure)) return;
     if (
-      cookie.name.startsWith('__Host-') &&
+      lowerName.startsWith('__host-') &&
       !(cookie.secure && isSecure && !cookie.domain && cookie.path === '/')
     ) {
       return;
@@ -428,6 +456,11 @@ export class MemoryCookieJar implements CookieJar {
     } else if (cookie.expires && !Number.isNaN(cookie.expires.getTime())) {
       expiresAt = cookie.expires.getTime();
     }
+
+    // RFC 6265bis §5.7 ("leave Secure cookies alone"): a non-Secure cookie set from an insecure
+    // URL must not overwrite or shadow a Secure cookie of the same name for an overlapping domain
+    // and path.
+    if (!cookie.secure && !isSecure && this.shadowsSecureCookie(cookie.name, domainKey, path)) return;
 
     const key = `${cookie.name};${path}`;
     let bucket = this.store.get(domainKey);

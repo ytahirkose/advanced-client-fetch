@@ -430,6 +430,13 @@ export function calculateBackoffDelay(
   return baseDelay;
 }
 
+/** IMF-fixdate, obsolete RFC 850 and asctime() forms of an HTTP-date (RFC 9110 §5.6.7) */
+const HTTP_DATE =
+  /^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT|(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-[A-Z][a-z]{2}-\d{2} \d{2}:\d{2}:\d{2} GMT|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Z][a-z]{2} [ \d]\d \d{2}:\d{2}:\d{2} \d{4})$/;
+
+/** Not an HTTP-date, but unambiguous and accepted by earlier releases */
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+
 /**
  * Parse Retry-After header
  */
@@ -448,10 +455,14 @@ export function parseRetryAfter(retryAfter: string): number {
     return 1000;
   }
 
-  // Try to parse as HTTP date
-  const date = new Date(trimmed);
-  if (!isNaN(date.getTime())) {
-    return Math.max(0, date.getTime() - Date.now());
+  // HTTP-date (RFC 9110 §5.6.7) only: V8's lenient Date parser turns garbage such as "+5" or
+  // "x 2030" into dates (0 ms or years of delay)
+  if (HTTP_DATE.test(trimmed) || ISO_DATE.test(trimmed)) {
+    // asctime() has no zone and is GMT (Date.parse would read it as local time)
+    const time = Date.parse(/GMT$|Z$|[+-]\d{2}:\d{2}$/.test(trimmed) ? trimmed : `${trimmed} GMT`);
+    if (!Number.isNaN(time)) {
+      return Math.max(0, time - Date.now());
+    }
   }
 
   // Default to 1 second
