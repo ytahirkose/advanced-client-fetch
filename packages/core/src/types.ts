@@ -341,7 +341,11 @@ export interface ClientOptions {
  * `priority`, `referrerPolicy`, `integrity`, or framework extensions such as Next.js `next`.
  *
  * Keys the client controls itself (`method`, `headers`, `body`, `signal`, `redirect`) are ignored so
- * that timeouts, abort signals and the SSRF redirect validation cannot be bypassed.
+ * that timeouts, abort signals and the SSRF redirect validation cannot be bypassed. Other keys win
+ * over the client's own init: e.g. `credentials` here overrides `withCredentials`.
+ *
+ * Note: a `dispatcher` with its own redirect handling (undici `interceptors.redirect`) follows
+ * redirects inside undici, where `createSafeClient` cannot validate the hops; do not combine them.
  */
 export type FetchOptions = Omit<RequestInit, 'method' | 'headers' | 'body' | 'signal' | 'redirect'> & {
   /** Node.js / undici dispatcher (e.g. `new Agent({ connect: { lookup: createSafeLookup() } })`) */

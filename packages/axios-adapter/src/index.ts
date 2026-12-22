@@ -117,6 +117,81 @@ function mergeRawHeaders(
   return out;
 }
 
+/**
+ * Add axios `AxiosHeaders`-style, case-insensitive `get(name)` / `has(name)` methods to a plain
+ * response header object. They are non-enumerable, so `Object.keys`, spreading and JSON output are
+ * unchanged.
+ */
+function withHeaderAccessors<T extends Record<string, any>>(headers: T): T {
+  const find = (name: string) => {
+    const lower = String(name).toLowerCase();
+    for (const key of Object.keys(headers)) {
+      if (key.toLowerCase() === lower) return headers[key];
+    }
+    return undefined;
+  };
+  try {
+    if (!Object.prototype.hasOwnProperty.call(headers, 'get')) {
+      Object.defineProperty(headers, 'get', { value: (name: string) => find(name), configurable: true, writable: true });
+    }
+    if (!Object.prototype.hasOwnProperty.call(headers, 'has')) {
+      Object.defineProperty(headers, 'has', { value: (name: string) => find(name) !== undefined, configurable: true, writable: true });
+    }
+  } catch {
+    // frozen object: leave it as is
+  }
+  return headers;
+}
+
+/**
+ * axios-style `CancelToken` (deprecated in axios itself; prefer `signal`). Supports both
+ * `new CancelToken((cancel) => ...)` and `CancelToken.source()`. Each token exposes `signal`, so
+ * the adapter aborts the underlying request when it is cancelled.
+ */
+class AdapterCancelToken {
+  readonly promise: Promise<{ message?: string }>;
+  reason?: { message?: string };
+  readonly signal: AbortSignal;
+
+  constructor(executor: (cancel: (message?: string) => void) => void) {
+    if (typeof executor !== 'function') {
+      throw new TypeError('executor must be a function.');
+    }
+    const controller = new AbortController();
+    this.signal = controller.signal;
+    let resolvePromise!: (reason: { message?: string }) => void;
+    this.promise = new Promise((resolve) => {
+      resolvePromise = resolve;
+    });
+    executor((message?: string) => {
+      if (this.reason) return;
+      this.reason = { message: message ?? 'canceled' };
+      const error = new Error(this.reason.message);
+      error.name = 'CanceledError';
+      (error as any).code = AXIOS_ERROR_CODES.ERR_CANCELED;
+      controller.abort(error);
+      resolvePromise(this.reason);
+    });
+  }
+
+  throwIfRequested(): void {
+    if (this.reason) {
+      const error = new Error(this.reason.message);
+      error.name = 'CanceledError';
+      (error as any).code = AXIOS_ERROR_CODES.ERR_CANCELED;
+      throw error;
+    }
+  }
+
+  static source(): { token: AdapterCancelToken; cancel: (message?: string) => void } {
+    let cancel!: (message?: string) => void;
+    const token = new AdapterCancelToken((c) => {
+      cancel = c;
+    });
+    return { token, cancel };
+  }
+}
+
 function withHeaderGroups(headers: Record<string, any>): Record<string, any> {
   for (const group of METHOD_HEADER_KEYS) {
     if (!headers[group] || typeof headers[group] !== 'object') headers[group] = {};
@@ -330,7 +405,11 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
   }
 
   function resolveSignal(config: AxiosRequestConfig): AbortSignal | undefined {
-    if (config.signal) return config.signal;
+    if (config.signal) {
+      // `source().token` used to be an AbortSignal; accept a token passed as `signal` too
+      const sig: any = config.signal;
+      return typeof AbortSignal !== 'undefined' && !(sig instanceof AbortSignal) && sig.signal ? sig.signal : sig;
+    }
     const token = config.cancelToken;
     if (!token) return undefined;
     if (typeof AbortSignal !== 'undefined' && token instanceof AbortSignal) return token;
@@ -398,7 +477,7 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
       data: runTransforms(data, config.transformResponse),
       status: response.status,
       statusText: response.statusText,
-      headers: response.headers || {},
+      headers: withHeaderAccessors(response.headers || {}),
       config,
       request: response.request
     };
@@ -512,28 +591,34 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
     defaults,
 
     create: (config?: AxiosAdapterOptions) => {
-      const hasHeaders = options.headers !== undefined || config?.headers !== undefined;
+      // Start from the instance's *current* defaults (axios semantics: changes made through
+      // `instance.defaults.*` after creation are inherited), then the creation-only options.
+      const current = instance.defaults;
+      const currentParams = current.params ?? options.params;
       const mergedParams =
-        options.params || config?.params ? { ...options.params, ...config?.params } : undefined;
+        currentParams || config?.params ? { ...currentParams, ...config?.params } : undefined;
       return createAxiosAdapter({
         ...options,
+        timeout: current.timeout,
+        baseURL: current.baseURL,
+        ...(current.allowAbsoluteUrls !== undefined ? { allowAbsoluteUrls: current.allowAbsoluteUrls } : {}),
+        validateStatus: current.validateStatus,
+        transformRequest: current.transformRequest,
+        transformResponse: current.transformResponse,
+        paramsSerializer: current.paramsSerializer,
+        maxRedirects: current.maxRedirects,
+        withCredentials: current.withCredentials,
+        responseType: current.responseType,
+        ...(current.auth ? { auth: current.auth } : {}),
+        ...(current.maxContentLength !== undefined ? { maxContentLength: current.maxContentLength } : {}),
+        ...(current.maxBodyLength !== undefined ? { maxBodyLength: current.maxBodyLength } : {}),
         ...config,
-        ...(hasHeaders ? { headers: mergeRawHeaders(options.headers, config?.headers) } : {}),
+        headers: mergeRawHeaders(current.headers, config?.headers),
         ...(mergedParams ? { params: mergedParams } : {})
-      });
+      } as AxiosAdapterOptions);
     },
 
-    CancelToken: {
-      source: () => {
-        const controller = new AbortController();
-        return {
-          token: controller.signal,
-          cancel: (message?: string) => {
-            controller.abort(message ? new Error(message) : undefined);
-          }
-        };
-      }
-    },
+    CancelToken: AdapterCancelToken,
 
     isCancel: (value: unknown) =>
       isAbortError(value) ||
@@ -586,7 +671,7 @@ function transformError(error: Error, config: AxiosRequestConfig): AxiosError {
       data: error.data,
       status: error.status,
       statusText: error.response.statusText,
-      headers: Object.fromEntries(error.response.headers.entries()),
+      headers: withHeaderAccessors(Object.fromEntries(error.response.headers.entries())),
       config,
       request: error.request
     };

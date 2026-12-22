@@ -308,3 +308,42 @@ describe('second review pass (2026-12-22): streaming & DNS guard', () => {
     expect(calls).toBe(1);
   });
 });
+
+import { CancelToken, isLocalhost, isPrivateIP } from '../index';
+
+describe('second review pass (2026-12-22): low items', () => {
+  it('M3: maxContentLength is enforced while a stream without Content-Length is read', async () => {
+    const client = createClient({
+      transport: async () =>
+        new Response(new ReadableStream({ start(c) { c.enqueue(new Uint8Array(8)); c.enqueue(new Uint8Array(8)); c.close(); } }))
+    });
+    const res = await client.get<ReadableStream<Uint8Array>>('https://api.test/s', { responseType: 'stream', maxContentLength: 10 });
+    await expect(new Response(res.data).arrayBuffer()).rejects.toBeInstanceOf(ValidationError);
+    const ok = await client.get<ReadableStream<Uint8Array>>('https://api.test/s', { responseType: 'stream', maxContentLength: 16 });
+    expect((await new Response(ok.data).arrayBuffer()).byteLength).toBe(16);
+  });
+
+  it('B19: params serialise Dates/objects, go before #fragment, keep the baseURL query', () => {
+    const d = new Date('2026-12-22T00:00:00Z');
+    expect(buildURL(undefined, 'https://a.test/x', { at: d, f: { a: 1 } })).toBe(
+      `https://a.test/x?at=${encodeURIComponent(d.toISOString())}&f=${encodeURIComponent('{"a":1}')}`
+    );
+    expect(buildURL(undefined, 'https://a.test/x#top', { q: 1 })).toBe('https://a.test/x?q=1#top');
+    expect(buildURL('https://a.test/api?key=k', '/items', { q: 1 })).toBe('https://a.test/api/items?key=k&q=1');
+  });
+
+  it('B21: subscribing to an already-cancelled token keeps no listener', () => {
+    const token = new CancelToken((c) => c('x'));
+    let calls = 0;
+    for (let i = 0; i < 100; i++) token.subscribe(() => calls++);
+    expect(calls).toBe(100);
+    expect((token as any)._listeners.size).toBe(0);
+  });
+
+  it('B27/B30: IPv4 loopback is matched on IP literals only; extra reserved IPv6 ranges', () => {
+    expect(isLocalhost('127.0.0.1.nip.io')).toBe(false);
+    expect(isLocalhost('127.1.2.3')).toBe(true);
+    for (const ip of ['2001:2::1', '2001:10::1', '2001:20::1', '3fff::1', '5f00::1']) expect(isPrivateIP(ip), ip).toBe(true);
+    expect(isPrivateIP('2001:4860::8888')).toBe(false);
+  });
+});

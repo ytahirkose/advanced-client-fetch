@@ -58,12 +58,12 @@ export class CancelToken implements CancelToken {
   }
 
   subscribe(listener: (reason: CancelError) => void): () => void {
-    this._listeners.add(listener);
-    
-    // If already canceled, notify immediately
+    // Already cancelled: notify immediately and keep nothing (listeners would never be released)
     if (this._reason) {
       listener(this._reason);
+      return () => {};
     }
+    this._listeners.add(listener);
     
     // Return unsubscribe function
     return () => {

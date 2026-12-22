@@ -206,7 +206,12 @@ function isPrivateIPv6(host: string): boolean {
     (g0 === 0x2001 && groups[1] === 0) || // 2001::/32 Teredo
     (g0 === 0x2001 && groups[1] === 0x0db8) || // 2001:db8::/32 documentation
     (g0 === 0x0064 && groups[1] === 0xff9b && groups[2] === 0x0001) || // 64:ff9b:1::/48 local NAT64
-    (g0 === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) // 100::/64 discard
+    (g0 === 0x0100 && groups[1] === 0 && groups[2] === 0 && groups[3] === 0) || // 100::/64 discard
+    (g0 === 0x2001 && groups[1] === 0x0002 && groups[2] === 0) || // 2001:2::/48 benchmarking
+    (g0 === 0x2001 && (groups[1] & 0xfff0) === 0x0010) || // 2001:10::/28 ORCHID
+    (g0 === 0x2001 && (groups[1] & 0xfff0) === 0x0020) || // 2001:20::/28 ORCHIDv2
+    (g0 === 0x3fff && (groups[1] & 0xf000) === 0) || // 3fff::/20 documentation (RFC 9637)
+    g0 === 0x5f00 // 5f00::/16 SRv6 SIDs
   );
 }
 
@@ -232,6 +237,12 @@ export function isPrivateIP(ip: string): boolean {
   return isPrivateIPv4(clean) || isPrivateIPv6(clean);
 }
 
+/** 127.0.0.0/8 for IPv4 literals only (a hostname such as `127.0.0.1.nip.io` is not one). */
+function isLoopbackIPv4(host: string): boolean {
+  const value = parseIPv4(host);
+  return value !== null && value >>> 24 === 127;
+}
+
 /**
  * Check if a hostname resolves/refers to localhost
  */
@@ -240,7 +251,7 @@ export function isLocalhost(ip: string): boolean {
   return (
     clean === 'localhost' ||
     clean.endsWith('.localhost') ||
-    /^127\./.test(clean) ||
+    isLoopbackIPv4(clean) ||
     clean === '::1' ||
     clean === '::' ||
     clean === '0.0.0.0'

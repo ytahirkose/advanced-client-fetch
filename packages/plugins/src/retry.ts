@@ -26,6 +26,13 @@ export interface RetryPluginOptions extends RetryOptions {
   retryStatusCodes?: number[];
   /** Whether to honor the Retry-After response header (default: true) */
   respectRetryAfter?: boolean;
+  /**
+   * What to do when `Retry-After` asks for a longer wait than `retryAfterCap` (default `maxDelay`):
+   * - `'cap'` (default): wait `retryAfterCap` and retry anyway (may hit the limit again)
+   * - `'stop'`: do not retry; return the 429/503 response (or error) to the caller right away,
+   *   as ky and got do. Recommended for rate-limited APIs.
+   */
+  retryAfterExceedsCap?: 'cap' | 'stop';
 }
 
 const DEFAULT_RETRY_STATUS_CODES = [408, 429, 500, 502, 503, 504];
@@ -39,6 +46,7 @@ const DEFAULT_OPTIONS = {
   factor: 2,
   jitter: true,
   respectRetryAfter: true,
+  retryAfterExceedsCap: 'cap' as 'cap' | 'stop',
   retryAfterCap: undefined as number | undefined,
   timeoutPerAttempt: undefined as number | undefined,
   totalTimeout: undefined as number | undefined,
@@ -63,7 +71,9 @@ function computeDelay(attempt: number, config: ResolvedRetryConfig, response?: R
     if (header) {
       const parsed = parseRetryAfter(header);
       if (Number.isFinite(parsed) && parsed >= 0) {
-        return Math.min(parsed, config.retryAfterCap ?? config.maxDelay);
+        const cap = config.retryAfterCap ?? config.maxDelay;
+        if (parsed > cap && config.retryAfterExceedsCap === 'stop') return Infinity;
+        return Math.min(parsed, cap);
       }
     }
   }

@@ -61,9 +61,11 @@ export function isWithinBaseURL(url: string, baseURL: string): boolean {
 /**
  * Build the request URL from `baseURL`, `url` and `query`.
  *
- * By default an absolute `url` (or protocol-relative `//host`) replaces `baseURL`. Pass
- * `allowAbsoluteUrls = false` to always resolve `url` below `baseURL` (use this when the path can
- * come from user input, so default headers such as `Authorization` cannot be sent to another host).
+ * By default an absolute `url` (`https://...`, or another scheme) replaces `baseURL`; a
+ * protocol-relative `//host/...` is not resolved and is rejected by the client. Pass
+ * `allowAbsoluteUrls = false` to always resolve `url` below `baseURL`, path included (`../` is
+ * rejected); use this when the path can come from user/LLM input, so default headers such as
+ * `Authorization` can never be sent to another host or another part of the API.
  */
 export function buildURL(
   baseURL?: string,
@@ -82,8 +84,7 @@ export function buildURL(
     // Untrusted paths can never escape baseURL (absolute / protocol-relative / other-scheme URLs
     // are treated as a path below baseURL, as axios does with `allowAbsoluteUrls: false`).
     const raw = typeof url === 'string' ? url : url.toString();
-    const base = baseURL.endsWith('/') ? baseURL.slice(0, -1) : baseURL;
-    fullURL = `${base}/${raw.replace(/^\/+/, '')}`;
+    fullURL = joinBaseAndPath(baseURL, raw);
     // Dot segments (`../`, `%2e%2e/`) must not climb out of the baseURL path either.
     if (!isWithinBaseURL(fullURL, baseURL)) {
       throw new Error(`URL ${raw} resolves outside baseURL ${baseURL} (allowAbsoluteUrls: false)`);
@@ -94,9 +95,7 @@ export function buildURL(
       fullURL = url;
     } else if (baseURL) {
       // Combine base URL with relative path
-      const base = baseURL.endsWith('/') ? baseURL.slice(0, -1) : baseURL;
-      const path = url.startsWith('/') ? url : `/${url}`;
-      fullURL = `${base}${path}`;
+      fullURL = joinBaseAndPath(baseURL, url);
     } else {
       fullURL = url;
     }
@@ -109,8 +108,12 @@ export function buildURL(
     const serializer = paramsSerializer || defaultParamsSerializer;
     const queryString = serializer(query);
     if (queryString) {
-      const separator = fullURL.includes('?') ? '&' : '?';
-      fullURL += `${separator}${queryString}`;
+      // Query parameters go before a `#fragment` (after it they would never be sent)
+      const hashIndex = fullURL.indexOf('#');
+      const target = hashIndex === -1 ? fullURL : fullURL.slice(0, hashIndex);
+      const hash = hashIndex === -1 ? '' : fullURL.slice(hashIndex);
+      const separator = target.includes('?') ? '&' : '?';
+      fullURL = `${target}${separator}${queryString}${hash}`;
     }
   }
   
@@ -120,15 +123,42 @@ export function buildURL(
 /**
  * Default query parameter serializer
  */
+/** Dates as ISO 8601, plain objects as JSON (instead of a local date string / `[object Object]`). */
+function serializeQueryValue(value: unknown): string {
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? '' : value.toISOString();
+  if (value !== null && typeof value === 'object') {
+    try {
+      return JSON.stringify(value);
+    } catch {
+      return String(value);
+    }
+  }
+  return String(value);
+}
+
+/** Join a base URL and a path, keeping a query string that is part of the base after the path. */
+function joinBaseAndPath(baseURL: string, path: string): string {
+  const queryIndex = baseURL.indexOf('?');
+  const basePath = queryIndex === -1 ? baseURL : baseURL.slice(0, queryIndex);
+  const baseQuery = queryIndex === -1 ? '' : baseURL.slice(queryIndex);
+  const base = basePath.endsWith('/') ? basePath.slice(0, -1) : basePath;
+  const joined = `${base}/${path.replace(/^\/+/, '')}`;
+  if (!baseQuery) return joined;
+  const hashIndex = joined.indexOf('#');
+  const target = hashIndex === -1 ? joined : joined.slice(0, hashIndex);
+  const hash = hashIndex === -1 ? '' : joined.slice(hashIndex);
+  return `${target}${target.includes('?') ? `&${baseQuery.slice(1)}` : baseQuery}${hash}`;
+}
+
 function defaultParamsSerializer(params: Record<string, any>): string {
   const searchParams = new URLSearchParams();
   
   Object.entries(params).forEach(([key, value]) => {
     if (value !== null && value !== undefined) {
       if (Array.isArray(value)) {
-        value.forEach(v => searchParams.append(key, String(v)));
+        value.forEach(v => searchParams.append(key, serializeQueryValue(v)));
       } else {
-        searchParams.set(key, String(value));
+        searchParams.set(key, serializeQueryValue(value));
       }
     }
   });

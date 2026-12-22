@@ -510,6 +510,47 @@ async function validateWithSchema(schema: StandardSchemaV1, value: unknown): Pro
 }
 
 /**
+ * Error the stream with a ValidationError (and cancel the source) once more than `maxBytes` bytes
+ * have been read.
+ */
+function limitStreamBytes(stream: ReadableStream<Uint8Array>, maxBytes: number): ReadableStream<Uint8Array> {
+  const reader = stream.getReader();
+  let total = 0;
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        try {
+          const { done, value } = await reader.read();
+          if (done) {
+            controller.close();
+            return;
+          }
+          total += value.byteLength;
+          if (total > maxBytes) {
+            reader.cancel().catch(() => {});
+            controller.error(
+              new ValidationError(
+                `Response size exceeds maxContentLength of ${maxBytes} bytes`,
+                'maxContentLength',
+                total
+              )
+            );
+            return;
+          }
+          controller.enqueue(value);
+        } catch (error) {
+          controller.error(error);
+        }
+      },
+      cancel(reason) {
+        return reader.cancel(reason);
+      }
+    },
+    { highWaterMark: 0 }
+  );
+}
+
+/**
  * Convert an aborted signal / AbortError into a typed abort error.
  * Timeouts are detected from the signal's reason (TimeoutError), never from message text.
  */
@@ -752,6 +793,23 @@ async function handleResponse<T>(
             'maxContentLength',
             parsed
           );
+        }
+      }
+      if (response.body) {
+        // No (or a lying) Content-Length: enforce the limit while the caller reads the stream
+        const limited = limitStreamBytes(response.body, maxContentLength);
+        const original = response;
+        response = new Response(limited, {
+          status: original.status,
+          statusText: original.statusText,
+          headers: original.headers
+        });
+        for (const key of ['url', 'redirected', 'type'] as const) {
+          try {
+            Object.defineProperty(response, key, { value: original[key], configurable: true });
+          } catch {
+            // ignore
+          }
         }
       }
     } else {

@@ -46,3 +46,54 @@ describe('axios adapter (second review pass)', () => {
     expect(seen).toHaveLength(1);
   });
 });
+
+describe('axios adapter (second review pass): B42 rest', () => {
+  it('CancelToken works as a constructor and via source()', async () => {
+    const axios = createAxiosAdapter({
+      transport: (req: Request) =>
+        new Promise<Response>((_resolve, reject) => {
+          if (req.signal.aborted) return reject(req.signal.reason);
+          req.signal.addEventListener('abort', () => reject(req.signal.reason), { once: true });
+        })
+    } as any);
+    let cancel!: (m?: string) => void;
+    const token = new axios.CancelToken((c: any) => (cancel = c));
+    const pending = axios.get('https://api.test/a', { cancelToken: token });
+    cancel('stop');
+    const err = await pending.catch((e: any) => e);
+    expect(axios.isCancel(err)).toBe(true);
+    expect(token.reason).toEqual({ message: 'stop' });
+    expect(() => token.throwIfRequested()).toThrow('stop');
+
+    const source = axios.CancelToken.source();
+    const p2 = axios.get('https://api.test/b', { cancelToken: source.token });
+    source.cancel();
+    expect(axios.isCancel(await p2.catch((e: any) => e))).toBe(true);
+  });
+
+  it('create() inherits defaults changed after creation', async () => {
+    const seen: Record<string, string | null>[] = [];
+    const axios = createAxiosAdapter({
+      transport: async (req: Request) => {
+        seen.push({ url: req.url, auth: req.headers.get('x-token') });
+        return new Response('{}', { headers: { 'content-type': 'application/json' } });
+      }
+    } as any);
+    axios.defaults.baseURL = 'https://api.test/v2';
+    axios.defaults.headers.common['X-Token'] = 't1';
+    const child = axios.create({ timeout: 1000 });
+    await child.get('/users');
+    expect(seen[0]).toEqual({ url: 'https://api.test/v2/users', auth: 't1' });
+  });
+
+  it('response headers have case-insensitive get()/has() without changing keys', async () => {
+    const axios = createAxiosAdapter({
+      transport: async () => new Response('{}', { headers: { 'content-type': 'application/json', 'X-Request-Id': 'r1' } })
+    } as any);
+    const res = await axios.get('https://api.test/h');
+    expect((res.headers as any).get('X-REQUEST-ID')).toBe('r1');
+    expect((res.headers as any).has('content-type')).toBe(true);
+    expect(Object.keys(res.headers)).not.toContain('get');
+    expect(JSON.parse(JSON.stringify(res.headers))['x-request-id']).toBe('r1');
+  });
+});

@@ -17,8 +17,8 @@ export function createEdgeClient(options: ClientOptions = {}): Client {
       ...options.headers,
     },
     // Edge-specific optimizations
-    timeout: options.timeout || 30000,
-    maxRedirects: options.maxRedirects || 3,
+    timeout: options.timeout ?? 30000,
+    maxRedirects: options.maxRedirects ?? 3,
   });
 }
 

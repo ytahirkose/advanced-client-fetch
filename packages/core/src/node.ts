@@ -17,8 +17,8 @@ export function createNodeClient(options: ClientOptions = {}): Client {
       ...options.headers,
     },
     // Node.js-specific optimizations
-    timeout: options.timeout || 60000,
-    maxRedirects: options.maxRedirects || 5,
+    timeout: options.timeout ?? 60000,
+    maxRedirects: options.maxRedirects ?? 5,
   });
 }
 

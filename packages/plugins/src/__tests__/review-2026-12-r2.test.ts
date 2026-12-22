@@ -355,3 +355,28 @@ describe('rateLimit (second review pass)', () => {
     await expect(client.get('https://other.test/s')).resolves.toBeDefined();
   });
 });
+
+import { metrics, retry } from '../index';
+
+describe('low items (second review pass)', () => {
+  it('B39: a throwing metrics sink does not fail the request', async () => {
+    const client = createClient({
+      plugins: [metrics({ onMetrics: () => { throw new Error('sink down'); } })],
+      transport: async () => new Response('ok')
+    });
+    await expect(client.get('https://api.test/m')).resolves.toMatchObject({ status: 200 });
+  });
+
+  it("M2: retryAfterExceedsCap 'stop' returns the 429 instead of waiting", async () => {
+    let calls = 0;
+    const client = createClient({
+      plugins: [retry({ retries: 3, maxDelay: 50, retryAfterExceedsCap: 'stop' })],
+      transport: async () => {
+        calls++;
+        return new Response('slow down', { status: 429, headers: { 'retry-after': '120' } });
+      }
+    });
+    await expect(client.get('https://api.test/r')).rejects.toMatchObject({ status: 429 });
+    expect(calls).toBe(1);
+  });
+});

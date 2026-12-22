@@ -98,10 +98,15 @@ export function metrics(options: MetricsOptions = {}): Middleware {
         error: error?.message,
       };
 
-      if (onMetrics) {
-        onMetrics(metricsData);
-      } else {
-        console.log(formatter(metricsData));
+      // A failing metrics sink must never turn a successful request into a failure
+      try {
+        if (onMetrics) {
+          onMetrics(metricsData);
+        } else {
+          console.log(formatter(metricsData));
+        }
+      } catch {
+        // ignore
       }
     }
   };
