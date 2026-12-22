@@ -112,3 +112,22 @@ describe('presets (second review pass)', () => {
     expect((await client.get('https://api.test/a')).data).toBe('n3');
   });
 });
+
+describe('idempotencyKey with a preset (1.9.0)', () => {
+  it('keeps one key across preset retries when passed as a caller plugin', async () => {
+    const mod = await import('../index');
+    const { idempotencyKey } = await import('../../../plugins/src/index');
+    const keys: (string | null)[] = [];
+    const client = mod.createNodeClient({
+      retry: { retries: 2, minDelay: 1, maxDelay: 2, methods: ['POST'] },
+      plugins: [idempotencyKey()],
+      transport: async (req: Request) => {
+        keys.push(req.headers.get('idempotency-key'));
+        return keys.length === 1 ? new Response('busy', { status: 503 }) : new Response('ok');
+      }
+    });
+    await client.post('https://api.test/pay', { a: 1 });
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+  });
+});

@@ -25,7 +25,8 @@ export interface IdempotencyKeyOptions {
 
 /**
  * Add an `Idempotency-Key` header to non-idempotent requests, once per logical request: retries of
- * the same call (place it before `retry()`, i.e. earlier in the plugin list) reuse the same key, so
+ * the same call reuse the same key (it is kept on `ctx.meta.idempotencyKey`), wherever the plugin
+ * sits relative to `retry()`, so
  * APIs such as Stripe can safely de-duplicate replayed POSTs. A key set by the caller is kept.
  */
 export function idempotencyKey(options: IdempotencyKeyOptions = {}): Middleware {
@@ -35,7 +36,12 @@ export function idempotencyKey(options: IdempotencyKeyOptions = {}): Middleware 
   return async (ctx, next) => {
     if (methods.has(ctx.req.method.toUpperCase()) && !ctx.req.headers.has(header)) {
       const headers = new Headers(ctx.req.headers);
-      headers.set(header, generate());
+      // Remember the key on ctx.meta (shared by every attempt of one call), so the key is stable
+      // even when this plugin runs inside retry(), e.g. as a caller plugin of a preset.
+      const meta = ctx.meta as Record<string, unknown>;
+      const key = typeof meta.idempotencyKey === 'string' ? meta.idempotencyKey : generate();
+      meta.idempotencyKey = key;
+      headers.set(header, key);
       const updated = cloneRequest(ctx.req, { headers });
       ctx.req = updated;
       ctx.request = updated;
