@@ -54,15 +54,38 @@ export function isWithinBaseURL(url: string, baseURL: string): boolean {
     return false;
   }
   if (target.origin !== base.origin) return false;
+  if (hasEncodedDotSegment(target.pathname)) return false;
   const basePath = base.pathname.replace(/\/+$/, '');
   return target.pathname === basePath || target.pathname.startsWith(`${basePath}/`) || basePath === '';
 }
 
 /**
+ * True when a path segment, percent-decoded (up to 3 times, for servers/proxies that decode
+ * `%2F` / `%5C` or decode twice), contains a `..` component, e.g. `..%2fadmin`, `%2E%2E%5C`,
+ * `%252e%252e%252f`. Encoded slashes that do not form a dot segment (`group%2Fproject`) are fine.
+ */
+function hasEncodedDotSegment(pathname: string): boolean {
+  for (const segment of pathname.split('/')) {
+    if (!segment.includes('%')) continue;
+    let value = segment;
+    for (let i = 0; i < 3 && value.includes('%'); i++) {
+      try {
+        value = decodeURIComponent(value);
+      } catch {
+        break;
+      }
+      if (value.split(/[\\/]/).some((part) => part.trim() === '..')) return true;
+    }
+  }
+  return false;
+}
+
+
+/**
  * Build the request URL from `baseURL`, `url` and `query`.
  *
  * By default an absolute `url` (`https://...`, or another scheme) replaces `baseURL`; a
- * protocol-relative `//host/...` is not resolved and is rejected by the client. Pass
+ * protocol-relative `//host/...` throws (in every runtime). Pass
  * `allowAbsoluteUrls = false` to always resolve `url` below `baseURL`, path included (`../` is
  * rejected); use this when the path can come from user/LLM input, so default headers such as
  * `Authorization` can never be sent to another host or another part of the API.
@@ -90,6 +113,11 @@ export function buildURL(
       throw new Error(`URL ${raw} resolves outside baseURL ${baseURL} (allowAbsoluteUrls: false)`);
     }
   } else if (typeof url === 'string') {
+    // Protocol-relative URLs would resolve against the page origin in browsers (and throw on
+    // Node): reject them everywhere instead of letting `//evil.example` pick the host.
+    if (/^[\t\n\r ]*[\\/]{2}/.test(url)) {
+      throw new Error(`Protocol-relative URL ${url} is not allowed; use an absolute http(s) URL`);
+    }
     // Check if URL is absolute (including non-http schemes so SSRF guards see them as schemes, not relative paths)
     if (isAbsoluteURL(url) || /^(?:[a-z][a-z0-9+.-]*:\/\/|data:|javascript:|vbscript:|blob:|about:|file:)/i.test(url)) {
       fullURL = url;

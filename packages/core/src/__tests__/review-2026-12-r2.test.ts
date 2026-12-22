@@ -494,3 +494,23 @@ describe('independent review fixes: parser performance (M3)', () => {
     expect(count).toBe(10_000);
   });
 });
+
+describe('independent review fixes: URL containment (L1/L4)', () => {
+  it('rejects encoded separators inside dot segments with allowAbsoluteUrls: false; keeps encoded IDs', () => {
+    const base = 'https://api.example.com/v1';
+    for (const path of ['..%2fadmin', '%2E%2E%2Fadmin', '..%5cadmin', '%2e%2e%5Cadmin', 'x/..%2F..%2Fadmin', '%252e%252e%252fadmin']) {
+      expect(() => buildURL(base, path, undefined, undefined, false), path).toThrow(/outside baseURL/);
+      expect(isWithinBaseURL(`${base}/${path}`, base), path).toBe(false);
+    }
+    expect(buildURL(base, 'projects/group%2Fproject', undefined, undefined, false)).toBe(
+      'https://api.example.com/v1/projects/group%2Fproject'
+    );
+  });
+
+  it('rejects protocol-relative URLs even with allowAbsoluteUrls: true', async () => {
+    expect(() => buildURL('https://api.example.com', '//evil.example/x')).toThrow(/Protocol-relative/);
+    expect(() => buildURL(undefined, '\\\\evil.example/x')).toThrow(/Protocol-relative/);
+    const client = createClient({ transport: async () => new Response('x') });
+    await expect(client.get('//evil.example/x')).rejects.toBeInstanceOf(ValidationError);
+  });
+});

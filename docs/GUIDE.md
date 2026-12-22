@@ -126,7 +126,7 @@ protocol-relative `//other.host/...` is never resolved against another host and 
 `ValidationError`. If a path can come from user or LLM input, set `allowAbsoluteUrls: false`: every URL,
 including `https://other.host/...` and `//other.host/...`, is then resolved *below* `baseURL`, and since
 1.9.0 the path must stay below the `baseURL` path too (`../admin` and encoded forms such as
-`%2e%2e/admin` reject with `ValidationError`). Default headers such as `Authorization` can therefore
+`%2e%2e/admin`, `..%2fadmin` and other encoded dot segments reject with `ValidationError`). Default headers such as `Authorization` can therefore
 never reach another host or another part of the API. It can be overridden per request, and
 `isWithinBaseURL(url, baseURL)` exposes the same check.
 

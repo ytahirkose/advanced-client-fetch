@@ -286,11 +286,33 @@ function serializeParams(
 const URL_PLACEHOLDER_BASE = 'http://base.invalid';
 
 /** Same origin as `baseURL` and at or below its path after dot-segment normalisation. */
+/**
+ * True when a path segment, percent-decoded (up to 3 times, for servers/proxies that decode
+ * `%2F` / `%5C` or decode twice), contains a `..` component, e.g. `..%2fadmin`, `%2E%2E%5C`,
+ * `%252e%252e%252f`. Encoded slashes that do not form a dot segment (`group%2Fproject`) are fine.
+ */
+function hasEncodedDotSegment(pathname: string): boolean {
+  for (const segment of pathname.split('/')) {
+    if (!segment.includes('%')) continue;
+    let value = segment;
+    for (let i = 0; i < 3 && value.includes('%'); i++) {
+      try {
+        value = decodeURIComponent(value);
+      } catch {
+        break;
+      }
+      if (value.split(/[\\/]/).some((part) => part.trim() === '..')) return true;
+    }
+  }
+  return false;
+}
+
 function isWithinBaseURL(url: string, baseURL: string): boolean {
   try {
     const base = new URL(baseURL, URL_PLACEHOLDER_BASE);
     const target = new URL(url, base);
     if (target.origin !== base.origin) return false;
+    if (hasEncodedDotSegment(target.pathname)) return false;
     const basePath = base.pathname.replace(/\/+$/, '');
     return basePath === '' || target.pathname === basePath || target.pathname.startsWith(`${basePath}/`);
   } catch {

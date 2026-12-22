@@ -97,3 +97,17 @@ describe('axios adapter (second review pass): B42 rest', () => {
     expect(JSON.parse(JSON.stringify(res.headers))['x-request-id']).toBe('r1');
   });
 });
+
+describe('independent review fixes: adapter URL containment (L1)', () => {
+  it('rejects encoded separators inside dot segments with allowAbsoluteUrls: false', async () => {
+    const axios = createAxiosAdapter({
+      baseURL: 'https://api.example.com/v1',
+      allowAbsoluteUrls: false,
+      transport: async () => new Response('{}', { headers: { 'content-type': 'application/json' } })
+    } as any);
+    for (const path of ['..%2fadmin', '%2E%2E%2Fadmin', '..%5cadmin']) {
+      await expect(axios.get(path)).rejects.toMatchObject({ code: 'ERR_INVALID_URL' });
+    }
+    await expect(axios.get('projects/group%2Fproject')).resolves.toMatchObject({ status: 200 });
+  });
+});
