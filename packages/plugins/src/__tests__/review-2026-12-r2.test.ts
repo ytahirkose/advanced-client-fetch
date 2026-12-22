@@ -675,3 +675,41 @@ describe('second review fixes: cache generations', () => {
     expect((await client.get('https://api.test/c')).data).toBe('fresh2');
   });
 });
+
+
+describe('second review fixes: timeout() covers buffered bodies (p9)', () => {
+  const stallingBody = (req: Request) => {
+    let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({ start(c) { ctrl = c; c.enqueue(new TextEncoder().encode('{"a":')); } });
+    req.signal.addEventListener('abort', () => ctrl.error(req.signal.reason), { once: true });
+    return new Response(body, { headers: { 'content-type': 'application/json' } });
+  };
+
+  it('a stalled JSON body times out', async () => {
+    const client = createClient({ plugins: [timeoutPlugin({ timeout: 50 })], transport: async (req) => stallingBody(req) });
+    const started = Date.now();
+    const err = await client.get('https://api.test/t').catch((e) => e);
+    expect(err.name).toBe('TimeoutError');
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it('streamed responses are not cut after the headers', async () => {
+    const client = createClient({
+      plugins: [timeoutPlugin({ timeout: 30 })],
+      transport: async () =>
+        new Response(
+          new ReadableStream({
+            async start(c) {
+              await new Promise((r) => setTimeout(r, 80));
+              c.enqueue(new TextEncoder().encode('data: late\n\n'));
+              c.close();
+            }
+          }),
+          { headers: { 'content-type': 'text/event-stream' } }
+        )
+    });
+    const events: string[] = [];
+    for await (const ev of client.sse('https://api.test/s')) events.push(ev.data);
+    expect(events).toEqual(['late']);
+  });
+});

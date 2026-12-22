@@ -227,7 +227,8 @@ the oldest cookie is evicted when a limit is reached.
 `isWithinBaseURL(url, baseURL)` (same origin and at/below the `baseURL` path after dot-segment
 normalisation), `attachResponseCleanup(response, cleanup)` (returns a `Response` whose body runs
 `cleanup` once it is read to the end, errors or is cancelled; useful in custom middleware that links
-signals to a download).
+signals to a download), `copyResponseMeta(wrapper, source)` (copies `url` / `redirected` / `type` onto
+a wrapper `Response` and its clones; internal helper for the bundled plugins).
 
 `lazyLoaders` / `lazyLoad*` helpers are deprecated (use dynamic `import('node:…')`).
 
@@ -308,7 +309,9 @@ Reports `url`, `method`, `status`, `duration`, `retries`, `requestSize`, `respon
 
 ### `progress()`, `xsrf()`, `timeout()`
 
-See the [Guide](./GUIDE.md). `proxy()` and `httpAgents()` are deprecated no-ops (informational only).
+`timeout({ timeout })` bounds the request until the headers and, for buffered responses
+(`json`/`text`/`blob`/`arrayBuffer`), also while the body is read; `stream` / `document` and
+SSE/NDJSON responses are bounded until the headers only. See the [Guide](./GUIDE.md). `proxy()` and `httpAgents()` are deprecated no-ops (informational only).
 
 ## Axios Adapter API (`advanced-client-fetch-axios-adapter`)
 

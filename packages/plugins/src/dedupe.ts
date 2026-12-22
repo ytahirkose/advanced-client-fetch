@@ -10,6 +10,7 @@
 import {
   AdvancedClientFetchAbortError,
   BaseError,
+  copyResponseMeta,
   bodyAwareKeyGenerator,
   createKeyGenerator,
   type Context,
@@ -115,28 +116,6 @@ interface Waiter {
   reject(error: unknown): void;
 }
 
-/** Copy url/redirected/type onto a wrapper response (also onto its clones). */
-function keepResponseMeta(wrapped: Response, source: Response): Response {
-  for (const key of ['url', 'redirected', 'type'] as const) {
-    try {
-      Object.defineProperty(wrapped, key, { value: source[key], configurable: true });
-    } catch {
-      // ignore
-    }
-  }
-  const clone = wrapped.clone.bind(wrapped);
-  try {
-    Object.defineProperty(wrapped, 'clone', {
-      value: () => keepResponseMeta(clone(), source),
-      configurable: true,
-      writable: true
-    });
-  } catch {
-    // ignore
-  }
-  return wrapped;
-}
-
 /**
  * Keep one caller's signal in charge of its own body after the headers were handed out: its abort
  * or timeout errors that caller's body read (and cancels its branch). `release(aborted)` runs once,
@@ -202,7 +181,7 @@ function linkBodyToCaller(
     },
     { highWaterMark: 0 }
   );
-  return keepResponseMeta(
+  return copyResponseMeta(
     new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers }),
     res
   );

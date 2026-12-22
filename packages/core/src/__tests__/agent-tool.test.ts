@@ -250,4 +250,21 @@ describe('createSafeFetchTool DNS default (second review pass)', () => {
       vi.resetModules();
     }
   });
+
+  it('L3: also detects workerd by its WebSocketPair global (custom user agent)', async () => {
+    vi.resetModules();
+    vi.stubGlobal('WebSocketPair', function WebSocketPair() {});
+    try {
+      const fresh = await import('../agent-tool');
+      mockLookup.mockClear();
+      const tool = fresh.createSafeFetchTool({
+        transport: async () => new Response('ok', { headers: { 'content-type': 'text/plain' } })
+      });
+      await expect(tool.execute({ url: 'http://example.com/' })).resolves.toMatchObject({ text: 'ok' });
+      expect(mockLookup).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  });
 });

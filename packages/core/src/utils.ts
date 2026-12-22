@@ -717,7 +717,8 @@ export function attachResponseCleanup(response: Response, cleanup: () => void): 
 
 /**
  * Copy `url` / `redirected` / `type` from `source` onto a wrapper `Response` built around its body,
- * also onto the wrapper's clones (a plain `clone()` would report `url === ''`).
+ * also onto the wrapper's clones (a plain `clone()` would report `url === ''`). Exported for the
+ * bundled plugins; not part of the documented API.
  * @internal
  */
 export function copyResponseMeta(wrapped: Response, source: Response): Response {

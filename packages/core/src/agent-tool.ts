@@ -276,7 +276,9 @@ function hasNodeDns(): boolean {
   if (typeof proc?.versions?.node !== 'string') return false;
   // Cloudflare Workers (nodejs_compat) expose process.versions.node without a usable DNS lookup
   const nav = (globalThis as { navigator?: { userAgent?: string } }).navigator;
-  return nav?.userAgent !== 'Cloudflare-Workers';
+  if (nav?.userAgent === 'Cloudflare-Workers') return false;
+  // workerd global (also present when the user agent is customised)
+  return typeof (globalThis as { WebSocketPair?: unknown }).WebSocketPair !== 'function';
 }
 
 let nodeDnsProbe: Promise<boolean> | undefined;

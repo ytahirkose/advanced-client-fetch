@@ -59,6 +59,7 @@ export function timeout(options: TimeoutPluginOptions = {}): Middleware {
       }
     });
 
+    timeoutPromise.catch(() => {});
     const nextPromise = next();
     // Prevent unhandled rejections if the timeout wins the race and next() rejects later
     nextPromise.catch(() => {});
@@ -66,12 +67,25 @@ export function timeout(options: TimeoutPluginOptions = {}): Middleware {
     let keepLinked = false;
     try {
       await Promise.race([nextPromise, timeoutPromise]);
-      // The timeout covers the time until the response headers. Keep the caller's signal linked
-      // to the request until the body is read or cancelled, so streamed downloads stay abortable.
-      if (timer !== undefined) clearTimeout(timer);
+      // Buffered responses (json/text/blob/arrayBuffer): the timeout also covers reading the body,
+      // like the client-level `timeout`. Streamed/raw responses (stream, document, SSE/NDJSON)
+      // may legitimately stay open, so for them it covers the time until the headers only. Either
+      // way the caller's signal stays linked until the body is read or cancelled.
+      const responseType = (ctx.meta as { responseType?: string } | undefined)?.responseType;
+      const accept = ctx.req.headers.get('accept') ?? '';
+      const streamed =
+        responseType === 'stream' ||
+        responseType === 'document' ||
+        /text\/event-stream|application\/(?:x-)?ndjson|application\/jsonl/i.test(accept);
       const res = ctx.res ?? ctx.response;
+      if (streamed && timer !== undefined) clearTimeout(timer);
       if (res && res.body && !res.bodyUsed) {
-        const wrapped = attachResponseCleanup(res, cleanupSignals);
+        const bodyTimer = streamed ? undefined : timer;
+        timer = undefined;
+        const wrapped = attachResponseCleanup(res, () => {
+          if (bodyTimer !== undefined) clearTimeout(bodyTimer);
+          cleanupSignals();
+        });
         ctx.res = wrapped;
         ctx.response = wrapped;
         keepLinked = true;

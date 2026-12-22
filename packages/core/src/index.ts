@@ -140,6 +140,7 @@ export {
   buildURL,
   isWithinBaseURL,
   attachResponseCleanup,
+  copyResponseMeta,
   mergeHeaders,
   normalizeBody,
   getBodySize,
