@@ -81,26 +81,40 @@ function hasExplicitFreshness(response: Response): boolean {
 }
 
 /** Longest time a lookup waits for another request's background cache write (ms). */
-const MAX_PENDING_WAIT_MS = 1000;
+const MAX_PENDING_WAIT_MS = 250;
 /** Background body copies that take longer than this are dropped (ms). */
 const MAX_COPY_MS = 30000;
+/** Remembered invalidations (LRU); older ones collapse into a conservative floor. */
+const MAX_INVALIDATIONS = 10000;
 
 /**
  * Cache writes run in the background (the caller gets its response without waiting for the whole
  * body). A lookup of the same key waits briefly for a pending write (bounded, and never past its
- * own abort/timeout) and otherwise goes to the network. Invalidation never waits: it bumps a
- * generation so a write that started earlier is dropped instead of landing afterwards.
+ * own abort/timeout) and otherwise goes to the network. Invalidation never waits: a write is
+ * dropped when its *request started* before the latest invalidation of its key, so a GET in flight
+ * across a POST can never store pre-POST data.
  */
 class PendingStores {
   private readonly pending = new Map<string, Promise<void>>();
-  private readonly generations = new Map<string, number>();
+  /** baseKey -> tick of its latest invalidation (insertion order = LRU) */
+  private readonly invalidatedAt = new Map<string, number>();
+  /** Highest tick among forgotten invalidations: writes that started before it are dropped */
+  private floor = 0;
+  private tick = 0;
 
-  /** Run `work` for `baseKey`; `isCurrent()` turns false once the key was invalidated. */
-  run(baseKey: string, work: (isCurrent: () => boolean) => Promise<void>): void {
-    const generation = this.generations.get(baseKey) ?? 0;
-    const isCurrent = () => (this.generations.get(baseKey) ?? 0) === generation;
+  /** Call when a request starts; pass the result to `run()`. */
+  begin(): number {
+    return ++this.tick;
+  }
+
+  private isCurrent(baseKey: string, startedAt: number): boolean {
+    return startedAt > (this.invalidatedAt.get(baseKey) ?? this.floor);
+  }
+
+  /** Run `work` for `baseKey`; `isCurrent()` turns false once the key was invalidated after `startedAt`. */
+  run(baseKey: string, startedAt: number, work: (isCurrent: () => boolean) => Promise<void>): void {
     const previous = this.pending.get(baseKey);
-    const start = () => work(isCurrent);
+    const start = () => work(() => this.isCurrent(baseKey, startedAt));
     const task: Promise<void> = (previous ? previous.then(start) : start())
       .catch(() => {})
       .finally(() => {
@@ -110,10 +124,14 @@ class PendingStores {
   }
 
   invalidate(baseKey: string): void {
-    this.generations.set(baseKey, (this.generations.get(baseKey) ?? 0) + 1);
-    // keep the map bounded: generations only matter while a write is pending
-    if (!this.pending.has(baseKey)) this.generations.delete(baseKey);
-    else if (this.generations.size > 10000) this.generations.clear();
+    this.invalidatedAt.delete(baseKey);
+    this.invalidatedAt.set(baseKey, ++this.tick);
+    while (this.invalidatedAt.size > MAX_INVALIDATIONS) {
+      const [oldestKey, oldestTick] = this.invalidatedAt.entries().next().value as [string, number];
+      this.invalidatedAt.delete(oldestKey);
+      // never resurrect: writes that started before a forgotten invalidation are dropped too
+      this.floor = Math.max(this.floor, oldestTick);
+    }
   }
 
   /** Wait for a pending write of `baseKey`, at most `MAX_PENDING_WAIT_MS` and never past `signal`. */
@@ -469,6 +487,7 @@ function createCacheMiddleware(
 
     ctx.meta.cacheHit = false;
 
+    const startedAt = pendingStores.begin();
     await next();
 
     const res = ctx.res ?? ctx.response;
@@ -489,7 +508,7 @@ function createCacheMiddleware(
       // Clone now (synchronously, before the caller reads the body); read the copy in the background
       const copying = bufferForCache(res, maxBytes);
       copying.catch(() => {});
-      pendingStores.run(baseKey, async (isCurrent) => {
+      pendingStores.run(baseKey, startedAt, async (isCurrent) => {
         const copy = await copying;
         if (copy && isCurrent()) {
           const key = varyIndex.keyFor(baseKey, request);
@@ -615,11 +634,11 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
   const freshnessOf = (response: Response) => Math.min(ttl, calculateTTL(response, ttl));
   /** Store a bounded copy; the caller keeps its own (unbuffered) response. */
   const pendingStores = new PendingStores();
-  const store = (baseKey: string, req: Request, response: Response): void => {
+  const store = (baseKey: string, req: Request, response: Response, startedAt: number): void => {
     // Clone now (before the caller reads the body); read and store the copy in the background
     const copying = bufferForCache(response, maxEntryBytes);
     copying.catch(() => {});
-    pendingStores.run(baseKey, async (isCurrent) => {
+    pendingStores.run(baseKey, startedAt, async (isCurrent) => {
       const copy = await copying;
       if (!copy || !isCurrent()) return;
       varyIndex.record(baseKey, response);
@@ -727,11 +746,12 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
               }, 0);
             });
           };
+          const revalidationStartedAt = pendingStores.begin();
           const revalidationPromise = (async () => {
             try {
               const newResponse = await fetchFresh();
               if (newResponse && isCacheable(newResponse)) {
-                store(baseKey, reqCopy, newResponse);
+                store(baseKey, reqCopy, newResponse, revalidationStartedAt);
                 newResponse.body?.cancel().catch(() => {});
               } else {
                 await newResponse?.body?.cancel().catch(() => {});
@@ -751,6 +771,7 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
     }
 
     ctx.meta.cacheHit = false;
+    const startedAt = pendingStores.begin();
     await next();
 
     const res = ctx.res ?? ctx.response;
@@ -758,7 +779,7 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
 
     if (isCacheable(res) && !isStreamingExchange(ctx, res)) {
       // store() clones synchronously; the copy is read in the background
-      store(baseKey, request, res);
+      store(baseKey, request, res, startedAt);
     }
 
     ctx.meta.cacheHit = false;

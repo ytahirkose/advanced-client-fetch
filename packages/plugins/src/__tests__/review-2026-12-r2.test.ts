@@ -620,3 +620,58 @@ describe('independent review fixes: cache (M1/M2/L2)', () => {
     expect(calls).toBe(3);
   });
 });
+
+describe('second review fixes: cache generations', () => {
+  it('a GET whose request started before a POST never stores pre-POST data', async () => {
+    let version = 1;
+    const client = createClient({
+      plugins: [cache({ ttl: 60_000 })],
+      transport: async (req) => {
+        if (req.method === 'POST') {
+          version = 2;
+          return new Response(null, { status: 204 });
+        }
+        const v = version;
+        await new Promise((r) => setTimeout(r, 50)); // headers arrive after the POST
+        return json({ v });
+      }
+    });
+    const slowGet = client.get('https://api.test/g');
+    await new Promise((r) => setTimeout(r, 10));
+    await client.post('https://api.test/g', {});
+    expect((await slowGet).data).toEqual({ v: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect((await client.get('https://api.test/g')).data).toEqual({ v: 2 });
+  });
+
+  it('a POST during a slow background copy drops that copy', async () => {
+    let v = 0;
+    const client = createClient({
+      plugins: [cache({ ttl: 60_000 })],
+      transport: async (req) => {
+        if (req.method === 'POST') return new Response(null, { status: 204 });
+        v++;
+        if (v === 1) {
+          let i = 0;
+          return new Response(
+            new ReadableStream({
+              async pull(c) {
+                await new Promise((r) => setTimeout(r, 20));
+                if (i++ < 3) c.enqueue(new TextEncoder().encode(`"v${v}"`.slice(i - 1, i)));
+                else c.close();
+              }
+            }),
+            { headers: { 'content-type': 'text/plain' } }
+          );
+        }
+        return new Response(`fresh${v}`, { headers: { 'content-type': 'text/plain' } });
+      }
+    });
+    const first = client.get('https://api.test/c'); // body copy still running
+    await new Promise((r) => setTimeout(r, 15));
+    await client.post('https://api.test/c', {});
+    await first;
+    await new Promise((r) => setTimeout(r, 100)); // copy finishes after the POST
+    expect((await client.get('https://api.test/c')).data).toBe('fresh2');
+  });
+});
