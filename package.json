@@ -1,6 +1,6 @@
 {
   "name": "advanced-client-fetch",
-  "version": "1.8.1",
+  "version": "1.9.0",
   "description": "SSRF-hardened universal HTTP client for AI agents, webhooks, and modern apps with redirect-hop validation, bounded SSE/NDJSON streaming, fetch_url tool, retry/dedupe/cache plugins, and zero runtime dependencies.",
   "type": "module",
   "private": false,
@@ -137,12 +137,12 @@
     "@types/node": "^22.15.0",
     "@typescript-eslint/eslint-plugin": "^8.46.0",
     "@typescript-eslint/parser": "^8.46.0",
-    "@vitest/coverage-v8": "^3.2.4",
+    "@vitest/coverage-v8": "^4.1.12",
     "eslint": "^9.39.0",
     "prettier": "^3.6.2",
     "tsup": "^8.5.0",
     "typescript": "^5.9.2",
-    "vitest": "^3.2.4"
+    "vitest": "^4.1.12"
   },
   "peerDependencies": {
     "typescript": ">=5.0.0"

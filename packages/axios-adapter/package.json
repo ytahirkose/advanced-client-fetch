@@ -1,6 +1,6 @@
 {
   "name": "advanced-client-fetch-axios-adapter",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "🔄 Axios-compatible adapter for Advanced Client Fetch. Drop-in replacement for Axios with modern fetch-based architecture.",
   "type": "module",
   "private": false,
@@ -34,6 +34,7 @@
     "test:watch": "vitest --watch",
     "test:coverage": "vitest run --coverage",
     "lint": "eslint --no-warn-ignored \"src/**/*.ts\"",
+    "lint:fix": "eslint --no-warn-ignored --fix \"src/**/*.ts\"",
     "clean": "rm -rf dist",
     "prepublishOnly": "npm run build"
   },
@@ -69,10 +70,10 @@
   "devDependencies": {
     "advanced-client-fetch": "workspace:*",
     "@types/node": "^22.15.0",
-    "@vitest/coverage-v8": "^3.2.4",
+    "@vitest/coverage-v8": "^4.1.12",
     "tsup": "^8.5.0",
     "typescript": "^5.9.2",
-    "vitest": "^3.2.4"
+    "vitest": "^4.1.12"
   },
   "engines": {
     "node": ">=18.0.0"
