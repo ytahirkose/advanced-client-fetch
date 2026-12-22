@@ -27,6 +27,7 @@
 - **SSE / NDJSON parsers:** tiny network chunks kept their whole backing buffers alive (up to ~250× memory for a long line); a line that spans chunks is now copied into a reusable buffer, while lines inside one chunk stay zero-copy.
 - **`createSafeLookup`:** a throwing `isAllowed` crashed the process from inside a DNS callback; it now blocks the address. The callback runs exactly once.
 - **`createSecurityGuards` rate limiter:** pruning ran on every request once more than 1000 hosts were tracked (O(n) per request); it is amortised and LRU-capped.
+- **A user abort or timeout while the response body is read** surfaced as `AdvancedClientFetchError` (`HTTP_ERROR`, "Failed to parse response"); it is now an abort error (`ABORT_ERROR`) or `TimeoutError`, as during the headers phase.
 - **`maxContentLength`** is now enforced for `responseType: 'stream'` / `'document'` while the body is read, not only via `Content-Length`.
 - **Query params:** `Date` values are serialised as ISO 8601 and objects as JSON (were local date strings / `[object Object]`); params are inserted before a `#fragment`; a query string in `baseURL` is kept.
 - **`CancelToken.subscribe()`** on an already-cancelled token no longer retains the listener.

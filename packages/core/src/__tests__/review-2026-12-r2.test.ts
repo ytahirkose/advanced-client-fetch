@@ -543,3 +543,23 @@ describe('second review fixes: more dot-segment disguises (L4)', () => {
     }
   });
 });
+
+describe('second review fixes: abort during body read (L5)', () => {
+  it('a user abort or timeout while the body is read surfaces as an abort/timeout error, not a parse error', async () => {
+    // like real fetch, the body errors when the request signal aborts
+    const real = createClient({
+      transport: async (req) => {
+        let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+        const body = new ReadableStream<Uint8Array>({ start(c) { ctrl = c; c.enqueue(new TextEncoder().encode('{"a":')); } });
+        req.signal.addEventListener('abort', () => ctrl.error(req.signal.reason), { once: true });
+        return new Response(body, { headers: { 'content-type': 'application/json' } });
+      }
+    });
+    const c = new AbortController();
+    setTimeout(() => c.abort(), 30);
+    const aborted = await real.get('https://api.test/a', { signal: c.signal }).catch((e) => e);
+    expect(aborted.code).toBe('ABORT_ERROR');
+    const timedOut = await real.get('https://api.test/a', { timeout: 30 }).catch((e) => e);
+    expect(timedOut.name).toBe('TimeoutError');
+  });
+});

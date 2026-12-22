@@ -272,7 +272,8 @@ export function createClient(options: ClientOptions = {}): Client {
         finalResponse,
         finalRequest,
         requestOptions.responseType,
-        requestOptions.maxContentLength
+        requestOptions.maxContentLength,
+        combinedSignal
       );
 
       if (requestOptions.schema) {
@@ -776,7 +777,8 @@ async function handleResponse<T>(
   response: Response,
   request: Request,
   responseType?: ResponseType,
-  maxContentLength?: number
+  maxContentLength?: number,
+  signal?: AbortSignal
 ): Promise<T> {
   if (response.status === 204 || response.status === 205 || response.status === 304) {
     return undefined as T;
@@ -843,6 +845,12 @@ async function handleResponse<T>(
   } catch (error) {
     // Typed errors raised while reading the body (e.g. SecurityError from a size limit) win
     if (error instanceof BaseError) throw error;
+    // A timeout / user abort while the body is read is an abort, not a parse failure
+    const abortSignal = signal ?? request.signal;
+    const name = (error as Error | undefined)?.name;
+    if (abortSignal?.aborted || name === 'AbortError' || name === 'TimeoutError') {
+      throw toAbortError(abortSignal, error);
+    }
     throw new AdvancedClientFetchError(
       `Failed to parse response: ${(error as Error).message}`,
       response.status,
