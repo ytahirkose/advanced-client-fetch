@@ -356,13 +356,15 @@ No API was removed. These defaults changed (security or correctness fixes); each
 | `MemoryCookieJar` rejects public-suffix / mismatched-IP `Domain` cookies and is bounded | `new MemoryCookieJar({ isPublicSuffix: () => false, maxCookies: Infinity, maxCookiesPerDomain: Infinity })` |
 | `createNodeClient()` caches only responses with `Cache-Control: max-age` / `Expires` | `createNodeClient({ cache: { requireCacheHeaders: false } })` |
 | `rateLimit()` counts per origin instead of per URL | `rateLimit({ ..., keyGenerator: (req) => req.url })` |
-| `cache()` family never stores `Set-Cookie`, streaming or > 5 MiB responses; writes invalidate the URL | `cache({ maxEntryBytes: Infinity })` for big bodies; the other rules have no opt-out |
+| `cache()` family never stores `Set-Cookie`, streaming/raw (`responseType` `stream`/`document`) or > 5 MiB responses; writes invalidate the URL | `cache({ maxEntryBytes: Infinity })` for big bodies; the other rules have no opt-out |
 | Presets keep the `plugins` you pass (they used to be dropped) | remove the `plugins` option |
 | SSE `retry:` in a block without data is reported on the next event | ignore `event.retry` |
 | Error bodies of `stream` / `document` / `sse()` / `ndjson()` requests are not read (`error.data` is `undefined`) | read `error.response.body` yourself |
 
 Axios adapter 1.6.0: `allowAbsoluteUrls: false` rejects `//host` and `../` with `ERR_INVALID_URL`;
 `create()` starts from the parent's *current* `defaults`; `CancelToken` also works as a constructor.
+`CancelToken.source().token` is now an axios-style token, not a bare `AbortSignal`: use
+`token.signal` where you passed the token to native `fetch`.
 
 ## ⬆️ Upgrading to 1.8.0 (from 1.7.x)
 

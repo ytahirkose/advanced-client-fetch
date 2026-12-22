@@ -131,12 +131,10 @@ function withHeaderAccessors<T extends Record<string, any>>(headers: T): T {
     return undefined;
   };
   try {
-    if (!Object.prototype.hasOwnProperty.call(headers, 'get')) {
-      Object.defineProperty(headers, 'get', { value: (name: string) => find(name), configurable: true, writable: true });
-    }
-    if (!Object.prototype.hasOwnProperty.call(headers, 'has')) {
-      Object.defineProperty(headers, 'has', { value: (name: string) => find(name) !== undefined, configurable: true, writable: true });
-    }
+    // Always define them (a server-sent header literally named `get`/`has` must not replace the
+    // methods with a string and make `headers.get(...)` throw).
+    Object.defineProperty(headers, 'get', { value: (name: string) => find(name), configurable: true, writable: true, enumerable: false });
+    Object.defineProperty(headers, 'has', { value: (name: string) => find(name) !== undefined, configurable: true, writable: true, enumerable: false });
   } catch {
     // frozen object: leave it as is
   }

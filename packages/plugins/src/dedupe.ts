@@ -261,6 +261,11 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
         reject(abortErrorFrom(signal!));
         if (shared.waiting.size === 0) {
           shared.controller.abort(signal!.reason);
+          // A new identical request must not join a call that is being aborted
+          if (pendingRequests.get(shared.key) === shared) {
+            pendingRequests.delete(shared.key);
+            updatePending();
+          }
         }
       };
       const waiter: Waiter = {
@@ -300,7 +305,12 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
     }
 
     const callerSignal = ctx.signal;
-    const existing = pendingRequests.get(key);
+    if (callerSignal?.aborted) {
+      // Never start (or join) a network call for a caller that has already given up
+      throw abortErrorFrom(callerSignal);
+    }
+    const found = pendingRequests.get(key);
+    const existing = found && !found.controller.signal.aborted ? found : undefined;
     if (existing) {
       onDedupe?.(key);
       storage.recordHit?.();

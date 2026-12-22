@@ -55,7 +55,9 @@ const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 /** Streaming responses are consumed incrementally and must never be buffered into a cache. */
 function isStreamingExchange(ctx: Context, response?: Response): boolean {
-  if (ctx.meta?.responseType === 'stream') return true;
+  // Raw `Response` (document) and stream results are read by the caller at its own pace (or never):
+  // caching them would keep reading the body in the background after the caller cancelled it.
+  if (ctx.meta?.responseType === 'stream' || ctx.meta?.responseType === 'document') return true;
   const type = response?.headers.get('content-type') ?? ctx.req.headers.get('accept') ?? '';
   return STREAMING_CONTENT_TYPE.test(type);
 }
@@ -77,6 +79,30 @@ function hasExplicitFreshness(response: Response): boolean {
  * Read a copy of the body (a tee branch) up to `maxBytes`; `undefined` when it is larger, when
  * Content-Length already says so, or when reading fails. The caller's response is untouched.
  */
+/**
+ * Cache writes run in the background (the caller gets its response without waiting for the whole
+ * body); lookups and invalidations of the same base key wait for a pending write first, so a write
+ * can never land after an invalidation or be missed by the next request.
+ */
+class PendingStores {
+  private readonly pending = new Map<string, Promise<void>>();
+
+  run(baseKey: string, work: () => Promise<void>): void {
+    const previous = this.pending.get(baseKey);
+    const task: Promise<void> = (previous ? previous.then(work) : work())
+      .catch(() => {})
+      .finally(() => {
+        if (this.pending.get(baseKey) === task) this.pending.delete(baseKey);
+      });
+    this.pending.set(baseKey, task);
+  }
+
+  async settle(baseKey: string): Promise<void> {
+    const task = this.pending.get(baseKey);
+    if (task) await task;
+  }
+}
+
 async function bufferForCache(response: Response, maxBytes: number): Promise<Response | undefined> {
   const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > maxBytes) return undefined;
@@ -341,6 +367,7 @@ function createCacheMiddleware(
   }
 
   const varyIndex = new VaryIndex();
+  const pendingStores = new PendingStores();
   const maxBytes = Number.isFinite(maxEntryBytes) && maxEntryBytes >= 0 ? maxEntryBytes : DEFAULT_MAX_ENTRY_BYTES;
 
   const invalidate = async (request: Request): Promise<void> => {
@@ -350,6 +377,7 @@ function createCacheMiddleware(
     } catch {
       return;
     }
+    await pendingStores.settle(baseKey);
     for (const key of varyIndex.take(baseKey)) {
       await storage.delete(key);
     }
@@ -387,6 +415,7 @@ function createCacheMiddleware(
       baseKey = `${baseKey}|body:${bodyKey}`;
     }
     if (!directives.noCache) {
+      await pendingStores.settle(baseKey);
       const cachedResponse = await storage.get(varyIndex.keyFor(baseKey, request));
       if (cachedResponse) {
         const cloned = cachedResponse.clone();
@@ -416,12 +445,17 @@ function createCacheMiddleware(
 
     const responseTTL = ttlCalculator ? ttlCalculator(res) : calculateTTL(res, ttl);
     if (responseTTL > 0) {
-      const copy = await bufferForCache(res, maxBytes);
-      if (copy) {
-        const key = varyIndex.keyFor(baseKey, request);
-        varyIndex.track(baseKey, key);
-        await storage.set(key, copy, responseTTL);
-      }
+      // Clone now (synchronously, before the caller reads the body); read the copy in the background
+      const copying = bufferForCache(res, maxBytes);
+      copying.catch(() => {});
+      pendingStores.run(baseKey, async () => {
+        const copy = await copying;
+        if (copy) {
+          const key = varyIndex.keyFor(baseKey, request);
+          varyIndex.track(baseKey, key);
+          await storage.set(key, copy, responseTTL);
+        }
+      });
     }
 
     ctx.meta.cacheHit = false;
@@ -526,6 +560,7 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
   /** Freshness of a stored response: the plugin `ttl`, shortened by `max-age` / `s-maxage`. */
   const freshnessOf = (response: Response) => Math.min(ttl, calculateTTL(response, ttl));
   /** Store a bounded copy; the caller keeps its own (unbuffered) response. */
+  const pendingStores = new PendingStores();
   const store = async (baseKey: string, req: Request, response: Response): Promise<void> => {
     const copy = await bufferForCache(response, maxEntryBytes);
     if (!copy) return;
@@ -545,7 +580,9 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
       const res = ctx.res ?? ctx.response;
       if (UNSAFE_METHODS.has(method) && res && res.status >= 200 && res.status < 400) {
         try {
-          for (const key of varyIndex.take(keyGen(new Request(request.url, { headers: request.headers })))) {
+          const invalidatedKey = keyGen(new Request(request.url, { headers: request.headers }));
+          await pendingStores.settle(invalidatedKey);
+          for (const key of varyIndex.take(invalidatedKey)) {
             await storage.delete(key);
           }
         } catch {
@@ -565,6 +602,7 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
     }
 
     const baseKey = keyGen(request);
+    await pendingStores.settle(baseKey);
     const cacheKey = varyIndex.keyFor(baseKey, request);
     const cachedResponse = directives.noCache ? undefined : await storage.get(cacheKey);
 
@@ -643,7 +681,9 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
     if (!res) return;
 
     if (isCacheable(res) && !isStreamingExchange(ctx, res)) {
-      await store(baseKey, request, res);
+      // store() clones synchronously; the copy is read in the background
+      const storing = store(baseKey, request, res);
+      pendingStores.run(baseKey, () => storing);
     }
 
     ctx.meta.cacheHit = false;

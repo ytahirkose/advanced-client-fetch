@@ -404,3 +404,62 @@ describe('idempotencyKey (1.9.0)', () => {
     expect(keys.at(-1)).toBeNull();
   });
 });
+
+describe('second pass review fixes (plugins)', () => {
+  it('cache() neither delays nor pins raw (document) responses with endless bodies', async () => {
+    const client = createClient({
+      plugins: [cache({ ttl: 60_000 })],
+      transport: async () =>
+        new Response(
+          new ReadableStream({
+            async pull(c) {
+              await new Promise((r) => setTimeout(r, 50));
+              c.enqueue(new TextEncoder().encode('x'));
+            }
+          }),
+          { headers: { 'content-type': 'text/plain' } }
+        )
+    });
+    const started = Date.now();
+    const res = await client.get<Response>('https://api.test/endless', { responseType: 'document' });
+    expect(Date.now() - started).toBeLessThan(40);
+    await res.data.body?.cancel();
+  });
+
+  it('cache(): GET then POST invalidates even while the first store is still pending', async () => {
+    let v = 0;
+    const client = createClient({
+      plugins: [cache({ ttl: 60_000 })],
+      transport: async (req) => (req.method === 'POST' ? new Response(null, { status: 204 }) : json({ v: ++v }))
+    });
+    const first = client.get('https://api.test/i');
+    await first;
+    await client.post('https://api.test/i', {});
+    expect((await client.get('https://api.test/i')).data).toEqual({ v: 2 });
+  });
+
+  it('dedupe: a fresh request does not join a call aborted by all its callers; aborted callers send nothing', async () => {
+    let calls = 0;
+    const client = createClient({
+      plugins: [dedupe()],
+      transport: (req) =>
+        new Promise<Response>((resolve, reject) => {
+          calls++;
+          const t = setTimeout(() => resolve(new Response('ok')), 20);
+          req.signal.addEventListener('abort', () => { clearTimeout(t); reject(req.signal.reason); }, { once: true });
+        })
+    });
+    const c = new AbortController();
+    const p1 = client.get('https://api.test/d', { signal: c.signal });
+    await new Promise((r) => setTimeout(r, 1));
+    c.abort();
+    await expect(p1).rejects.toBeDefined();
+    await expect(client.get('https://api.test/d')).resolves.toMatchObject({ status: 200 });
+
+    const before = calls;
+    const pre = new AbortController();
+    pre.abort();
+    await expect(client.get('https://api.test/e', { signal: pre.signal })).rejects.toBeDefined();
+    expect(calls).toBe(before);
+  });
+});

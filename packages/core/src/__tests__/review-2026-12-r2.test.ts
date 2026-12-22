@@ -416,3 +416,34 @@ describe('1.9.0 features', () => {
     await expect(client.get('https://example.com/')).rejects.toBeInstanceOf(SecErr);
   });
 });
+
+describe('second pass review fixes', () => {
+  it('307 replay of FormData sends a Content-Type matching the new multipart boundary', async () => {
+    const seen: { ct: string; body: string }[] = [];
+    const client = createSafeClient({
+      resolveHost: async () => ['93.184.216.34'],
+      transport: async (req) => {
+        seen.push({ ct: req.headers.get('content-type') ?? '', body: await req.text() });
+        return seen.length === 1
+          ? new Response(null, { status: 307, headers: { location: 'https://example.com/b' } })
+          : new Response('ok');
+      }
+    });
+    const fd = new FormData();
+    fd.append('a', '1');
+    await client.post('https://example.com/a', fd);
+    expect(seen).toHaveLength(2);
+    for (const hop of seen) {
+      const boundary = hop.ct.split('boundary=')[1];
+      expect(hop.body.startsWith(`--${boundary}`)).toBe(true);
+    }
+  });
+
+  it('returnErrors redaction stays fast on hostile messages', async () => {
+    const { toSafeFetchToolError } = await import('../index');
+    const started = Date.now();
+    toSafeFetchToolError(new Error('a:'.repeat(100_000) + 'f'.repeat(100_000)), 'x');
+    expect(Date.now() - started).toBeLessThan(200);
+    expect(toSafeFetchToolError(new Error('connect to 10.0.0.1 and fe80::1 failed'), 'x').error.message).not.toMatch(/10\.0\.0\.1|fe80/);
+  });
+});

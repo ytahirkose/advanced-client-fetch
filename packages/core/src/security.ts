@@ -622,6 +622,12 @@ export function createSSRFProtection(options: SecurityOptions = {}): Middleware 
         }
         if (preserveBody && registeredBody !== undefined) {
           nextBody = registeredBody as BodyInit;
+          if (typeof FormData !== 'undefined' && registeredBody instanceof FormData) {
+            // Re-encoding FormData picks a new multipart boundary: let Request regenerate the
+            // Content-Type (with that boundary) instead of sending the stale one.
+            nextHeaders.delete('content-type');
+            nextHeaders.delete('content-length');
+          }
         } else if (preserveBody && replaySource) {
           if (cachedBodyBuffer === undefined) {
             cachedBodyBuffer = await replaySource.arrayBuffer();

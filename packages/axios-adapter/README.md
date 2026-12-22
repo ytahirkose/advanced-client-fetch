@@ -56,7 +56,7 @@ Testing without a network: pass `transport: createMockTransport([...])` from `ad
 | `fetchOptions` / `transport` (core options) | Supported | e.g. `fetchOptions: { dispatcher: new ProxyAgent(...) }` for proxies or `createSafeLookup()` DNS pinning |
 | `transformRequest` / `transformResponse` | Supported | `transformResponse` receives the parsed body |
 | `responseType` | Supported | `json` (lenient: non-JSON bodies stay strings), `text`, `blob`, `arraybuffer`, `stream` |
-| `new CancelToken(executor)` / `CancelToken.source()` / `AbortSignal` / `.isCancel()` | Supported | Backed by native `AbortController`; tokens expose `reason`, `promise`, `throwIfRequested()` |
+| `new CancelToken(executor)` / `CancelToken.source()` / `AbortSignal` / `.isCancel()` | Supported | Backed by native `AbortController`; tokens expose `reason`, `promise`, `throwIfRequested()` and `signal` (since 1.6.0 `source().token` is a token, not a bare `AbortSignal`: pass `token.signal` to native fetch) |
 | Response `headers` | Supported | Plain lower-cased object plus case-insensitive `get()` / `has()` helpers (non-enumerable, so keys and JSON are unchanged) |
 | `AxiosError` / `.isAxiosError()` | Supported | Axios codes `ERR_BAD_REQUEST`, `ERR_BAD_RESPONSE`, `ERR_NETWORK`, `ECONNABORTED`, `ERR_CANCELED`, `ERR_INVALID_URL`; `error.response.data` / `headers` populated |
 | `maxContentLength` / `maxBodyLength` / `maxRedirects: 0` / `withCredentials` | Supported | Enforced by the core client |

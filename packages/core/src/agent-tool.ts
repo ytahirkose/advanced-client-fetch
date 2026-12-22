@@ -97,7 +97,11 @@ export interface SafeFetchToolResult {
   bytesRead: number;
 }
 
-export interface SafeFetchTool {
+/**
+ * The tool returned by {@link createSafeFetchTool}. `ReturnErrors` is `true` when created with
+ * `returnErrors: true` (then `execute` may resolve to a {@link SafeFetchToolErrorResult}).
+ */
+export interface SafeFetchTool<ReturnErrors extends boolean = false> {
   name: string;
   description: string;
   inputSchema: {
@@ -119,7 +123,7 @@ export interface SafeFetchTool {
   execute(
     input: SafeFetchToolInput,
     callOptions?: SafeFetchToolCallOptions
-  ): Promise<SafeFetchToolResult | SafeFetchToolErrorResult>;
+  ): Promise<ReturnErrors extends false ? SafeFetchToolResult : SafeFetchToolResult | SafeFetchToolErrorResult>;
 }
 
 /** Narrow a fetch tool result to the `returnErrors` failure shape. */
@@ -133,7 +137,8 @@ export function isSafeFetchToolError(value: unknown): value is SafeFetchToolErro
   );
 }
 
-const IP_LIKE = /\[?(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f]*:[0-9a-f:.]*:[0-9a-f.]*)\]?/gi;
+// Bounded (no nested unbounded quantifiers) so it stays linear on hostile messages
+const IP_LIKE = /\[?(?:\d{1,3}(?:\.\d{1,3}){3}|[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?:\.\d{1,3}){0,3})\]?/gi;
 
 /** Map any error to a stable code + a message without resolved addresses (no DNS oracle). */
 export function toSafeFetchToolError(error: unknown, url: string): SafeFetchToolErrorResult {
@@ -155,7 +160,10 @@ export function toSafeFetchToolError(error: unknown, url: string): SafeFetchTool
     aborted: 'The request was cancelled.',
     fetch_failed: 'The URL could not be fetched.'
   };
-  const detail = typeof err?.message === 'string' ? err.message.replace(IP_LIKE, '[address]').slice(0, 300) : '';
+  const detail =
+    code === 'fetch_failed' && typeof err?.message === 'string'
+      ? err.message.slice(0, 400).replace(IP_LIKE, '[address]').slice(0, 300)
+      : '';
   return {
     url,
     error: { code, message: code === 'fetch_failed' && detail ? `${messages[code]} ${detail}` : messages[code] }
@@ -484,7 +492,10 @@ function truncateText(text: string, maxChars: number): { text: string; truncated
  * `blockedHosts`), response byte capping (`maxBytes`), request timeout (`timeoutMs`),
  * safe HTML-to-text extraction (`stripHtml`), and character truncation (`maxChars`).
  */
-export function createSafeFetchTool(options: SafeFetchToolOptions = {}): SafeFetchTool {
+export function createSafeFetchTool(options: SafeFetchToolOptions & { returnErrors: true }): SafeFetchTool<true>;
+export function createSafeFetchTool(options?: SafeFetchToolOptions & { returnErrors?: false }): SafeFetchTool<false>;
+export function createSafeFetchTool(options?: SafeFetchToolOptions): SafeFetchTool<boolean>;
+export function createSafeFetchTool(options: SafeFetchToolOptions = {}): SafeFetchTool<boolean> {
   const {
     name = 'fetch_url',
     description = 'Safely fetch a public HTTP/HTTPS URL with SSRF protection, redirect validation, response byte limits, optional HTML-to-text extraction, and character truncation.',

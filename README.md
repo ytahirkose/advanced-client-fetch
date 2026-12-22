@@ -205,7 +205,7 @@ requests get a `404` (or `fallback`).
 | `MemoryCookieJar` rejects public-suffix `Domain=` cookies and is bounded (50 per domain, 3000 total, 4096 bytes each) | `createCookieJar({ isPublicSuffix, maxCookiesPerDomain, maxCookies, maxCookieSize })` |
 | `createNodeClient()` caches only responses with `Cache-Control: max-age`/`s-maxage` or `Expires` | `createNodeClient({ cache: { requireCacheHeaders: false } })` |
 | `rateLimit()` keys by request origin (`defaultRateLimitKey`) | `rateLimit({ ..., keyGenerator: (req) => req.url })` |
-| `cache()` never stores `Set-Cookie`, streaming or > `maxEntryBytes` (5 MiB) responses; unsafe methods invalidate the URL | `cache({ maxEntryBytes })` changes the size limit |
+| `cache()` never stores `Set-Cookie`, streaming/raw (`stream`, `document`) or > `maxEntryBytes` (5 MiB) responses; unsafe methods invalidate the URL | `cache({ maxEntryBytes })` changes the size limit |
 | Presets keep your `plugins` (they run after the preset middleware) | — |
 | Error bodies of `responseType: 'stream'` / `'document'` / `sse()` / `ndjson()` are not read (`error.data` is `undefined`, `error.response.body` stays readable) | — |
 
