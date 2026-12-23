@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+## [1.9.2] - 2026-12-23
+
+Fixes from a fourth review pass. `advanced-client-fetch-axios-adapter` 1.6.1 raises its peer range.
+
+### Behaviour changes (please read)
+- **`dedupe({ maxAge })` no longer reuses responses with `Set-Cookie` or `Cache-Control: no-store`.** Within `maxAge`, later callers received the first caller's response, including its `Set-Cookie` header (for example a fresh anonymous session), and responses the server marked `no-store`. They are now not kept, as `cache()` already does; concurrent in-flight callers still share one call.
+
+### Bug Fixes
+- **Cache and `dedupe({ maxAge })` hits keep `url` and `redirected`.** Responses rebuilt from stored bytes (`cache()`, `cacheWithSWR()`, `dedupe({ maxAge })`, `MemoryCacheStorage.get()`, `MemoryDedupeStorage.get()`) had `url: ''` and `redirected: false`; middleware that read `ctx.res.url` after a redirect saw an empty URL. For `dedupe({ maxAge })` this was a regression in 1.9.1. (`type` stays `'default'`, and `clone()` of a hit still has an empty `url`: the Fetch API cannot set them.)
+
+### `advanced-client-fetch-axios-adapter` 1.6.1
+- **Peer range `^1.9.1`** (was `^1.6.0`). With core 1.6–1.8, which the old range allowed, `maxContentLength` was not enforced for `responseType: 'stream'` responses and `data:` URLs, so the protection the adapter documents for the axios CVE-2025-58754 class did not apply. No code change.
+
+### Tooling, CI & supply chain
+- pnpm settings (`autoInstallPeers`, `linkWorkspacePackages`) moved from `.npmrc` to `pnpm-workspace.yaml`. pnpm 11 and later, which Dependabot runs, ignore them in `.npmrc`, so Dependabot's lockfile had `autoInstallPeers: true` and its PR failed at `pnpm install --frozen-lockfile`.
+- CI and release workflows install exactly pnpm 10.34.9 (not the newest 10.x at run time); the GitHub Pages build no longer restores the pnpm store from the Actions cache.
+- `@types/node` 22.20.8 (dev).
+
 ## [1.9.1] - 2026-12-23
 
 Security and correctness fixes from a third review pass. `advanced-client-fetch-axios-adapter` is unchanged (1.6.0).

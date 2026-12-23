@@ -4,7 +4,7 @@
 
 | Version | Supported |
 | ------- | --------- |
-| 1.9.x (latest 1.9.1) | Yes |
+| 1.9.x (latest 1.9.2) | Yes |
 | 1.8.x   | Security fixes only |
 | < 1.8.0 | No        |
 

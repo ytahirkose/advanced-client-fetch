@@ -1,6 +1,6 @@
 # Release notes
 
-**Current release notes live in [CHANGELOG.md](./CHANGELOG.md)** (latest: `advanced-client-fetch` 1.9.1, 2026-12-23, and `advanced-client-fetch-axios-adapter` 1.6.0, 2026-12-22). For upgrade steps see [MIGRATION.md](./MIGRATION.md).
+**Current release notes live in [CHANGELOG.md](./CHANGELOG.md)** (latest: `advanced-client-fetch` 1.9.2 and `advanced-client-fetch-axios-adapter` 1.6.1, both 2026-12-23). For upgrade steps see [MIGRATION.md](./MIGRATION.md).
 
 ---
 

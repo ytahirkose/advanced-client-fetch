@@ -344,6 +344,10 @@ The axios adapter accepts the same `transport` option:
 Run your existing integration tests against a real server; the adapter returns axios-shaped
 responses and errors (`error.response.status`, `error.code`, `axios.isCancel`).
 
+## ⬆️ Upgrading to 1.9.2 (from 1.9.1)
+
+No API changes. `dedupe({ maxAge })` no longer reuses completed responses that carry `Set-Cookie` or `Cache-Control: no-store` (each later caller makes its own request). Cache and `dedupe({ maxAge })` hits now report the stored response's `url` and `redirected`. `advanced-client-fetch-axios-adapter` 1.6.1 needs `advanced-client-fetch` ^1.9.1.
+
 ## ⬆️ Upgrading to 1.9.1 (from 1.9.0)
 
 Patch release (security and correctness fixes, no API removed):
