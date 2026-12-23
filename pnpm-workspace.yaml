@@ -1,2 +1,10 @@
 packages:
   - 'packages/*'
+
+# Supply-chain hardening: do not resolve versions published less than a day ago (pnpm >= 10.16).
+minimumReleaseAge: 1440
+
+overrides:
+  # GHSA-g7r4-m6w7-qqqr (esbuild serve on Windows, < 0.28.1). tsup 8 still asks for ^0.27; the
+  # build API it uses is unchanged in 0.28. Drop this when moving to tsup 9 (Node >= 22.18).
+  'esbuild@<0.28.1': 0.28.2
