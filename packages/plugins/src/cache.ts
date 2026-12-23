@@ -20,6 +20,7 @@ import {
   credentialTuple,
   normalizePluginHeaderNames,
   replay,
+  reuseDirectives,
   storedCredentials,
   storedSize,
   toStored,
@@ -528,13 +529,13 @@ function createCacheMiddleware(
     const res = ctx.res ?? ctx.response;
     if (!res) return;
 
-    if (!isStorableStatus(res) || !validateResponse(res) || res.headers.has('set-cookie')) {
+    if (!isStorableStatus(res) || !validateResponse(res) || reuseDirectives(res).setCookie) {
       return;
     }
     if (isStreamingExchange(ctx, res)) return;
     if (requireCacheHeaders && !ttlCalculator && !hasExplicitFreshness(res)) return;
 
-    if (!varyIndex.record(baseKey, res)) {
+    if (reuseDirectives(res).varyAll || !varyIndex.record(baseKey, res)) {
       return;
     }
 
@@ -571,10 +572,8 @@ function createCacheMiddleware(
 
 function defaultValidateResponse(response: Response): boolean {
   if (!isStorableStatus(response)) return false;
-  const cacheControl = response.headers.get('cache-control')?.toLowerCase();
-  if (cacheControl?.includes('no-store')) return false;
-  if (cacheControl?.includes('private')) return false;
-  return true;
+  const directives = reuseDirectives(response);
+  return !directives.noStore && !directives.private;
 }
 
 function calculateTTL(response: Response, defaultTTL: number): number {
@@ -582,7 +581,8 @@ function calculateTTL(response: Response, defaultTTL: number): number {
   if (!cacheControl) return expiresTTL(response) ?? defaultTTL;
 
   // no-cache requires revalidation before every reuse; no-store forbids storage
-  if (cacheControl.includes('no-cache') || cacheControl.includes('no-store')) {
+  const directives = reuseDirectives(response);
+  if (directives.noCache || directives.noStore) {
     return 0;
   }
 
@@ -623,12 +623,6 @@ function isStorableStatus(response: Response): boolean {
 /** Range requests produce partial (206) responses; they are never served from or stored in the cache. */
 function isRangeRequest(request: Request): boolean {
   return request.headers.has('range');
-}
-
-function hasVaryWildcard(response: Response): boolean {
-  const vary = response.headers.get('vary');
-  if (!vary) return false;
-  return vary.split(',').some((part) => part.trim() === '*');
 }
 
 function stampResponseWithTimestamp(
@@ -673,12 +667,11 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
   const varyIndex = new VaryIndex();
   const userValidate = validateResponse;
   const isCacheable = (response: Response): boolean => {
-    if (!isStorableStatus(response) || hasVaryWildcard(response)) return false;
-    if (response.headers.has('set-cookie')) return false;
+    const directives = reuseDirectives(response);
+    if (!isStorableStatus(response) || directives.varyAll || directives.setCookie) return false;
     if (STREAMING_CONTENT_TYPE.test(response.headers.get('content-type') ?? '')) return false;
     if (userValidate) return userValidate(response);
-    const cc = response.headers.get('cache-control') ?? '';
-    return !/(no-store|private|no-cache)/i.test(cc) && calculateTTL(response, ttl) > 0;
+    return !directives.noStore && !directives.private && !directives.noCache && calculateTTL(response, ttl) > 0;
   };
   /** Freshness of a stored response: the plugin `ttl`, shortened by `max-age` / `s-maxage`. */
   const freshnessOf = (response: Response) => Math.min(ttl, calculateTTL(response, ttl));

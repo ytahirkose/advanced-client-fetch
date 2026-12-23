@@ -84,3 +84,114 @@ describe('round 4: dedupe({ maxAge }) does not replay Set-Cookie or no-store res
     expect((await c.get('https://api.test/y', { responseType: 'text' })).data).toBe('r1');
   });
 });
+
+describe('round 4 review: one reuse predicate for cache() and dedupe({ maxAge })', () => {
+  const variants: Array<[string, Record<string, string>, boolean]> = [
+    ['plain', {}, true],
+    ['Vary: Origin', { vary: 'Origin' }, true],
+    ['Set-Cookie', { 'set-cookie': 'a=1' }, false],
+    ['no-store', { 'cache-control': 'max-age=60, no-store' }, false],
+    ['private', { 'cache-control': 'private, max-age=60' }, false],
+    ['private="set-cookie"', { 'cache-control': 'max-age=60, private="set-cookie"' }, false],
+    ['no-cache', { 'cache-control': 'no-cache, max-age=60' }, false],
+    ['Vary: *', { vary: '*' }, false],
+    ['quoted extension', { 'cache-control': 'max-age=60, foo="a,no-store"' }, true]
+  ];
+  for (const [label, headers, reusable] of variants) {
+    it(`${label}: ${reusable ? 'reused' : 'not reused'} by cache(), cacheWithSWR() and dedupe({ maxAge }) alike`, async () => {
+      for (const make of [() => cache(), () => cacheWithSWR({ ttl: 60_000 }), () => dedupe({ maxAge: 60_000 })]) {
+        let calls = 0;
+        const c = createClient({
+          transport: async () =>
+            new Response(`r${++calls}`, { headers: { 'cache-control': 'max-age=60', ...headers } }),
+          plugins: [make()]
+        });
+        await c.get('https://api.test/v', { responseType: 'text' });
+        await tick();
+        await c.get('https://api.test/v', { responseType: 'text' });
+        expect(calls).toBe(reusable ? 1 : 2);
+      }
+    });
+  }
+});
+
+describe('round 4 review: in-flight followers never receive another caller\'s Set-Cookie', () => {
+  it('each follower sends its own request (not deduplicated again); ordinary responses: one call', async () => {
+    let calls = 0;
+    let cookies = true;
+    const c = createClient({
+      transport: async () => {
+        const n = ++calls;
+        await tick(30);
+        return new Response(`r${n}`, cookies ? { headers: { 'set-cookie': `sid=${n}` } } : {});
+      },
+      plugins: [dedupe()]
+    });
+    const got = await Promise.all([1, 2, 3].map(() => c.get('https://api.test/s', { responseType: 'text' })));
+    expect(calls).toBe(3);
+    expect(new Set(got.map((r) => r.headers['set-cookie'])).size).toBe(3);
+    for (const r of got) expect(r.headers['set-cookie']).toBe(`sid=${r.data.slice(1)}`);
+
+    cookies = false;
+    calls = 0;
+    const plain = await Promise.all([1, 2, 3].map(() => c.get('https://api.test/p', { responseType: 'text' })));
+    expect(calls).toBe(1);
+    expect(plain.map((r) => r.data)).toEqual(['r1', 'r1', 'r1']);
+  });
+
+  it("a follower's own request keeps its own timeout and abort; the leader is unaffected", async () => {
+    let calls = 0;
+    const c = createClient({
+      transport: async (req: Request) => {
+        const n = ++calls;
+        if (n === 1) {
+          await tick(30);
+          return new Response('leader', { headers: { 'set-cookie': 'sid=1' } });
+        }
+        // the followers' own requests stall until their own signal fires
+        return new Promise<Response>((_, reject) => {
+          req.signal.addEventListener('abort', () => reject(req.signal.reason), { once: true });
+        });
+      },
+      plugins: [dedupe()]
+    });
+    const user = new AbortController();
+    const leader = c.get('https://api.test/t', { responseType: 'text' });
+    await tick(5);
+    const timed = c.get('https://api.test/t', { responseType: 'text', timeout: 120 });
+    const aborted = c.get('https://api.test/t', { responseType: 'text', signal: user.signal });
+    setTimeout(() => user.abort(), 80);
+    const [l, t, a] = await Promise.allSettled([leader, timed, aborted]);
+    expect(l.status === 'fulfilled' && l.value.data).toBe('leader');
+    expect(t.status).toBe('rejected');
+    expect((t as PromiseRejectedResult).reason.name).toMatch(/Timeout/);
+    expect(a.status).toBe('rejected');
+    expect((a as PromiseRejectedResult).reason.name).not.toMatch(/Timeout/);
+    expect(calls).toBe(3);
+  });
+});
+
+describe('round 4 review: clones of stored hits keep url', () => {
+  it('clone() of a cache hit, and followers that join a cache hit in flight, keep url / redirected', async () => {
+    let calls = 0;
+    const seen: Array<{ url: string; cloneUrl: string; redirected: boolean }> = [];
+    const inspect: Middleware = async (ctx, next) => {
+      await next();
+      seen.push({ url: ctx.res!.url, cloneUrl: ctx.res!.clone().url, redirected: ctx.res!.redirected });
+    };
+    const c = createClient({
+      transport: async () => {
+        calls++;
+        await tick(20);
+        return fetched('x', { headers: { 'cache-control': 'max-age=60' } }, 'https://api.test/final', true);
+      },
+      plugins: [inspect, dedupe(), cache()]
+    });
+    await c.get('https://api.test/h', { responseType: 'text' });
+    await tick();
+    seen.length = 0;
+    await Promise.all([1, 2, 3].map(() => c.get('https://api.test/h', { responseType: 'text' })));
+    expect(calls).toBe(1);
+    expect(seen).toEqual(Array(3).fill({ url: 'https://api.test/final', cloneUrl: 'https://api.test/final', redirected: true }));
+  });
+});

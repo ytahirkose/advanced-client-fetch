@@ -26,6 +26,7 @@ import {
   credentialDigest,
   credentialHeaderNames,
   credentialTuple,
+  forbidsReuse,
   normalizePluginHeaderNames,
   replay,
   storedCredentials,
@@ -58,7 +59,9 @@ export interface DedupePluginOptions {
   /**
    * Keep completed responses for this many ms and serve them to later identical requests.
    * Default: 0 (disabled — only in-flight requests are shared). Only applied to safe methods
-   * (GET/HEAD/OPTIONS) and successful (2xx) responses, whatever `methods` contains.
+   * (GET/HEAD/OPTIONS) and successful (2xx) responses, whatever `methods` contains. Since 1.9.2
+   * never to responses that `cache()` would not reuse either: `Set-Cookie`,
+   * `Cache-Control: no-store | private | no-cache`, `Vary: *`.
    */
   maxAge?: number;
   /**
@@ -142,10 +145,16 @@ interface SharedRequest extends InFlightRequest {
   credentials: string;
 }
 
+/**
+ * Handed to a waiting caller instead of a response: the shared response sets cookies, so this
+ * caller sends its own (not deduplicated) request rather than receive another caller's session.
+ */
+const OWN_REQUEST: unique symbol = Symbol('dedupe.ownRequest');
+
 interface Waiter {
   /** The caller's own signal (client timeout / user abort) */
   signal?: AbortSignal;
-  resolve(res: Response): void;
+  resolve(res: Response | typeof OWN_REQUEST): void;
   reject(error: unknown): void;
 }
 
@@ -371,7 +380,9 @@ export class MemoryDedupeStorage implements DedupeStorage {
 }
 
 /**
- * Create deduplication middleware that clones Responses safely for every caller
+ * Create deduplication middleware: identical concurrent requests share one network call and every
+ * caller gets its own copy of the response. A response with `Set-Cookie` is never shared: the
+ * first waiting caller receives it and the others send their own (not deduplicated) request.
  */
 export function dedupe(options: DedupePluginOptions = {}): Middleware {
   const {
@@ -400,8 +411,8 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
    * Wait for the shared response as one caller. The caller's own abort/timeout rejects only this
    * caller; the shared network call is aborted once every waiting caller has aborted.
    */
-  const join = (shared: SharedRequest, signal: AbortSignal | undefined): Promise<Response> => {
-    return new Promise<Response>((resolve, reject) => {
+  const join = (shared: SharedRequest, signal: AbortSignal | undefined): Promise<Response | typeof OWN_REQUEST> => {
+    return new Promise<Response | typeof OWN_REQUEST>((resolve, reject) => {
       if (signal?.aborted) {
         reject(abortErrorFrom(signal));
         return;
@@ -479,6 +490,10 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
       onDedupe?.(key);
       storage.recordHit?.();
       const res = await join(existing, callerSignal);
+      if (res === OWN_REQUEST) {
+        // Its own request, straight to the next middleware (never deduplicated again)
+        return next();
+      }
       ctx.res = res;
       ctx.response = res;
       return;
@@ -517,7 +532,7 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
         if (!res) {
           throw new Error('No response received');
         }
-        if (canUseCompletedCache && res.ok && isReusable(res)) {
+        if (canUseCompletedCache && res.ok && !forbidsReuse(res)) {
           // Store a complete, bounded copy once its body has arrived (an unread tee branch would
           // buffer without limit and replay a body that timed out or was aborted to later callers)
           const limit = Number.isFinite(maxEntryBytes) && maxEntryBytes >= 0 ? maxEntryBytes : 5 * 1024 * 1024;
@@ -551,12 +566,16 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
         }
         // Every caller keeps its own signal in charge of its body; once every body was aborted or
         // cancelled before it ended, the shared network call is aborted too.
+        // A response that sets cookies goes to one caller only (the first still waiting, normally
+        // the leader); the others send their own request. (Browsers never expose Set-Cookie.)
+        const receivers = res.headers.has('set-cookie') ? waiters.slice(0, 1) : waiters;
+        for (const waiter of waiters.slice(receivers.length)) waiter.resolve(OWN_REQUEST);
         let abortedBodies = 0;
         const release = (aborted: boolean) => {
-          if (aborted && ++abortedBodies === waiters.length) shared.controller.abort();
+          if (aborted && ++abortedBodies === receivers.length) shared.controller.abort();
         };
-        const bodies = waiters.map((_, i) => (i === 0 ? res : res.clone()));
-        waiters.forEach((waiter, i) => waiter.resolve(linkBodyToCaller(bodies[i], waiter.signal, release)));
+        const bodies = receivers.map((_, i) => (i === 0 ? res : res.clone()));
+        receivers.forEach((waiter, i) => waiter.resolve(linkBodyToCaller(bodies[i], waiter.signal, release)));
       },
       (error) => {
         const waiters = [...shared.waiting];
@@ -566,18 +585,13 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
     );
 
     const res = await leaderResult;
+    if (res === OWN_REQUEST) {
+      // Only if the leader was not the first waiter; its own request, never deduplicated again
+      return next();
+    }
     ctx.res = res;
     ctx.response = res;
   };
-}
-
-/**
- * `maxAge` reuse never replays a response that sets cookies (another caller would receive the
- * first caller's session) or that the server marked `no-store`, as `cache()` does not store them.
- */
-function isReusable(res: Response): boolean {
-  if (res.headers.has('set-cookie')) return false;
-  return !/(?:^|,)\s*no-store\s*(?:$|,|=)/i.test(res.headers.get('cache-control') ?? '');
 }
 
 export function dedupeWithCustomKey(

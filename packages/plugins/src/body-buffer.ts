@@ -5,7 +5,7 @@
  * @internal
  */
 
-import { ConfigurationError, DEFAULT_SENSITIVE_HEADERS, hashKey, type Context } from '@advanced-client-fetch/core';
+import { ConfigurationError, DEFAULT_SENSITIVE_HEADERS, copyResponseMeta, hashKey, type Context } from '@advanced-client-fetch/core';
 
 /** Background body copies that take longer than this are dropped (ms). */
 const MAX_COPY_MS = 30000;
@@ -22,6 +22,7 @@ interface StoredBody {
   /** Final URL and redirect flag of the fetched response (`new Response()` cannot set them) */
   readonly url: string;
   readonly redirected: boolean;
+  readonly type: ResponseType;
   /** Exact credential headers (`credentialTuple`) of the request that produced it */
   readonly credentials: string;
 }
@@ -53,14 +54,9 @@ function responseFrom(record: StoredBody): Response {
     statusText: record.statusText,
     headers: new Headers(record.headers as [string, string][])
   });
-  // Keep what `fetch()` reported (a hit used to have `url: ''` / `redirected: false`); own
-  // properties shadow the prototype getters. (`clone()` of a hit still yields `url: ''`.)
-  if (record.url) {
-    Object.defineProperty(response, 'url', { value: record.url, enumerable: false, configurable: true });
-  }
-  if (record.redirected) {
-    Object.defineProperty(response, 'redirected', { value: true, enumerable: false, configurable: true });
-  }
+  // Keep what `fetch()` reported (a hit used to have `url: ''` / `redirected: false`), also on
+  // the hit's clones (core's copyResponseMeta overrides `clone()`)
+  copyResponseMeta(response, { url: record.url, redirected: record.redirected, type: record.type } as Response);
   records.set(response, record);
   return response;
 }
@@ -149,6 +145,7 @@ async function store(
     headers: [...source.headers],
     url: typeof source.url === 'string' ? source.url : '',
     redirected: source.redirected === true,
+    type: typeof source.type === 'string' ? source.type : 'default',
     credentials
   });
 }
@@ -179,6 +176,41 @@ export async function toStored(response: Response, maxBytes: number): Promise<Re
   if (records.has(response)) return response;
   if (response.bodyUsed) return undefined;
   return store(response, response.body, maxBytes, '');
+}
+
+const directive = (name: string) => new RegExp(`(?:^|,)\\s*${name}\\s*(?:$|,|=)`, 'i');
+const NO_STORE = directive('no-store');
+const PRIVATE = directive('private');
+const NO_CACHE = directive('no-cache');
+
+/**
+ * Response headers that forbid handing a stored response to another request: `Set-Cookie` (one
+ * caller's session), `Cache-Control: no-store`, `private` or `no-cache` (RFC 9111 §5.2.2: no reuse
+ * without revalidation, which these plugins do not do) and `Vary: *`. The single predicate behind
+ * `cache()` / `cacheWithSWR()` (with their default `validateResponse` / TTL) and
+ * `dedupe({ maxAge })`, so the plugins cannot drift apart.
+ */
+export function reuseDirectives(response: Response): {
+  setCookie: boolean;
+  noStore: boolean;
+  private: boolean;
+  noCache: boolean;
+  varyAll: boolean;
+} {
+  const cc = response.headers.get('cache-control') ?? '';
+  return {
+    setCookie: response.headers.has('set-cookie'),
+    noStore: NO_STORE.test(cc),
+    private: PRIVATE.test(cc),
+    noCache: NO_CACHE.test(cc),
+    varyAll: (response.headers.get('vary') ?? '').split(',').some((name) => name.trim() === '*')
+  };
+}
+
+/** `true` when no stored copy of `response` may be reused (see `reuseDirectives`). */
+export function forbidsReuse(response: Response): boolean {
+  const d = reuseDirectives(response);
+  return d.setCookie || d.noStore || d.private || d.noCache || d.varyAll;
 }
 
 /** RFC 9110 §5.6.2 token, lower-case */
