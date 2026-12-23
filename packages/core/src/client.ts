@@ -66,8 +66,12 @@ export function createClient(options: ClientOptions = {}): Client {
     maxRedirects: clientMaxRedirects,
     cookies,
     allowAbsoluteUrls: clientAllowAbsoluteUrls = true,
-    fetchOptions: clientFetchOptions
+    fetchOptions: clientFetchOptions,
+    sensitiveHeaders: clientSensitiveHeaders
   } = options;
+  const extraSensitiveHeaders = Array.isArray(clientSensitiveHeaders)
+    ? [...new Set(clientSensitiveHeaders.filter((h) => typeof h === 'string' && h).map((h) => h.toLowerCase()))]
+    : [];
 
   const allMiddleware: Middleware[] = [...plugins];
   if (cookies) {
@@ -156,6 +160,7 @@ export function createClient(options: ClientOptions = {}): Client {
 
       const startTime = performance.now();
       const perRequestMeta: Record<string, any> = {};
+      if (extraSensitiveHeaders.length > 0) perRequestMeta.sensitiveHeaders = [...extraSensitiveHeaders];
       if (requestOptions.responseType) perRequestMeta.responseType = requestOptions.responseType;
       if (requestOptions.retry !== undefined) perRequestMeta.retry = requestOptions.retry;
       if (requestOptions.cache !== undefined) perRequestMeta.cache = requestOptions.cache;

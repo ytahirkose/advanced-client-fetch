@@ -293,6 +293,13 @@ export interface Client {
 export interface ClientOptions {
   /** Base URL for all requests */
   baseURL?: string;
+  /**
+   * Extra credential header names (case-insensitive), added to `DEFAULT_SENSITIVE_HEADERS`. They are
+   * exposed to plugins as `ctx.meta.sensitiveHeaders`: `cache()` / `cacheWithSWR()` do not cache
+   * requests carrying them and `dedupe()` keys on a hash of their values. `createSafeClient` also
+   * strips them on cross-origin redirects. Example: `sensitiveHeaders: ['x-tenant-token']`.
+   */
+  sensitiveHeaders?: string[];
   /** Default headers for all requests */
   headers?: Record<string, string>;
   /** Custom transport function */

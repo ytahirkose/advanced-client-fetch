@@ -431,12 +431,29 @@ export function calculateBackoffDelay(
   return baseDelay;
 }
 
-/** IMF-fixdate, obsolete RFC 850 and asctime() forms of an HTTP-date (RFC 9110 §5.6.7) */
+/**
+ * IMF-fixdate (weekday optional), obsolete RFC 850 and asctime() forms of an HTTP-date
+ * (RFC 9110 §5.6.7), case-insensitive, `GMT` or `UTC` (both were accepted by earlier releases).
+ */
 const HTTP_DATE =
-  /^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT|(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-[A-Z][a-z]{2}-\d{2} \d{2}:\d{2}:\d{2} GMT|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) [A-Z][a-z]{2} [ \d]\d \d{2}:\d{2}:\d{2} \d{4})$/;
+  /^(?:(?:(?:mon|tue|wed|thu|fri|sat|sun), ?)?\d{1,2} [a-z]{3} \d{4} \d{2}:\d{2}:\d{2} (?:gmt|utc)|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday), \d{2}-[a-z]{3}-\d{2} \d{2}:\d{2}:\d{2} (?:gmt|utc)|(?:mon|tue|wed|thu|fri|sat|sun) [a-z]{3} [ \d]\d \d{2}:\d{2}:\d{2} \d{4})$/i;
 
 /** Not an HTTP-date, but unambiguous and accepted by earlier releases */
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/i;
+
+/**
+ * Parse an HTTP-date (RFC 9110 §5.6.7: IMF-fixdate, RFC 850, asctime; `GMT`/`UTC`,
+ * case-insensitive) or an ISO 8601 timestamp to epoch milliseconds. Anything else is `NaN`
+ * (V8's lenient `Date.parse` would turn values such as `"x 2030"` or `"+5"` into dates).
+ */
+export function parseHttpDate(value: string | null | undefined): number {
+  if (typeof value !== 'string') return NaN;
+  const trimmed = value.trim();
+  if (ISO_DATE.test(trimmed)) return Date.parse(trimmed);
+  if (!HTTP_DATE.test(trimmed)) return NaN;
+  // asctime() has no zone and is GMT (Date.parse would read it as local time)
+  return Date.parse(/(?:gmt|utc)$/i.test(trimmed) ? trimmed : `${trimmed} GMT`);
+}
 
 /**
  * Parse Retry-After header
@@ -458,12 +475,9 @@ export function parseRetryAfter(retryAfter: string): number {
 
   // HTTP-date (RFC 9110 §5.6.7) only: V8's lenient Date parser turns garbage such as "+5" or
   // "x 2030" into dates (0 ms or years of delay)
-  if (HTTP_DATE.test(trimmed) || ISO_DATE.test(trimmed)) {
-    // asctime() has no zone and is GMT (Date.parse would read it as local time)
-    const time = Date.parse(/GMT$|Z$|[+-]\d{2}:\d{2}$/.test(trimmed) ? trimmed : `${trimmed} GMT`);
-    if (!Number.isNaN(time)) {
-      return Math.max(0, time - Date.now());
-    }
+  const time = parseHttpDate(trimmed);
+  if (!Number.isNaN(time)) {
+    return Math.max(0, time - Date.now());
   }
 
   // Default to 1 second
@@ -607,6 +621,20 @@ export async function waitForRetry(delay: number, signal?: AbortSignal): Promise
   return sleep(delay, signal);
 }
 
+function armAbortTimer(
+  controller: AbortController,
+  ms: number,
+  reason?: unknown
+): ReturnType<typeof setTimeout> | undefined {
+  if (controller.signal.aborted) return undefined;
+  const id = setTimeout(
+    () => controller.abort(reason ?? new TimeoutError(ms, controller.signal)),
+    Math.max(0, ms)
+  );
+  if (typeof (id as any).unref === 'function') (id as any).unref();
+  return id;
+}
+
 /**
  * Create attempt-specific abort signal.
  *
@@ -616,7 +644,7 @@ export async function waitForRetry(delay: number, signal?: AbortSignal): Promise
 export function createAttemptSignal(
   originalSignal: AbortSignal | undefined,
   timeoutMs: number
-): AbortSignal & { cleanup: () => void; clearTimer: () => void } {
+): AbortSignal & { cleanup: () => void; clearTimer: () => void; rearm: (ms: number, reason?: unknown) => void } {
   const controller = new AbortController();
   if (timeoutMs <= 0) {
     // No timeout: a linked signal (the caller's signal is never mutated)
@@ -626,13 +654,23 @@ export function createAttemptSignal(
     } else {
       originalSignal?.addEventListener('abort', onParentAbort, { once: true });
     }
+    let rearmed: ReturnType<typeof setTimeout> | undefined;
     return Object.assign(controller.signal, {
-      cleanup: () => originalSignal?.removeEventListener('abort', onParentAbort),
-      clearTimer: () => {}
+      cleanup: () => {
+        if (rearmed !== undefined) clearTimeout(rearmed);
+        originalSignal?.removeEventListener('abort', onParentAbort);
+      },
+      clearTimer: () => {
+        if (rearmed !== undefined) clearTimeout(rearmed);
+      },
+      rearm: (ms: number, reason?: unknown) => {
+        if (rearmed !== undefined) clearTimeout(rearmed);
+        rearmed = armAbortTimer(controller, ms, reason);
+      }
     });
   }
 
-  const timeoutId = setTimeout(() => {
+  let timeoutId: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
     originalSignal?.removeEventListener('abort', onAbort);
     // A typed TimeoutError, so a timeout that fires while the body is read surfaces as one
     controller.abort(new TimeoutError(timeoutMs, controller.signal));
@@ -657,7 +695,15 @@ export function createAttemptSignal(
     clearTimeout(timeoutId);
     originalSignal?.removeEventListener('abort', onAbort);
   };
-  return Object.assign(controller.signal, { cleanup, clearTimer: () => clearTimeout(timeoutId) });
+  return Object.assign(controller.signal, {
+    cleanup,
+    clearTimer: () => clearTimeout(timeoutId),
+    /** Replace the timer: abort after `ms` with `reason` (default: a TimeoutError of `ms`). */
+    rearm: (ms: number, reason?: unknown) => {
+      clearTimeout(timeoutId);
+      timeoutId = armAbortTimer(controller, ms, reason);
+    }
+  });
 }
 
 /**

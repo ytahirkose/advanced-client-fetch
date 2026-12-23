@@ -8,6 +8,7 @@
  */
 
 import {
+  DEFAULT_SENSITIVE_HEADERS,
   AdvancedClientFetchAbortError,
   BaseError,
   copyResponseMeta,
@@ -19,7 +20,13 @@ import {
   type Request,
   type Response
 } from '@advanced-client-fetch/core';
-import { bufferForCache } from './cache';
+import {
+  DEFAULT_MAX_TOTAL_BYTES,
+  bodySizeOf,
+  bufferForCache,
+  credentialHeaderNames,
+  hashHeaderValues
+} from './body-buffer';
 
 const SAFE_METHODS: HttpMethod[] = ['GET', 'HEAD', 'OPTIONS'];
 
@@ -28,14 +35,7 @@ const SAFE_METHODS: HttpMethod[] = ['GET', 'HEAD', 'OPTIONS'];
  * concurrent requests from different users (e.g. a server proxying per-user tokens) or asking for
  * different representations are never merged into one response.
  */
-export const DEDUPE_KEY_HEADERS = [
-  'authorization',
-  'cookie',
-  'proxy-authorization',
-  'x-api-key',
-  'accept',
-  'accept-language'
-];
+export const DEDUPE_KEY_HEADERS: string[] = [...DEFAULT_SENSITIVE_HEADERS, 'accept', 'accept-language'];
 
 /**
  * Default dedupe key: method + URL (with query) + a hash of the credential / content-negotiation
@@ -61,13 +61,24 @@ export interface DedupePluginOptions {
    * never stored.
    */
   maxEntryBytes?: number;
+  /**
+   * Total body bytes kept by the default `MemoryDedupeStorage` for `maxAge` (default: 50 MiB);
+   * least recently stored entries are evicted first. Ignored when you pass your own `storage`.
+   */
+  maxTotalBytes?: number;
+  /**
+   * Extra credential header names whose (hashed) values are added to the key, on top of
+   * `DEFAULT_SENSITIVE_HEADERS` and the client's `sensitiveHeaders`.
+   */
+  sensitiveHeaders?: string[];
   /** Maximum number of tracked in-flight requests (oldest stops being shared when exceeded) */
   maxPending?: number;
   /** Methods eligible for in-flight sharing (default: GET, HEAD, OPTIONS) */
   methods?: HttpMethod[];
   /**
    * Key generator for deduplication (may be async). Default: {@link defaultDedupeKeyGenerator}
-   * (method + URL + hashed `Authorization`/`Cookie`/`X-API-Key`/`Accept`/... headers).
+   * (method + URL + a hash of the `DEFAULT_SENSITIVE_HEADERS` credentials, `Accept` and
+   * `Accept-Language`; the client's / plugin's `sensitiveHeaders` are added as a hash too).
    */
   keyGenerator?: (req: Request) => string | Promise<string>;
   /** Callback when request is deduplicated */
@@ -221,13 +232,38 @@ export class MemoryDedupeStorage implements DedupeStorage {
   private pending = 0;
 
   /**
+   */
+  private readonly sizes = new Map<string, number>();
+  private totalBytes = 0;
+  private readonly maxTotalBytes: number;
+
+  /**
    * @param maxEntryAge Entries older than this (ms) are dropped (default: 300000)
    * @param maxEntries Maximum stored completed responses; the oldest is evicted (default: 1000)
+   * @param maxTotalBytes Total body bytes kept (default: 50 MiB); the oldest are evicted first and a
+   *   body larger than the budget is not stored
    */
   constructor(
     private readonly maxEntryAge: number = 300000,
-    private readonly maxEntries: number = 1000
-  ) {}
+    private readonly maxEntries: number = 1000,
+    maxTotalBytes: number = DEFAULT_MAX_TOTAL_BYTES
+  ) {
+    this.maxTotalBytes =
+      typeof maxTotalBytes === 'number' && Number.isFinite(maxTotalBytes) && maxTotalBytes >= 0
+        ? maxTotalBytes
+        : DEFAULT_MAX_TOTAL_BYTES;
+  }
+
+  private remove(key: string): void {
+    if (!this.storage.delete(key)) return;
+    this.totalBytes -= this.sizes.get(key) ?? 0;
+    this.sizes.delete(key);
+  }
+
+  /** Total body bytes currently stored */
+  get byteSize(): number {
+    return this.totalBytes;
+  }
 
   private ensureCleanup(): void {
     if (this.cleanupInterval !== null) return;
@@ -243,7 +279,7 @@ export class MemoryDedupeStorage implements DedupeStorage {
     const now = Date.now();
     for (const [key, entry] of this.storage.entries()) {
       if (now - entry.timestamp > this.maxEntryAge) {
-        this.storage.delete(key);
+        this.remove(key);
       }
     }
   }
@@ -253,7 +289,7 @@ export class MemoryDedupeStorage implements DedupeStorage {
     if (!entry) return undefined;
 
     if (Date.now() - entry.timestamp > this.maxEntryAge) {
-      this.storage.delete(key);
+      this.remove(key);
       return undefined;
     }
 
@@ -262,21 +298,27 @@ export class MemoryDedupeStorage implements DedupeStorage {
 
   async set(key: string, entry: DedupeEntry): Promise<void> {
     this.ensureCleanup();
-    this.storage.delete(key);
+    this.remove(key);
+    const bytes = bodySizeOf(entry.response);
+    if (bytes > this.maxTotalBytes) return;
     this.storage.set(key, entry);
-    while (this.storage.size > Math.max(1, this.maxEntries)) {
+    this.sizes.set(key, bytes);
+    this.totalBytes += bytes;
+    while (this.storage.size > Math.max(1, this.maxEntries) || this.totalBytes > this.maxTotalBytes) {
       const oldest = this.storage.keys().next().value;
       if (oldest === undefined) break;
-      this.storage.delete(oldest);
+      this.remove(oldest);
     }
   }
 
   async delete(key: string): Promise<void> {
-    this.storage.delete(key);
+    this.remove(key);
   }
 
   async clear(): Promise<void> {
     this.storage.clear();
+    this.sizes.clear();
+    this.totalBytes = 0;
     this.hits = 0;
   }
 
@@ -302,6 +344,8 @@ export class MemoryDedupeStorage implements DedupeStorage {
       this.cleanupInterval = null;
     }
     this.storage.clear();
+    this.sizes.clear();
+    this.totalBytes = 0;
   }
 }
 
@@ -312,11 +356,13 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
   const {
     maxAge = 0,
     maxEntryBytes = 5 * 1024 * 1024,
+    maxTotalBytes,
+    sensitiveHeaders: pluginSensitiveHeaders,
     maxPending = 100,
     methods = SAFE_METHODS,
     keyGenerator = defaultDedupeKeyGenerator,
     onDedupe,
-    storage = new MemoryDedupeStorage(maxAge > 0 ? maxAge : undefined),
+    storage = new MemoryDedupeStorage(maxAge > 0 ? maxAge : undefined, undefined, maxTotalBytes),
     enabled = true
   } = options;
 
@@ -372,7 +418,13 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
       return next();
     }
 
-    const key = `${method}|${await keyGenerator(ctx.req)}`;
+    // Credential headers beyond the default key (the client's / plugin's `sensitiveHeaders`) are
+    // added as a hash of their values, so requests of different users are never merged
+    const extraCredentials = credentialHeaderNames(ctx, pluginSensitiveHeaders).filter(
+      (name) => !DEDUPE_KEY_HEADERS.includes(name)
+    );
+    const credentialHash = extraCredentials.length > 0 ? hashHeaderValues(ctx.req, extraCredentials) : '';
+    const key = `${method}|${await keyGenerator(ctx.req)}${credentialHash ? `|cred:${credentialHash}` : ''}`;
     const canUseCompletedCache = maxAge > 0 && SAFE_METHODS.includes(method as HttpMethod);
 
     if (canUseCompletedCache) {

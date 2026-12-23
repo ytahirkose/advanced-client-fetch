@@ -886,6 +886,8 @@ export function createSafeClient(options: SafeClientOptions = {}): Client {
 
   return createClient({
     ...clientOptions,
+    // also visible to plugins (cache / dedupe treat them as credentials)
+    ...(securityOptions.sensitiveHeaders !== undefined ? { sensitiveHeaders: securityOptions.sensitiveHeaders } : {}),
     maxRedirects: securityOptions.maxRedirects,
     plugins: [
       createSecurityGuards(securityOptions),

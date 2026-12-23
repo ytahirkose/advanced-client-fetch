@@ -4,14 +4,21 @@
  */
 
 import {
-  DEFAULT_SENSITIVE_HEADERS,
   getBodyKey,
+  parseHttpDate,
   getContentType,
   type Context,
   type Middleware,
   type CacheOptions,
   type CacheStorage
 } from '@advanced-client-fetch/core';
+import {
+  DEFAULT_MAX_TOTAL_BYTES,
+  bodySizeOf,
+  bufferForCache,
+  credentialHeaderNames,
+  recordBodySize
+} from './body-buffer';
 
 export interface CachePluginOptions extends CacheOptions {
   /** Enable cache plugin */
@@ -33,10 +40,19 @@ export interface CachePluginOptions extends CacheOptions {
    */
   revalidate?: (request: Request) => Promise<Response>;
   /**
-   * Cache requests that carry `Authorization` or `Cookie` headers (default: false). Such
-   * responses are user-specific; only enable this if the cache is private to one user.
+   * Cache requests that carry credentials (default: false): `Authorization`, `Cookie`, the other
+   * `DEFAULT_SENSITIVE_HEADERS` (`X-API-Key`, `Private-Token`, ...), the client's
+   * `sensitiveHeaders` and this plugin's `sensitiveHeaders`. Such responses are user-specific; only
+   * enable this if the cache is private to one user (keys never contain credential values).
    */
   cacheAuthenticated?: boolean;
+  /** Extra credential header names (added to the defaults and the client's `sensitiveHeaders`) */
+  sensitiveHeaders?: string[];
+  /**
+   * Total body bytes kept by the default `MemoryCacheStorage` (default: 50 MiB); least recently
+   * used entries are evicted first. Ignored when you pass your own `storage`.
+   */
+  maxTotalBytes?: number;
   /** Cache key generator */
   keyGenerator?: (request: Request) => string;
   /** Cache validation */
@@ -83,8 +99,6 @@ function hasExplicitFreshness(response: Response): boolean {
 
 /** Longest time a lookup waits for another request's background cache write (ms). */
 const MAX_PENDING_WAIT_MS = 250;
-/** Background body copies that take longer than this are dropped (ms). */
-const MAX_COPY_MS = 30000;
 /** Remembered invalidations (LRU); older ones collapse into a conservative floor. */
 const MAX_INVALIDATIONS = 10000;
 
@@ -155,66 +169,38 @@ class PendingStores {
 }
 
 /**
- * Read a copy of the body (a tee branch) up to `maxBytes`; `undefined` when it is larger, when
- * Content-Length already says so, when it takes longer than `MAX_COPY_MS`, or when reading fails.
- * The caller's response is untouched.
- */
-/** @internal also used by `dedupe({ maxAge })` */
-export async function bufferForCache(response: Response, maxBytes: number): Promise<Response | undefined> {
-  const declared = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > maxBytes) return undefined;
-  const copy = response.clone();
-  const headers = new Headers(response.headers);
-  if (!copy.body) {
-    return new Response(null, { status: response.status, statusText: response.statusText, headers });
-  }
-  const reader = copy.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  let timedOut = false;
-  const timer = setTimeout(() => {
-    timedOut = true;
-    reader.cancel().catch(() => {});
-  }, MAX_COPY_MS);
-  (timer as any).unref?.();
-  try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (timedOut) return undefined;
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        reader.cancel().catch(() => {});
-        return undefined;
-      }
-      chunks.push(value);
-    }
-  } catch {
-    reader.cancel().catch(() => {});
-    return undefined;
-  } finally {
-    clearTimeout(timer);
-  }
-  if (timedOut) return undefined;
-  const body = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new Response(body, { status: response.status, statusText: response.statusText, headers });
-}
-
-/**
  * In-memory cache storage implementation with lazy unref'd cleanup
  */
 export class MemoryCacheStorage implements CacheStorage {
-  private cache = new Map<string, { response: Response; expires: number }>();
+  private cache = new Map<string, { response: Response; expires: number; bytes: number }>();
   private cleanupInterval: ReturnType<typeof setInterval> | null = null;
   private maxSize: number;
+  private readonly maxTotalBytes: number;
+  private totalBytes = 0;
 
-  constructor(maxSize: number = 1000) {
+  /**
+   * @param maxSize Maximum entries (default: 1000)
+   * @param maxTotalBytes Total body bytes kept (default: 50 MiB); least recently used entries are
+   *   evicted first and a body larger than the budget is not stored
+   */
+  constructor(maxSize: number = 1000, maxTotalBytes: number = DEFAULT_MAX_TOTAL_BYTES) {
     this.maxSize = maxSize;
+    this.maxTotalBytes =
+      typeof maxTotalBytes === 'number' && Number.isFinite(maxTotalBytes) && maxTotalBytes >= 0
+        ? maxTotalBytes
+        : DEFAULT_MAX_TOTAL_BYTES;
+  }
+
+  private remove(key: string): void {
+    const entry = this.cache.get(key);
+    if (!entry) return;
+    this.cache.delete(key);
+    this.totalBytes -= entry.bytes;
+  }
+
+  /** Total body bytes currently stored */
+  get byteSize(): number {
+    return this.totalBytes;
   }
 
   private ensureCleanup(): void {
@@ -231,7 +217,7 @@ export class MemoryCacheStorage implements CacheStorage {
     const now = performance.now();
     for (const [key, entry] of this.cache.entries()) {
       if (now > entry.expires) {
-        this.cache.delete(key);
+        this.remove(key);
       }
     }
   }
@@ -241,7 +227,7 @@ export class MemoryCacheStorage implements CacheStorage {
     if (!entry) return undefined;
 
     if (performance.now() > entry.expires) {
-      this.cache.delete(key);
+      this.remove(key);
       return undefined;
     }
 
@@ -254,23 +240,27 @@ export class MemoryCacheStorage implements CacheStorage {
   async set(key: string, response: Response, ttl: number = 300000): Promise<void> {
     this.ensureCleanup();
     const expires = performance.now() + ttl;
-    this.cache.delete(key);
-    this.cache.set(key, { response, expires });
+    const bytes = bodySizeOf(response);
+    this.remove(key);
+    if (bytes > this.maxTotalBytes) return;
+    this.cache.set(key, { response, expires, bytes });
+    this.totalBytes += bytes;
 
     // Evict least-recently-used entries (Map keeps insertion order): O(1) per insert
-    while (this.cache.size > this.maxSize) {
+    while (this.cache.size > this.maxSize || this.totalBytes > this.maxTotalBytes) {
       const oldest = this.cache.keys().next().value;
       if (oldest === undefined) break;
-      this.cache.delete(oldest);
+      this.remove(oldest);
     }
   }
 
   async delete(key: string): Promise<void> {
-    this.cache.delete(key);
+    this.remove(key);
   }
 
   async clear(): Promise<void> {
     this.cache.clear();
+    this.totalBytes = 0;
   }
 
   async has(key: string): Promise<boolean> {
@@ -283,6 +273,7 @@ export class MemoryCacheStorage implements CacheStorage {
       this.cleanupInterval = null;
     }
     this.cache.clear();
+    this.totalBytes = 0;
   }
 
   size(): number {
@@ -336,12 +327,12 @@ function createCacheKeyGenerator(): (request: Request) => string {
 }
 
 /**
- * Requests carrying credentials (`Authorization`, `Cookie` and the API-key / token headers of
- * `DEFAULT_SENSITIVE_HEADERS`, e.g. `X-API-Key`) are personalised: never shared through the cache
- * unless `cacheAuthenticated` is set.
+ * Requests carrying credentials (`Authorization`, `Cookie`, the API-key / token headers of
+ * `DEFAULT_SENSITIVE_HEADERS` such as `X-API-Key`, and the client's / plugin's `sensitiveHeaders`)
+ * are personalised: never shared through the cache unless `cacheAuthenticated` is set.
  */
-function isAuthenticatedRequest(request: Request): boolean {
-  return DEFAULT_SENSITIVE_HEADERS.some((name) => request.headers.has(name));
+function isAuthenticatedRequest(request: Request, names: readonly string[]): boolean {
+  return names.some((name) => request.headers.has(name));
 }
 
 function isBypassed(meta: Record<string, any> | undefined): boolean {
@@ -405,7 +396,10 @@ class VaryIndex {
  * Create cache middleware.
  *
  * - Only GET is cached by default (`cacheOnlyGET`); other methods are keyed with their body.
- * - Requests with `Authorization`/`Cookie` headers are not cached unless `cacheAuthenticated`.
+ * - Requests with credential headers (`Authorization`, `Cookie`, `X-API-Key` and the other
+ *   `DEFAULT_SENSITIVE_HEADERS`, plus `sensitiveHeaders`) are not cached unless `cacheAuthenticated`.
+ * - Freshness: `Cache-Control: max-age` / `s-maxage`, else `Expires` (strict HTTP-date; past or
+ *   invalid = not stored), else `ttl`.
  * - Responses with `Set-Cookie`, `Cache-Control: no-store | private`, `Vary: *`, streaming content
  *   types or bodies above `maxEntryBytes` are never stored; other `Vary` headers create
  *   per-variant entries.
@@ -425,7 +419,9 @@ function createCacheMiddleware(
   const {
     enabled = true,
     ttl = 300000,
-    storage = new MemoryCacheStorage(),
+    maxTotalBytes,
+    storage = new MemoryCacheStorage(1000, maxTotalBytes),
+    sensitiveHeaders: pluginSensitiveHeaders,
     cacheOnlyGET = true,
     cacheAuthenticated = false,
     keyGenerator = createCacheKeyGenerator(),
@@ -467,7 +463,7 @@ function createCacheMiddleware(
       directives.noStore ||
       isRangeRequest(request) ||
       isStreamingExchange(ctx) ||
-      (!cacheAuthenticated && isAuthenticatedRequest(request))
+      (!cacheAuthenticated && isAuthenticatedRequest(request, credentialHeaderNames(ctx, pluginSensitiveHeaders)))
     ) {
       return next();
     }
@@ -578,9 +574,11 @@ function calculateTTL(response: Response, defaultTTL: number): number {
 function expiresTTL(response: Response): number | undefined {
   const expires = response.headers.get('expires');
   if (expires === null) return undefined;
-  const expiresAt = Date.parse(expires);
+  // Strict HTTP-date: V8's lenient Date.parse reads "2030" or "x 2030" as dates (RFC 9111 §5.3:
+  // an invalid Expires means already expired)
+  const expiresAt = parseHttpDate(expires);
   if (Number.isNaN(expiresAt)) return 0;
-  const date = Date.parse(response.headers.get('date') ?? '');
+  const date = parseHttpDate(response.headers.get('date'));
   const ttl = expiresAt - (Number.isNaN(date) ? Date.now() : date);
   return ttl > 0 ? ttl : 0;
 }
@@ -609,11 +607,13 @@ function stampResponseWithTimestamp(
   const headers = new Headers(res.headers);
   headers.set('x-cache-timestamp', timestamp.toString());
   if (freshFor !== undefined) headers.set('x-cache-ttl', String(freshFor));
-  return new Response(res.clone().body, {
+  const stamped = new Response(res.clone().body, {
     status: res.status,
     statusText: res.statusText,
     headers
   });
+  recordBodySize(stamped, bodySizeOf(res));
+  return stamped;
 }
 
 /**
@@ -624,7 +624,9 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
     enabled = true,
     ttl = 300000,
     staleTtl = ttl,
-    storage = new MemoryCacheStorage(),
+    maxTotalBytes,
+    storage = new MemoryCacheStorage(1000, maxTotalBytes),
+    sensitiveHeaders: pluginSensitiveHeaders,
     staleWhileRevalidate = true,
     cacheAuthenticated = false,
     revalidate,
@@ -695,7 +697,7 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
       directives.noStore ||
       isRangeRequest(request) ||
       isStreamingExchange(ctx) ||
-      (!cacheAuthenticated && isAuthenticatedRequest(request))
+      (!cacheAuthenticated && isAuthenticatedRequest(request, credentialHeaderNames(ctx, pluginSensitiveHeaders)))
     ) {
       return next();
     }

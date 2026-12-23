@@ -156,7 +156,7 @@ export function retry(options: RetryPluginOptions = {}): Middleware {
           : Infinity,
         remainingTime()
       );
-      let attemptSignal: (AbortSignal & { cleanup: () => void; clearTimer: () => void }) | undefined;
+      let attemptSignal: ReturnType<typeof createAttemptSignal> | undefined;
       let keepLinked = false;
       if (Number.isFinite(perAttemptMs)) {
         if (perAttemptMs <= 0) {
@@ -204,10 +204,17 @@ export function retry(options: RetryPluginOptions = {}): Middleware {
         }
 
         if (attemptSignal && res && res.body && !res.bodyUsed) {
-          // Buffered responses: the per-attempt / total timeout also bounds reading the body (as
-          // `timeout()` and the client `timeout` do). Streamed/raw ones: it ends with the headers.
-          // Either way the caller's signal stays linked until the body is finished.
-          if (isStreamedExchange(ctx)) attemptSignal.clearTimer();
+          // `timeoutPerAttempt` ends with the headers (the body is read after retry() returned, so
+          // it can no longer be retried). For buffered responses the remaining `totalTimeout` also
+          // bounds reading the body (a stalled body would otherwise hang forever); streamed/raw
+          // responses stay open. Either way the caller's signal stays linked until the body ends.
+          attemptSignal.clearTimer();
+          if (deadline !== undefined && !isStreamedExchange(ctx)) {
+            attemptSignal.rearm(
+              Math.max(0, deadline - Date.now()),
+              new TimeoutError(config.totalTimeout ?? 0, attemptSignal)
+            );
+          }
           const linked = attemptSignal;
           const wrapped = attachResponseCleanup(res, () => linked.cleanup());
           ctx.res = wrapped;

@@ -153,6 +153,7 @@ export {
   sleep,
   calculateBackoffDelay,
   parseRetryAfter,
+  parseHttpDate,
   isAbsoluteURL,
   getContentType,
   isJSONResponse,

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { MemoryCookieJar } from '../cookie-manager';
-import { parseRetryAfter } from '../utils';
+import { parseHttpDate, parseRetryAfter } from '../utils';
 
 describe('round 3: MemoryCookieJar (RFC 6265bis)', () => {
   it('enforces __Secure- / __Host- prefixes case-insensitively', async () => {
@@ -42,5 +42,20 @@ describe('round 3: parseRetryAfter', () => {
     expect(parseRetryAfter(`${days[wd]}, ${d}-${mon}-${y.slice(2)} ${t} GMT`)).toBeGreaterThan(50_000);
     expect(parseRetryAfter(`${wd.slice(0, 3)} ${mon} ${String(Number(d)).padStart(2, ' ')} ${t} ${y}`)).toBeGreaterThan(50_000);
     expect(parseRetryAfter('Wed, 21 Oct 2015 07:28:00 GMT')).toBe(0);
+  });
+});
+
+describe('round 3 (review): tolerant but strict HTTP-dates', () => {
+  it('accepts lower case, UTC and IMF dates without weekday, like 1.9.0', () => {
+    const future = new Date(Date.now() + 60_000).toUTCString(); // "Wed, 23 Dec 2026 05:15:49 GMT"
+    for (const value of [future.toLowerCase(), future.replace('GMT', 'UTC'), future.slice(5)]) {
+      expect(parseRetryAfter(value), value).toBeGreaterThan(50_000);
+      expect(Number.isNaN(parseHttpDate(value)), value).toBe(false);
+    }
+    for (const bad of ['2030', 'x 2030', '+5', '1', 'Wed, 21 Oct 2099', '']) {
+      expect(Number.isNaN(parseHttpDate(bad)), bad).toBe(true);
+    }
+    expect(parseHttpDate('Sun Nov  6 08:49:37 1994')).toBe(Date.UTC(1994, 10, 6, 8, 49, 37));
+    expect(parseHttpDate('Sunday, 06-Nov-94 08:49:37 GMT')).toBe(Date.UTC(1994, 10, 6, 8, 49, 37));
   });
 });
