@@ -16,9 +16,10 @@ Axios-compatible adapter powered by `advanced-client-fetch` (~3.9 KB gzipped) wi
 npm install advanced-client-fetch advanced-client-fetch-axios-adapter
 ```
 
-The adapter works with `advanced-client-fetch` ≥ 1.6 (peer range `^1.6.0`); it does not depend on
-1.9-only APIs. Options it passes through to the core client (for example `fetchOptions`, added in
-core 1.8) need a core version that supports them; use core 1.9 for the latest security fixes.
+The adapter needs `advanced-client-fetch` ≥ 1.9.1 (peer range `^1.9.1` since adapter 1.6.1). It
+calls no 1.9-only API, but its documented limits rely on the core: before core 1.9.0,
+`maxContentLength` was not enforced for `responseType: 'stream'` responses and `data:` URLs (the
+axios CVE-2025-58754 class), and 1.9.1 has the latest security fixes.
 
 ## Quick Start
 

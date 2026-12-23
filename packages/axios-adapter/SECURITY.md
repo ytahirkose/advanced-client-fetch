@@ -8,7 +8,7 @@
 | 1.5.x   | Security fixes only |
 | < 1.5.0 | No        |
 
-The adapter runs on `advanced-client-fetch` (peer dependency); its policy (1.9.x supported; use 1.9.1 or later) applies to everything below. Adapter-specific: with `allowAbsoluteUrls: false`, `//host/...` is treated as a path below `baseURL` (`//users` → `<baseURL>/users`) and `../` / encoded dot segments reject with `ERR_INVALID_URL`.
+The adapter runs on `advanced-client-fetch` (peer dependency); its policy (1.9.x supported; the adapter's peer range requires 1.9.1 or later since 1.6.1) applies to everything below. Adapter-specific: with `allowAbsoluteUrls: false`, `//host/...` is treated as a path below `baseURL` (`//users` → `<baseURL>/users`) and `../` / encoded dot segments reject with `ERR_INVALID_URL`.
 
 ## Reporting a Vulnerability
 

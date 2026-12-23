@@ -1,6 +1,6 @@
 {
   "name": "advanced-client-fetch-axios-adapter",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "🔄 Axios-compatible adapter for Advanced Client Fetch. Drop-in replacement for Axios with modern fetch-based architecture.",
   "type": "module",
   "private": false,
@@ -65,7 +65,7 @@
   },
   "homepage": "https://ytahirkose.github.io/advanced-client-fetch/",
   "peerDependencies": {
-    "advanced-client-fetch": "^1.6.0"
+    "advanced-client-fetch": "^1.9.1"
   },
   "devDependencies": {
     "advanced-client-fetch": "workspace:*",
