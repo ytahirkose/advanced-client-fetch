@@ -302,9 +302,9 @@ describe('key generation', () => {
     expect(defaultKeyGenerator(mk('a'))).toBe(defaultKeyGenerator(mk('b')));
   });
 
-  it("'md5'/'sha256' are documented legacy aliases of the FNV hash", () => {
-    expect(hashKey('abc', 'md5')).toBe(hashKey('abc', 'fnv'));
-    expect(hashKey('abc', 'sha256')).toBe(hashKey('abc', 'fnv'));
+  it("'md5'/'sha256' are the real algorithms since 1.9.1 (earlier: aliases of the FNV hash)", () => {
+    expect(hashKey('abc', 'md5')).toBe('900150983cd24fb0d6963f7d28e17f72');
+    expect(hashKey('abc', 'sha256')).toBe('ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
     expect(hashKey('abc')).toHaveLength(16);
   });
 });

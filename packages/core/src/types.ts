@@ -402,7 +402,10 @@ export interface RetryOptions {
   factor?: number;
   /** Add jitter to prevent thundering herd */
   jitter?: boolean;
-  /** Per-attempt timeout in ms */
+  /**
+   * Per-attempt timeout in ms, until the response headers arrive. It does not bound reading the
+   * body: use `totalTimeout`, the client `timeout` or the `timeout()` plugin for that.
+   */
   timeoutPerAttempt?: number;
   /** Total timeout for all attempts in ms */
   totalTimeout?: number;

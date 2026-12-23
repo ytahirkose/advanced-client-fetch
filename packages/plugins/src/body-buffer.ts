@@ -1,70 +1,88 @@
 /**
- * Bounded background body copies shared by `cache()` and `dedupe({ maxAge })`, plus the byte
- * accounting used by their in-memory storages and the credential-header check.
+ * Stored bodies shared by `cache()` and `dedupe({ maxAge })`: bounded background copies, exact
+ * byte accounting for their in-memory storages, a fresh `Response` per hit, and the credential
+ * separation (keyed digest in the key + exact comparison of the credential headers).
  * @internal
  */
 
-import { DEFAULT_SENSITIVE_HEADERS, hashKey, type Context } from '@advanced-client-fetch/core';
+import { ConfigurationError, DEFAULT_SENSITIVE_HEADERS, hashKey, type Context } from '@advanced-client-fetch/core';
 
 /** Background body copies that take longer than this are dropped (ms). */
 const MAX_COPY_MS = 30000;
 /** Default total byte budget of `MemoryCacheStorage` / `MemoryDedupeStorage` (50 MiB). */
 export const DEFAULT_MAX_TOTAL_BYTES = 50 * 1024 * 1024;
 
-const bodySizes = new WeakMap<Response, number>();
-
-export function recordBodySize(response: Response, bytes: number): void {
-  bodySizes.set(response, bytes);
+/** A stored response: the complete body bytes, never a stream or a tee branch. */
+interface StoredBody {
+  /** `null` for responses without a body */
+  readonly bytes: Uint8Array | null;
+  readonly status: number;
+  readonly statusText: string;
+  readonly headers: ReadonlyArray<[string, string]>;
+  /** Exact credential headers (`credentialTuple`) of the request that produced it */
+  readonly credentials: string;
 }
 
-/** Bytes of a stored body: the buffered size, else `Content-Length`, else 0. */
-export function bodySizeOf(response: Response | undefined): number {
-  if (!response) return 0;
-  const known = bodySizes.get(response);
-  if (known !== undefined) return known;
-  const declared = Number(response.headers.get('content-length'));
-  return Number.isFinite(declared) && declared > 0 ? declared : 0;
+const records = new WeakMap<Response, StoredBody>();
+
+/**
+ * A new, unread `Response` for a stored body. Its body is a plain (non-byte) stream that hands out
+ * a copy of the stored bytes when first read: no tee, so the stored bytes are held once whatever
+ * the number of hits, and cancelling the body settles at once.
+ */
+function responseFrom(record: StoredBody): Response {
+  const { bytes } = record;
+  const body =
+    bytes === null
+      ? null
+      : new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              if (bytes.byteLength > 0) controller.enqueue(bytes.slice());
+              controller.close();
+            }
+          },
+          // no eager pull: the copy is only made when the body is read
+          { highWaterMark: 0 }
+        );
+  const response = new Response(body, {
+    status: record.status,
+    statusText: record.statusText,
+    headers: new Headers(record.headers as [string, string][])
+  });
+  records.set(response, record);
+  return response;
 }
 
 /**
- * Credential header names for a request: `DEFAULT_SENSITIVE_HEADERS`, the client's
- * `sensitiveHeaders` (`ctx.meta.sensitiveHeaders`) and the plugin's own list.
+ * The response to hand to a caller for a stored entry: a fresh `Response` built from the stored
+ * bytes, or `clone()` for responses that were not stored by this module (custom storages).
  */
-export function credentialHeaderNames(ctx: Context | undefined, extra?: readonly string[]): string[] {
-  const fromClient = Array.isArray(ctx?.meta?.sensitiveHeaders) ? (ctx!.meta.sensitiveHeaders as string[]) : [];
-  return [
-    ...new Set(
-      [...DEFAULT_SENSITIVE_HEADERS, ...fromClient, ...(extra ?? [])]
-        .filter((h) => typeof h === 'string' && h)
-        .map((h) => h.toLowerCase())
-    )
-  ];
+export function replay(stored: Response): Response {
+  const record = records.get(stored);
+  return record ? responseFrom(record) : stored.clone();
 }
 
-/** Hash (never the clear values) of the given headers present on the request, or '' when none. */
-export function hashHeaderValues(request: Request, names: readonly string[]): string {
-  const parts: string[] = [];
-  for (const name of [...names].sort()) {
-    const value = request.headers.get(name);
-    if (value !== null) parts.push(`${name}:${value}`);
-  }
-  return parts.length > 0 ? hashKey(parts.join('\n'), 'fnv') : '';
+/** Stored body bytes of a response produced by this module (0 for anything else). */
+export function storedSize(response: Response | undefined): number {
+  return (response && records.get(response)?.bytes?.byteLength) ?? 0;
 }
 
-/**
- * Read a copy of the body (a tee branch) up to `maxBytes`; `undefined` when it is larger, when
- * Content-Length already says so, when it takes longer than `MAX_COPY_MS`, or when reading fails.
- * The caller's response is untouched.
- */
-export async function bufferForCache(response: Response, maxBytes: number): Promise<Response | undefined> {
-  const declared = Number(response.headers.get('content-length'));
-  if (Number.isFinite(declared) && declared > maxBytes) return undefined;
-  const copy = response.clone();
-  const headers = new Headers(response.headers);
-  if (!copy.body) {
-    return new Response(null, { status: response.status, statusText: response.statusText, headers });
-  }
-  const reader = copy.body.getReader();
+/** Exact credential tuple recorded with a stored response; `undefined` when unknown. */
+export function storedCredentials(response: Response | undefined): string | undefined {
+  return response ? records.get(response)?.credentials : undefined;
+}
+
+/** The same stored body with other headers (e.g. `cacheWithSWR` timestamps). */
+export function withHeaders(response: Response, headers: Headers): Response | undefined {
+  const record = records.get(response);
+  if (!record) return undefined;
+  return responseFrom({ ...record, headers: [...headers] });
+}
+
+/** Read `stream` completely, up to `maxBytes` and `MAX_COPY_MS`; `undefined` otherwise. */
+async function readBounded(stream: ReadableStream<Uint8Array>, maxBytes: number): Promise<Uint8Array | undefined> {
+  const reader = stream.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
   let timedOut = false;
@@ -92,14 +110,165 @@ export async function bufferForCache(response: Response, maxBytes: number): Prom
     clearTimeout(timer);
   }
   if (timedOut) return undefined;
-  const body = new Uint8Array(total);
+  const bytes = new Uint8Array(total);
   let offset = 0;
   for (const chunk of chunks) {
-    body.set(chunk, offset);
+    bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  const stored = new Response(body, { status: response.status, statusText: response.statusText, headers });
-  recordBodySize(stored, total);
-  return stored;
+  return bytes;
 }
 
+async function store(
+  source: Response,
+  body: ReadableStream<Uint8Array> | null,
+  maxBytes: number,
+  credentials: string
+): Promise<Response | undefined> {
+  let bytes: Uint8Array | null = null;
+  if (body) {
+    const read = await readBounded(body, maxBytes);
+    if (read === undefined) return undefined;
+    bytes = read;
+  }
+  return responseFrom({
+    bytes,
+    status: source.status,
+    statusText: source.statusText,
+    headers: [...source.headers],
+    credentials
+  });
+}
+
+/**
+ * Read a copy of the body (a tee branch) up to `maxBytes` and return it as a stored response;
+ * `undefined` when it is larger, when Content-Length already says so, when it takes longer than
+ * `MAX_COPY_MS`, or when reading fails. The caller's response is untouched. `credentials` is the
+ * request's `credentialTuple`, compared exactly on every hit.
+ */
+export async function bufferForCache(
+  response: Response,
+  maxBytes: number,
+  credentials = ''
+): Promise<Response | undefined> {
+  const declared = Number(response.headers.get('content-length'));
+  if (Number.isFinite(declared) && declared > maxBytes) return undefined;
+  const copy = response.clone();
+  return store(response, copy.body, maxBytes, credentials);
+}
+
+/**
+ * The stored form of a response given to a storage's `set()`: as is when this module produced
+ * it, otherwise its body is read now (consumed, measured, at most `maxBytes`) so that the byte
+ * budget counts what is really held. `undefined` when larger or unreadable.
+ */
+export async function toStored(response: Response, maxBytes: number): Promise<Response | undefined> {
+  if (records.has(response)) return response;
+  if (response.bodyUsed) return undefined;
+  return store(response, response.body, maxBytes, '');
+}
+
+/** RFC 9110 §5.6.2 token, lower-case */
+const HEADER_NAME_TOKEN = /^[!#$%&'*+.^_`|~0-9a-z-]+$/;
+
+/**
+ * Plugin option header names: trimmed, lower-case, de-duplicated (empty entries skipped).
+ * Invalid names throw a `ConfigurationError` when the plugin is created (never per request).
+ */
+export function normalizePluginHeaderNames(list: unknown, option: string): string[] {
+  if (list === undefined || list === null) return [];
+  const items: unknown[] | undefined = typeof list === 'string' ? [list] : Array.isArray(list) ? list : undefined;
+  if (!items) throw new ConfigurationError(`${option} must be an array of header names`, option);
+  const names = new Set<string>();
+  for (const item of items) {
+    const name = typeof item === 'string' ? item.trim().toLowerCase() : undefined;
+    if (name === '') continue;
+    if (name === undefined || !HEADER_NAME_TOKEN.test(name)) {
+      throw new ConfigurationError(`${option}: ${JSON.stringify(item)} is not a valid header name`, option);
+    }
+    names.add(name);
+  }
+  return [...names];
+}
+
+/** Per-request input (`ctx.meta`): same normalisation, invalid entries are dropped. */
+function lenientNames(list: unknown): string[] {
+  const items: unknown[] = typeof list === 'string' ? [list] : Array.isArray(list) ? list : [];
+  const names: string[] = [];
+  for (const item of items) {
+    if (typeof item !== 'string') continue;
+    const name = item.trim().toLowerCase();
+    if (HEADER_NAME_TOKEN.test(name)) names.push(name);
+  }
+  return names;
+}
+
+/** Same registered symbol as the client's (`CLIENT_SENSITIVE_HEADERS` in core) */
+const CLIENT_SENSITIVE_HEADERS = Symbol.for('advanced-client-fetch.clientSensitiveHeaders');
+
+/**
+ * Credential header names for a request: `DEFAULT_SENSITIVE_HEADERS`, the client's
+ * `sensitiveHeaders` (which a request cannot remove), the request's `meta.sensitiveHeaders` and
+ * the plugin's own (already normalised) list.
+ */
+export function credentialHeaderNames(ctx: Context | undefined, extra?: readonly string[]): string[] {
+  const meta = ctx?.meta as Record<PropertyKey, unknown> | undefined;
+  return [
+    ...new Set([
+      ...DEFAULT_SENSITIVE_HEADERS.map((h) => h.toLowerCase()),
+      ...lenientNames(meta?.[CLIENT_SENSITIVE_HEADERS]),
+      ...lenientNames(meta?.sensitiveHeaders),
+      ...(extra ?? [])
+    ])
+  ];
+}
+
+/**
+ * The exact credential headers of a request (`name:value` lines, sorted by name), '' when it
+ * carries none. Kept in memory with pending / stored entries and compared with `===`; never put
+ * into keys, `onDedupe` or events.
+ */
+export function credentialTuple(request: Request, names: readonly string[]): string {
+  const parts: string[] = [];
+  for (const name of [...names].sort()) {
+    const value = request.headers.get(name);
+    if (value !== null) parts.push(`${name}:${value}`);
+  }
+  return parts.join('\n');
+}
+
+function randomSecret(): string {
+  const words = new Uint32Array(8);
+  const cryptoApi = (globalThis as { crypto?: { getRandomValues?: (array: Uint32Array) => Uint32Array } }).crypto;
+  if (typeof cryptoApi?.getRandomValues === 'function') {
+    cryptoApi.getRandomValues(words);
+  } else {
+    // Only where WebCrypto is missing (e.g. Node 18 without --experimental-global-webcrypto); the
+    // exact credential comparison, not this secret, is what keeps tenants apart
+    for (let i = 0; i < words.length; i++) words[i] = Math.floor(Math.random() * 0x100000000);
+  }
+  return Array.from(words, (w) => w.toString(16).padStart(8, '0')).join('');
+}
+
+/** 32 random bytes as 64 hex chars = one SHA-256 block, so HMAC needs no key hashing */
+const SECRET = randomSecret();
+const xorKey = (pad: number) => Array.from(SECRET, (ch) => String.fromCharCode(ch.charCodeAt(0) ^ pad)).join('');
+const INNER_KEY = xorKey(0x36);
+const OUTER_KEY = xorKey(0x5c);
+
+let digestOverride: ((tuple: string) => string) | undefined;
+
+/**
+ * Keyed digest (HMAC-SHA-256 construction over the hex inner hash, per-process random key,
+ * 128-bit output) of a credential tuple, for keys. Collisions cannot be precomputed; even if one
+ * occurred, entries are only shared when the tuples are exactly equal.
+ */
+export function credentialDigest(tuple: string): string {
+  if (digestOverride) return digestOverride(tuple);
+  return hashKey(OUTER_KEY + hashKey(INNER_KEY + tuple, 'sha256'), 'sha256').slice(0, 32);
+}
+
+/** @internal Test hook: force digests (e.g. a constant to simulate a collision); `undefined` restores. */
+export function __setCredentialDigestForTests(fn: ((tuple: string) => string) | undefined): void {
+  digestOverride = fn;
+}

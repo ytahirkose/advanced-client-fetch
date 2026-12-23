@@ -22,10 +22,15 @@ import {
 } from '@advanced-client-fetch/core';
 import {
   DEFAULT_MAX_TOTAL_BYTES,
-  bodySizeOf,
   bufferForCache,
+  credentialDigest,
   credentialHeaderNames,
-  hashHeaderValues
+  credentialTuple,
+  normalizePluginHeaderNames,
+  replay,
+  storedCredentials,
+  storedSize,
+  toStored
 } from './body-buffer';
 
 const SAFE_METHODS: HttpMethod[] = ['GET', 'HEAD', 'OPTIONS'];
@@ -40,6 +45,7 @@ export const DEDUPE_KEY_HEADERS: string[] = [...DEFAULT_SENSITIVE_HEADERS, 'acce
 /**
  * Default dedupe key: method + URL (with query) + a hash of the credential / content-negotiation
  * headers listed in {@link DEDUPE_KEY_HEADERS}. Header values are hashed, never stored verbatim.
+ * (The `dedupe()` plugin adds its own credential separation on top of any key generator.)
  */
 export const defaultDedupeKeyGenerator = createKeyGenerator({
   includeMethod: true,
@@ -67,8 +73,8 @@ export interface DedupePluginOptions {
    */
   maxTotalBytes?: number;
   /**
-   * Extra credential header names whose (hashed) values are added to the key, on top of
-   * `DEFAULT_SENSITIVE_HEADERS` and the client's `sensitiveHeaders`.
+   * Extra credential header names, on top of `DEFAULT_SENSITIVE_HEADERS` and the client's
+   * `sensitiveHeaders`. Invalid names throw a `ConfigurationError` when the plugin is created.
    */
   sensitiveHeaders?: string[];
   /** Maximum number of tracked in-flight requests (oldest stops being shared when exceeded) */
@@ -78,7 +84,10 @@ export interface DedupePluginOptions {
   /**
    * Key generator for deduplication (may be async). Default: {@link defaultDedupeKeyGenerator}
    * (method + URL + a hash of the `DEFAULT_SENSITIVE_HEADERS` credentials, `Accept` and
-   * `Accept-Language`; the client's / plugin's `sensitiveHeaders` are added as a hash too).
+   * `Accept-Language`). Whatever the generator, the plugin always adds credential separation: a
+   * keyed digest of the credential headers (`DEFAULT_SENSITIVE_HEADERS`, the client's and this
+   * plugin's `sensitiveHeaders`) is appended to the key, and a request only joins / reuses an
+   * entry whose credential headers are exactly equal to its own.
    */
   keyGenerator?: (req: Request) => string | Promise<string>;
   /** Callback when request is deduplicated */
@@ -109,6 +118,10 @@ export interface DedupeStorage {
 }
 
 export interface DedupeEntry {
+  /**
+   * Stored response. `MemoryDedupeStorage` returns a new, unread response on every `get()`; the
+   * plugin hands each caller its own response built from the stored bytes.
+   */
   response: Response;
   timestamp: number;
 }
@@ -125,6 +138,8 @@ interface SharedRequest extends InFlightRequest {
   controller: AbortController;
   /** Callers (leader included) still waiting for the response */
   waiting: Set<Waiter>;
+  /** Exact credential headers of the leader; only requests with an equal tuple may join */
+  credentials: string;
 }
 
 interface Waiter {
@@ -293,15 +308,21 @@ export class MemoryDedupeStorage implements DedupeStorage {
       return undefined;
     }
 
-    return entry;
+    return { ...entry, response: replay(entry.response) };
   }
 
+  /**
+   * Stores the entry. A response that was not produced by the plugin is read (consumed) here, so
+   * that the byte budget counts its real size; one larger than the budget is not stored.
+   */
   async set(key: string, entry: DedupeEntry): Promise<void> {
     this.ensureCleanup();
     this.remove(key);
-    const bytes = bodySizeOf(entry.response);
-    if (bytes > this.maxTotalBytes) return;
-    this.storage.set(key, entry);
+    const response = await toStored(entry.response, this.maxTotalBytes);
+    this.remove(key);
+    const bytes = storedSize(response);
+    if (!response || bytes > this.maxTotalBytes) return;
+    this.storage.set(key, { ...entry, response });
     this.sizes.set(key, bytes);
     this.totalBytes += bytes;
     while (this.storage.size > Math.max(1, this.maxEntries) || this.totalBytes > this.maxTotalBytes) {
@@ -357,7 +378,7 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
     maxAge = 0,
     maxEntryBytes = 5 * 1024 * 1024,
     maxTotalBytes,
-    sensitiveHeaders: pluginSensitiveHeaders,
+    sensitiveHeaders,
     maxPending = 100,
     methods = SAFE_METHODS,
     keyGenerator = defaultDedupeKeyGenerator,
@@ -370,6 +391,7 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
     return async (_ctx, next) => next();
   }
 
+  const pluginSensitiveHeaders = normalizePluginHeaderNames(sensitiveHeaders, 'dedupe.sensitiveHeaders');
   const eligibleMethods = new Set(methods.map((m) => m.toUpperCase()));
   const pendingRequests = new Map<string, SharedRequest>();
   const updatePending = () => storage.setPendingCount?.(pendingRequests.size);
@@ -418,23 +440,26 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
       return next();
     }
 
-    // Credential headers beyond the default key (the client's / plugin's `sensitiveHeaders`) are
-    // added as a hash of their values, so requests of different users are never merged
-    const extraCredentials = credentialHeaderNames(ctx, pluginSensitiveHeaders).filter(
-      (name) => !DEDUPE_KEY_HEADERS.includes(name)
-    );
-    const credentialHash = extraCredentials.length > 0 ? hashHeaderValues(ctx.req, extraCredentials) : '';
-    const key = `${method}|${await keyGenerator(ctx.req)}${credentialHash ? `|cred:${credentialHash}` : ''}`;
+    // Credential separation on top of any key generator: a keyed digest of the credential
+    // headers (defaults + client + plugin `sensitiveHeaders`) in the key, and the exact headers
+    // compared before joining or reusing an entry, so requests of different users are never
+    // merged, even if two keys collided
+    const credentials = credentialTuple(ctx.req, credentialHeaderNames(ctx, pluginSensitiveHeaders));
+    const key = `${method}|${await keyGenerator(ctx.req)}${credentials ? `|cred:${credentialDigest(credentials)}` : ''}`;
     const canUseCompletedCache = maxAge > 0 && SAFE_METHODS.includes(method as HttpMethod);
 
     if (canUseCompletedCache) {
       const cachedEntry = await storage.get(key);
-      if (cachedEntry && Date.now() - cachedEntry.timestamp < maxAge) {
+      if (
+        cachedEntry &&
+        Date.now() - cachedEntry.timestamp < maxAge &&
+        (storedCredentials(cachedEntry.response) ?? credentials) === credentials
+      ) {
         onDedupe?.(key);
         storage.recordHit?.();
-        const cloned = cachedEntry.response.clone();
-        ctx.res = cloned;
-        ctx.response = cloned;
+        const hit = replay(cachedEntry.response);
+        ctx.res = hit;
+        ctx.response = hit;
         return;
       }
     }
@@ -446,6 +471,10 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
     }
     const found = pendingRequests.get(key);
     const existing = found && !found.controller.signal.aborted ? found : undefined;
+    if (existing && existing.credentials !== credentials) {
+      // Same key, different credentials (a collision): never join, never take over the entry
+      return next();
+    }
     if (existing) {
       onDedupe?.(key);
       storage.recordHit?.();
@@ -467,7 +496,8 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
       timestamp: Date.now(),
       key,
       controller: new AbortController(),
-      waiting: new Set()
+      waiting: new Set(),
+      credentials
     };
     const leaderResult = join(shared, callerSignal);
 
@@ -491,7 +521,7 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
           // Store a complete, bounded copy once its body has arrived (an unread tee branch would
           // buffer without limit and replay a body that timed out or was aborted to later callers)
           const limit = Number.isFinite(maxEntryBytes) && maxEntryBytes >= 0 ? maxEntryBytes : 5 * 1024 * 1024;
-          bufferForCache(res, limit)
+          bufferForCache(res, limit, credentials)
             .then(async (copy) => {
               if (copy) await storage.set(key, { response: copy, timestamp: Date.now() });
             })
@@ -570,19 +600,22 @@ export function dedupeWithBody(
   });
 }
 
+/**
+ * Deduplicate only requests whose `headers` are equal too. The headers are treated like
+ * `sensitiveHeaders`: a keyed digest of their values goes into the key (never the clear values,
+ * so nothing reaches `onDedupe`) and they are compared exactly before a request joins or reuses
+ * an entry.
+ */
 export function dedupeWithHeaders(
   headers: string[],
   options: Omit<DedupePluginOptions, 'keyGenerator'> = {}
 ): Middleware {
   return dedupe({
     ...options,
-    keyGenerator: (req) => {
-      const baseKey = defaultDedupeKeyGenerator(req);
-      const headerKey = headers
-        .map((h) => `${h}:${req.headers.get(h) || ''}`)
-        .join('|');
-      return `${baseKey}:headers:${headerKey}`;
-    }
+    sensitiveHeaders: [
+      ...normalizePluginHeaderNames(options.sensitiveHeaders, 'dedupe.sensitiveHeaders'),
+      ...normalizePluginHeaderNames(headers, 'dedupeWithHeaders.headers')
+    ]
   });
 }
 

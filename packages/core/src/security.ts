@@ -18,6 +18,7 @@ import {
   getRegisteredRequestBody,
   getRequestSize,
   isReadableStream,
+  normalizeHeaderNames,
   registerRequestBody
 } from './utils';
 
@@ -472,6 +473,12 @@ export function createSSRFProtection(options: SecurityOptions = {}): Middleware 
   const maxRedirects =
     rawMax !== undefined && Number.isFinite(rawMax) ? Math.max(0, Math.floor(rawMax)) : 5;
 
+  // The configured names EXTEND the defaults (a custom list must never re-enable forwarding
+  // Authorization / Cookie to another origin); validated once, at creation
+  const sensitiveHeaders = [
+    ...new Set([...DEFAULT_SENSITIVE_HEADERS, ...normalizeHeaderNames(options.sensitiveHeaders, 'sensitiveHeaders')])
+  ];
+
   return async (ctx: Context, next: () => Promise<void>) => {
     const initialReq = ctx.req;
     const initialUrl = initialReq.url;
@@ -492,11 +499,6 @@ export function createSSRFProtection(options: SecurityOptions = {}): Middleware 
     const replaySource =
       currentReq.body !== null && registeredBody === undefined ? currentReq.clone() : undefined;
     let cachedBodyBuffer: ArrayBuffer | undefined;
-    // The configured names EXTEND the defaults (a custom list must never re-enable forwarding
-    // Authorization / Cookie to another origin)
-    const sensitiveHeaders = [
-      ...new Set([...DEFAULT_SENSITIVE_HEADERS, ...(options.sensitiveHeaders ?? [])].map((h) => h.toLowerCase()))
-    ];
 
     if (currentReq.redirect !== 'manual') {
       currentReq = cloneRequest(currentReq, { redirect: 'manual' });

@@ -30,7 +30,9 @@ import {
   getBodySize,
   isReadableStream,
   registerRequestBody,
-  cloneRequest
+  cloneRequest,
+  normalizeHeaderNames,
+  CLIENT_SENSITIVE_HEADERS
 } from './utils';
 import { combineTimeoutAndSignal } from './signal';
 import {
@@ -69,9 +71,8 @@ export function createClient(options: ClientOptions = {}): Client {
     fetchOptions: clientFetchOptions,
     sensitiveHeaders: clientSensitiveHeaders
   } = options;
-  const extraSensitiveHeaders = Array.isArray(clientSensitiveHeaders)
-    ? [...new Set(clientSensitiveHeaders.filter((h) => typeof h === 'string' && h).map((h) => h.toLowerCase()))]
-    : [];
+  // Validated once, here: an invalid name is a ConfigurationError at creation, never per request
+  const extraSensitiveHeaders = Object.freeze(normalizeHeaderNames(clientSensitiveHeaders, 'sensitiveHeaders'));
 
   const allMiddleware: Middleware[] = [...plugins];
   if (cookies) {
@@ -160,7 +161,14 @@ export function createClient(options: ClientOptions = {}): Client {
 
       const startTime = performance.now();
       const perRequestMeta: Record<string, any> = {};
-      if (extraSensitiveHeaders.length > 0) perRequestMeta.sensitiveHeaders = [...extraSensitiveHeaders];
+      // The client's list is a floor: a request's `meta.sensitiveHeaders` (array or string) can
+      // only add names (merged below, after `requestOptions.meta`)
+      const sensitiveHeaderNames = [
+        ...new Set([
+          ...extraSensitiveHeaders,
+          ...normalizeHeaderNames(requestOptions.meta?.sensitiveHeaders, 'meta.sensitiveHeaders', true)
+        ])
+      ];
       if (requestOptions.responseType) perRequestMeta.responseType = requestOptions.responseType;
       if (requestOptions.retry !== undefined) perRequestMeta.retry = requestOptions.retry;
       if (requestOptions.cache !== undefined) perRequestMeta.cache = requestOptions.cache;
@@ -182,7 +190,8 @@ export function createClient(options: ClientOptions = {}): Client {
         metadata: {
           requestId,
           ...perRequestMeta,
-          ...requestOptions.meta
+          ...requestOptions.meta,
+          ...(sensitiveHeaderNames.length > 0 ? { sensitiveHeaders: [...sensitiveHeaderNames] } : {})
         },
         req: initialReq,
         res: undefined,
@@ -191,7 +200,10 @@ export function createClient(options: ClientOptions = {}): Client {
           requestId,
           startTime,
           ...perRequestMeta,
-          ...requestOptions.meta
+          ...requestOptions.meta,
+          ...(sensitiveHeaderNames.length > 0 ? { sensitiveHeaders: [...sensitiveHeaderNames] } : {}),
+          // Same names on a channel a request's `meta` cannot override (plugins union both)
+          ...(extraSensitiveHeaders.length > 0 ? { [CLIENT_SENSITIVE_HEADERS]: extraSensitiveHeaders } : {})
         },
         state: {}
       };

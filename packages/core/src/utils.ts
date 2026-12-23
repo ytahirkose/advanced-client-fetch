@@ -3,7 +3,7 @@
  */
 
 import type { Headers, Request, Response, KeyGeneratorOptions } from './types';
-import { TimeoutError } from './errors';
+import { ConfigurationError, TimeoutError } from './errors';
 
 export type { KeyGeneratorOptions };
 
@@ -431,28 +431,66 @@ export function calculateBackoffDelay(
   return baseDelay;
 }
 
-/**
- * IMF-fixdate (weekday optional), obsolete RFC 850 and asctime() forms of an HTTP-date
- * (RFC 9110 §5.6.7), case-insensitive, `GMT` or `UTC` (both were accepted by earlier releases).
- */
-const HTTP_DATE =
-  /^(?:(?:(?:mon|tue|wed|thu|fri|sat|sun), ?)?\d{1,2} [a-z]{3} \d{4} \d{2}:\d{2}:\d{2} (?:gmt|utc)|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday), \d{2}-[a-z]{3}-\d{2} \d{2}:\d{2}:\d{2} (?:gmt|utc)|(?:mon|tue|wed|thu|fri|sat|sun) [a-z]{3} [ \d]\d \d{2}:\d{2}:\d{2} \d{4})$/i;
-
+const WEEKDAY = '(?:mon|tue|wed|thu|fri|sat|sun)';
+/** IMF-fixdate (weekday optional), case-insensitive, `GMT` or `UTC` (both accepted by earlier releases) */
+const IMF_DATE = new RegExp(`^(?:${WEEKDAY}, ?)?(\\d{1,2}) ([a-z]{3}) (\\d{4}) (\\d{2}):(\\d{2}):(\\d{2}) (?:gmt|utc)$`, 'i');
+/** Obsolete RFC 850 form (two-digit year) */
+const RFC850_DATE =
+  /^(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday), (\d{2})-([a-z]{3})-(\d{2}) (\d{2}):(\d{2}):(\d{2}) (?:gmt|utc)$/i;
+/** asctime() form (no zone: GMT) */
+const ASCTIME_DATE = new RegExp(`^${WEEKDAY} ([a-z]{3}) ([ \\d]\\d) (\\d{2}):(\\d{2}):(\\d{2}) (\\d{4})$`, 'i');
 /** Not an HTTP-date, but unambiguous and accepted by earlier releases */
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/i;
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](\d{2}):(\d{2}))$/i;
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+
+function daysInMonth(year: number, month: number): number {
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  return [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month];
+}
+
+/** Epoch ms of a UTC date whose components are all in range (no roll-over), else NaN. */
+function utcTime(year: number, month: number, day: number, hour: number, minute: number, second: number): number {
+  if (!(year >= 1 && month >= 0 && month <= 11 && day >= 1 && day <= daysInMonth(year, month))) return NaN;
+  if (!(hour <= 23 && minute <= 59 && second <= 59)) return NaN;
+  const date = new Date(0);
+  date.setUTCFullYear(year, month, day);
+  date.setUTCHours(hour, minute, second, 0);
+  return date.getTime();
+}
 
 /**
  * Parse an HTTP-date (RFC 9110 §5.6.7: IMF-fixdate, RFC 850, asctime; `GMT`/`UTC`,
- * case-insensitive) or an ISO 8601 timestamp to epoch milliseconds. Anything else is `NaN`
- * (V8's lenient `Date.parse` would turn values such as `"x 2030"` or `"+5"` into dates).
+ * case-insensitive) or an ISO 8601 timestamp to epoch milliseconds. Anything else, and dates whose
+ * components are out of range (`31 Feb`, `24:00:00`, year 0), is `NaN` (V8's lenient
+ * `Date.parse` would turn values such as `"x 2030"`, `"+5"` or `"31 Feb"` into dates).
  */
 export function parseHttpDate(value: string | null | undefined): number {
   if (typeof value !== 'string') return NaN;
   const trimmed = value.trim();
-  if (ISO_DATE.test(trimmed)) return Date.parse(trimmed);
-  if (!HTTP_DATE.test(trimmed)) return NaN;
-  // asctime() has no zone and is GMT (Date.parse would read it as local time)
-  return Date.parse(/(?:gmt|utc)$/i.test(trimmed) ? trimmed : `${trimmed} GMT`);
+  let m = IMF_DATE.exec(trimmed);
+  if (m) {
+    return utcTime(+m[3], MONTHS.indexOf(m[2].toLowerCase()), +m[1], +m[4], +m[5], +m[6]);
+  }
+  m = RFC850_DATE.exec(trimmed);
+  if (m) {
+    // RFC 9110 §5.6.7: a two-digit year more than 50 years in the future is in the past century
+    const nowYear = new Date().getUTCFullYear();
+    let year = nowYear - (nowYear % 100) + +m[3];
+    if (year > nowYear + 50) year -= 100;
+    return utcTime(year, MONTHS.indexOf(m[2].toLowerCase()), +m[1], +m[4], +m[5], +m[6]);
+  }
+  m = ASCTIME_DATE.exec(trimmed);
+  if (m) {
+    return utcTime(+m[6], MONTHS.indexOf(m[1].toLowerCase()), +m[2].trim(), +m[3], +m[4], +m[5]);
+  }
+  m = ISO_DATE.exec(trimmed);
+  if (m) {
+    const ok =
+      !Number.isNaN(utcTime(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], m[6] === undefined ? 0 : +m[6])) &&
+      (m[7] === undefined || (+m[7] <= 23 && +m[8] <= 59));
+    return ok ? Date.parse(trimmed) : NaN;
+  }
+  return NaN;
 }
 
 /**
@@ -975,12 +1013,134 @@ export function getBodyKey(request: Request): string {
   return `unique:${Date.now().toString(36)}:${uniqueBodyKeyCounter}`;
 }
 
+const rotr = (x: number, n: number): number => (x >>> n) | (x << (32 - n));
+const rotl = (x: number, n: number): number => (x << n) | (x >>> (32 - n));
+
+function toHex(words: Uint32Array, littleEndian: boolean): string {
+  let out = '';
+  for (const word of words) {
+    const w = littleEndian
+      ? ((word & 0xff) << 24) | ((word & 0xff00) << 8) | ((word >>> 8) & 0xff00) | (word >>> 24)
+      : word;
+    out += (w >>> 0).toString(16).padStart(8, '0');
+  }
+  return out;
+}
+
+/** UTF-8 bytes padded to 64-byte blocks with the bit length (MD5: little-endian, SHA-256: big-endian) */
+function padMessage(input: string, littleEndian: boolean): DataView {
+  const data = new TextEncoder().encode(input);
+  const padded = new Uint8Array(((data.length + 8) >> 6) * 64 + 64);
+  padded.set(data);
+  padded[data.length] = 0x80;
+  const view = new DataView(padded.buffer);
+  const bits = data.length * 8;
+  const low = bits >>> 0;
+  const high = Math.floor(bits / 0x100000000);
+  if (littleEndian) {
+    view.setUint32(padded.length - 8, low, true);
+    view.setUint32(padded.length - 4, high, true);
+  } else {
+    view.setUint32(padded.length - 8, high);
+    view.setUint32(padded.length - 4, low);
+  }
+  return view;
+}
+
+const SHA256_K = new Uint32Array([
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+]);
+
+/** SHA-256 (FIPS 180-4) of the UTF-8 encoding of `input`, as hex. Synchronous, no dependencies. */
+function sha256Hex(input: string): string {
+  const view = padMessage(input, false);
+  const h = new Uint32Array([
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+  ]);
+  const w = new Uint32Array(64);
+  for (let offset = 0; offset < view.byteLength; offset += 64) {
+    for (let i = 0; i < 16; i++) w[i] = view.getUint32(offset + i * 4);
+    for (let i = 16; i < 64; i++) {
+      const x = w[i - 15];
+      const y = w[i - 2];
+      const s0 = rotr(x, 7) ^ rotr(x, 18) ^ (x >>> 3);
+      const s1 = rotr(y, 17) ^ rotr(y, 19) ^ (y >>> 10);
+      w[i] = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+    }
+    let a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], k = h[7];
+    for (let i = 0; i < 64; i++) {
+      const t1 = (k + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f) ^ (~e & g)) + SHA256_K[i] + w[i]) | 0;
+      const t2 = ((rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+      k = g;
+      g = f;
+      f = e;
+      e = (d + t1) | 0;
+      d = c;
+      c = b;
+      b = a;
+      a = (t1 + t2) | 0;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += k;
+  }
+  return toHex(h, false);
+}
+
+const MD5_S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+const MD5_K = Array.from({ length: 64 }, (_, i) => Math.floor(Math.abs(Math.sin(i + 1)) * 0x100000000) | 0);
+
+/** MD5 (RFC 1321) of the UTF-8 encoding of `input`, as hex. For key derivation only (not secure). */
+function md5Hex(input: string): string {
+  const view = padMessage(input, true);
+  const h = new Uint32Array([0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476]);
+  const m = new Uint32Array(16);
+  for (let offset = 0; offset < view.byteLength; offset += 64) {
+    for (let i = 0; i < 16; i++) m[i] = view.getUint32(offset + i * 4, true);
+    let a = h[0], b = h[1], c = h[2], d = h[3];
+    for (let i = 0; i < 64; i++) {
+      let f: number;
+      let g: number;
+      if (i < 16) {
+        f = (b & c) | (~b & d);
+        g = i;
+      } else if (i < 32) {
+        f = (d & b) | (~d & c);
+        g = (5 * i + 1) % 16;
+      } else if (i < 48) {
+        f = b ^ c ^ d;
+        g = (3 * i + 5) % 16;
+      } else {
+        f = c ^ (b | ~d);
+        g = (7 * i) % 16;
+      }
+      f = (f + a + MD5_K[i] + m[g]) | 0;
+      a = d;
+      d = c;
+      c = b;
+      b = (b + rotl(f, MD5_S[(i >> 4) * 4 + (i % 4)])) | 0;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+  }
+  return toHex(h, true);
+}
+
 /**
- * Hash a key using a cross-platform UTF-8-safe algorithm.
+ * Hash a key (UTF-8 safe, synchronous, works in every runtime).
  *
- * NOTE: 'md5' and 'sha256' are legacy option names kept for backward compatibility. All of
- * 'fnv', 'md5' and 'sha256' produce the same fast, NON-cryptographic 64-bit FNV-1a based hash.
- * Do not rely on these keys for security.
+ * - `'fnv'` (default): fast, NON-cryptographic, unkeyed 64-bit FNV-1a based hash (16 hex chars).
+ *   Deterministic across processes, so keys can be shared by external stores; collisions can be
+ *   computed, so never rely on it to separate users (the dedupe / cache plugins compare the
+ *   credential headers exactly instead).
+ * - `'sha256'`: real SHA-256 (64 hex chars). Since 1.9.1; earlier releases returned the FNV hash.
+ * - `'md5'`: real MD5 (32 hex chars; collision-prone, kept for compatibility). Since 1.9.1; earlier
+ *   releases returned the FNV hash.
+ * - `'base64'`: base64 of the UTF-8 key (not a hash); `'none'`: the key itself.
  */
 export function hashKey(
   key: string,
@@ -988,9 +1148,13 @@ export function hashKey(
 ): string {
   switch (algorithm) {
     case 'fnv':
-    case 'md5':
-    case 'sha256':
       return fnv1aHash(key);
+
+    case 'sha256':
+      return sha256Hex(key);
+
+    case 'md5':
+      return md5Hex(key);
 
     case 'base64': {
       const bytes = new TextEncoder().encode(key);
@@ -1005,6 +1169,42 @@ export function hashKey(
     default:
       return key;
   }
+}
+
+/**
+ * `ctx.meta` key (registered symbol) holding the client's frozen `sensitiveHeaders`: unlike
+ * `ctx.meta.sensitiveHeaders` a request's `meta` cannot replace it. Plugins union both.
+ * @internal
+ */
+export const CLIENT_SENSITIVE_HEADERS: unique symbol = Symbol.for('advanced-client-fetch.clientSensitiveHeaders') as any;
+
+/** RFC 9110 §5.6.2 token, lower-case (header names are compared lower-case) */
+const HEADER_NAME_TOKEN = /^[!#$%&'*+.^_`|~0-9a-z-]+$/;
+
+/**
+ * Normalise a list of header names: trimmed, lower-case, de-duplicated; empty entries are skipped.
+ * Invalid names (not an RFC 9110 token) throw a `ConfigurationError` naming `option`, or are
+ * dropped when `lenient` (per-request input must never throw).
+ * @internal
+ */
+export function normalizeHeaderNames(list: unknown, option: string, lenient = false): string[] {
+  if (list === undefined || list === null) return [];
+  const items: unknown[] | undefined = typeof list === 'string' ? [list] : Array.isArray(list) ? list : undefined;
+  if (!items) {
+    if (lenient) return [];
+    throw new ConfigurationError(`${option} must be an array of header names`, option);
+  }
+  const names = new Set<string>();
+  for (const item of items) {
+    const name = typeof item === 'string' ? item.trim().toLowerCase() : undefined;
+    if (name === '') continue;
+    if (name === undefined || !HEADER_NAME_TOKEN.test(name)) {
+      if (lenient) continue;
+      throw new ConfigurationError(`${option}: ${JSON.stringify(item)} is not a valid header name`, option);
+    }
+    names.add(name);
+  }
+  return [...names];
 }
 
 /**

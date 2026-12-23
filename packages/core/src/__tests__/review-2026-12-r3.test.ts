@@ -59,3 +59,59 @@ describe('round 3 (review): tolerant but strict HTTP-dates', () => {
     expect(parseHttpDate('Sunday, 06-Nov-94 08:49:37 GMT')).toBe(Date.UTC(1994, 10, 6, 8, 49, 37));
   });
 });
+
+describe('review 2: parseHttpDate range checks, header-name lists, hashKey', () => {
+  it('rejects impossible dates instead of rolling them over', () => {
+    for (const bad of [
+      'Sun, 31 Feb 2030 00:00:00 GMT',
+      'Thu, 29 Feb 2029 00:00:00 GMT',
+      'Sun, 06 Nov 1994 24:00:00 GMT',
+      'Sun, 06 Nov 1994 08:60:00 GMT',
+      'Sun, 06 Nov 1994 08:49:60 GMT',
+      'Sat, 01 Jan 0000 00:00:00 GMT',
+      'Sun, 06 Xyz 1994 08:49:37 GMT',
+      'Sunday, 31-Apr-94 08:49:37 GMT',
+      'Sun Feb 30 08:49:37 1994',
+      '2030-02-31T00:00:00Z',
+      '2030-01-01T24:00:00Z'
+    ]) {
+      expect(Number.isNaN(parseHttpDate(bad)), bad).toBe(true);
+    }
+    expect(parseHttpDate('Thu, 29 Feb 2024 23:59:59 GMT')).toBe(Date.UTC(2024, 1, 29, 23, 59, 59));
+    expect(parseHttpDate('Sat, 01 Jan 0099 00:00:00 GMT')).toBe(new Date('0099-01-01T00:00:00Z').getTime());
+  });
+
+  it('RFC 850 two-digit years: more than 50 years ahead means the past century (RFC 9110 §5.6.7)', () => {
+    const year = new Date().getUTCFullYear();
+    const yy = (y: number) => String(y % 100).padStart(2, '0');
+    expect(new Date(parseHttpDate(`Monday, 01-Jan-${yy(year + 10)} 00:00:00 GMT`)).getUTCFullYear()).toBe(year + 10);
+    expect(new Date(parseHttpDate(`Monday, 01-Jan-${yy(year + 60)} 00:00:00 GMT`)).getUTCFullYear()).toBe(year - 40);
+  });
+
+  it('normalizeHeaderNames trims, lower-cases, skips empty entries and rejects non-tokens', async () => {
+    const { normalizeHeaderNames } = await import('../utils');
+    const { ConfigurationError } = await import('../errors');
+    expect(normalizeHeaderNames([' X-A ', 'x-a', '', 'B'], 'o')).toEqual(['x-a', 'b']);
+    expect(normalizeHeaderNames('X-One', 'o')).toEqual(['x-one']);
+    for (const bad of [['x a'], ['x:'], ['x\ny'], [1], {}]) {
+      expect(() => normalizeHeaderNames(bad, 'o')).toThrow(ConfigurationError);
+      expect(normalizeHeaderNames(bad, 'o', true)).toEqual([]);
+    }
+  });
+
+  it("hashKey('sha256' | 'md5') are the real algorithms (UTF-8)", async () => {
+    const { hashKey } = await import('../utils');
+    const { createHash } = await import('node:crypto');
+    for (const input of ['', 'abc', 'a'.repeat(55), 'a'.repeat(56), 'a'.repeat(64), 'ğüş€😀', 'x'.repeat(5000)]) {
+      expect(hashKey(input, 'sha256')).toBe(createHash('sha256').update(input, 'utf8').digest('hex'));
+      expect(hashKey(input, 'md5')).toBe(createHash('md5').update(input, 'utf8').digest('hex'));
+    }
+  });
+
+  it('createSSRFProtection validates sensitiveHeaders at creation', async () => {
+    const { createSSRFProtection } = await import('../security');
+    const { ConfigurationError } = await import('../errors');
+    expect(() => createSSRFProtection({ sensitiveHeaders: ['x tenant'] })).toThrow(ConfigurationError);
+    expect(() => createSSRFProtection({ sensitiveHeaders: [' X-Tenant '] })).not.toThrow();
+  });
+});

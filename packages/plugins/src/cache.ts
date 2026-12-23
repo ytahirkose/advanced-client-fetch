@@ -14,10 +14,16 @@ import {
 } from '@advanced-client-fetch/core';
 import {
   DEFAULT_MAX_TOTAL_BYTES,
-  bodySizeOf,
   bufferForCache,
+  credentialDigest,
   credentialHeaderNames,
-  recordBodySize
+  credentialTuple,
+  normalizePluginHeaderNames,
+  replay,
+  storedCredentials,
+  storedSize,
+  toStored,
+  withHeaders
 } from './body-buffer';
 
 export interface CachePluginOptions extends CacheOptions {
@@ -42,11 +48,16 @@ export interface CachePluginOptions extends CacheOptions {
   /**
    * Cache requests that carry credentials (default: false): `Authorization`, `Cookie`, the other
    * `DEFAULT_SENSITIVE_HEADERS` (`X-API-Key`, `Private-Token`, ...), the client's
-   * `sensitiveHeaders` and this plugin's `sensitiveHeaders`. Such responses are user-specific; only
-   * enable this if the cache is private to one user (keys never contain credential values).
+   * `sensitiveHeaders` and this plugin's `sensitiveHeaders`. Entries are kept per credential set
+   * (since 1.9.1, whatever the `keyGenerator`): a keyed digest of the credential headers is added
+   * to the key (never their values) and a stored response is only served to a request whose
+   * credential headers are exactly equal.
    */
   cacheAuthenticated?: boolean;
-  /** Extra credential header names (added to the defaults and the client's `sensitiveHeaders`) */
+  /**
+   * Extra credential header names (added to the defaults and the client's `sensitiveHeaders`).
+   * Invalid names throw a `ConfigurationError` when the plugin is created.
+   */
   sensitiveHeaders?: string[];
   /**
    * Total body bytes kept by the default `MemoryCacheStorage` (default: 50 MiB); least recently
@@ -172,6 +183,7 @@ class PendingStores {
  * In-memory cache storage implementation with lazy unref'd cleanup
  */
 export class MemoryCacheStorage implements CacheStorage {
+  /** Stored responses hold their complete body bytes (no stream, no tee) */
   private cache = new Map<string, { response: Response; expires: number; bytes: number }>();
   private cleanupInterval: ReturnType<typeof setInterval> | null = null;
   private maxSize: number;
@@ -234,16 +246,23 @@ export class MemoryCacheStorage implements CacheStorage {
     // LRU: move to the most-recently-used end
     this.cache.delete(key);
     this.cache.set(key, entry);
-    return entry.response;
+    // A new, unread response per call, built from the stored bytes
+    return replay(entry.response);
   }
 
+  /**
+   * Stores the response. One that was not produced by the cache plugins is read (consumed) here,
+   * so that the byte budget counts its real size; one larger than the budget is not stored.
+   */
   async set(key: string, response: Response, ttl: number = 300000): Promise<void> {
     this.ensureCleanup();
-    const expires = performance.now() + ttl;
-    const bytes = bodySizeOf(response);
     this.remove(key);
-    if (bytes > this.maxTotalBytes) return;
-    this.cache.set(key, { response, expires, bytes });
+    const stored = await toStored(response, this.maxTotalBytes);
+    const expires = performance.now() + ttl;
+    this.remove(key);
+    const bytes = storedSize(stored);
+    if (!stored || bytes > this.maxTotalBytes) return;
+    this.cache.set(key, { response: stored, expires, bytes });
     this.totalBytes += bytes;
 
     // Evict least-recently-used entries (Map keeps insertion order): O(1) per insert
@@ -329,10 +348,21 @@ function createCacheKeyGenerator(): (request: Request) => string {
 /**
  * Requests carrying credentials (`Authorization`, `Cookie`, the API-key / token headers of
  * `DEFAULT_SENSITIVE_HEADERS` such as `X-API-Key`, and the client's / plugin's `sensitiveHeaders`)
- * are personalised: never shared through the cache unless `cacheAuthenticated` is set.
+ * are personalised: not cached unless `cacheAuthenticated` is set, and then only per credential
+ * set. Returns the exact credential tuple ('' for anonymous requests).
  */
-function isAuthenticatedRequest(request: Request, names: readonly string[]): boolean {
-  return names.some((name) => request.headers.has(name));
+function requestCredentials(ctx: Context, pluginSensitiveHeaders: readonly string[]): string {
+  return credentialTuple(ctx.req, credentialHeaderNames(ctx, pluginSensitiveHeaders));
+}
+
+/** Key suffix that keeps credential sets apart (a keyed digest, never the values) */
+function credentialSuffix(credentials: string): string {
+  return credentials ? `|cred:${credentialDigest(credentials)}` : '';
+}
+
+/** A stored response may only be served to a request with exactly the same credentials. */
+function sameCredentials(stored: Response, credentials: string): boolean {
+  return (storedCredentials(stored) ?? credentials) === credentials;
 }
 
 function isBypassed(meta: Record<string, any> | undefined): boolean {
@@ -421,7 +451,7 @@ function createCacheMiddleware(
     ttl = 300000,
     maxTotalBytes,
     storage = new MemoryCacheStorage(1000, maxTotalBytes),
-    sensitiveHeaders: pluginSensitiveHeaders,
+    sensitiveHeaders,
     cacheOnlyGET = true,
     cacheAuthenticated = false,
     keyGenerator = createCacheKeyGenerator(),
@@ -434,6 +464,7 @@ function createCacheMiddleware(
     return async (_ctx, next) => next();
   }
 
+  const pluginSensitiveHeaders = normalizePluginHeaderNames(sensitiveHeaders, 'cache.sensitiveHeaders');
   const varyIndex = new VaryIndex();
   const pendingStores = new PendingStores();
   const maxBytes = Number.isFinite(maxEntryBytes) && maxEntryBytes >= 0 ? maxEntryBytes : DEFAULT_MAX_ENTRY_BYTES;
@@ -459,11 +490,12 @@ function createCacheMiddleware(
       return next();
     }
     const directives = requestDirectives(request);
+    const credentials = requestCredentials(ctx, pluginSensitiveHeaders);
     if (
       directives.noStore ||
       isRangeRequest(request) ||
       isStreamingExchange(ctx) ||
-      (!cacheAuthenticated && isAuthenticatedRequest(request, credentialHeaderNames(ctx, pluginSensitiveHeaders)))
+      (!cacheAuthenticated && credentials !== '')
     ) {
       return next();
     }
@@ -478,11 +510,11 @@ function createCacheMiddleware(
     }
     if (!directives.noCache) {
       await pendingStores.settle(baseKey, ctx.signal);
-      const cachedResponse = await storage.get(varyIndex.keyFor(baseKey, request));
-      if (cachedResponse) {
-        const cloned = cachedResponse.clone();
-        ctx.res = cloned;
-        ctx.response = cloned;
+      const cachedResponse = await storage.get(varyIndex.keyFor(baseKey, request) + credentialSuffix(credentials));
+      if (cachedResponse && sameCredentials(cachedResponse, credentials)) {
+        const hit = replay(cachedResponse);
+        ctx.res = hit;
+        ctx.response = hit;
         ctx.meta.cacheHit = true;
         return;
       }
@@ -509,12 +541,12 @@ function createCacheMiddleware(
     const responseTTL = ttlCalculator ? ttlCalculator(res) : calculateTTL(res, ttl);
     if (responseTTL > 0) {
       // Clone now (synchronously, before the caller reads the body); read the copy in the background
-      const copying = bufferForCache(res, maxBytes);
+      const copying = bufferForCache(res, maxBytes, credentials);
       copying.catch(() => {});
       pendingStores.run(baseKey, startedAt, async (isCurrent) => {
         const copy = await copying;
         if (copy && isCurrent()) {
-          const key = varyIndex.keyFor(baseKey, request);
+          const key = varyIndex.keyFor(baseKey, request) + credentialSuffix(credentials);
           varyIndex.track(baseKey, key);
           await storage.set(key, copy, responseTTL);
         }
@@ -603,17 +635,11 @@ function stampResponseWithTimestamp(
   res: Response,
   timestamp: number = Date.now(),
   freshFor?: number
-): Response {
+): Response | undefined {
   const headers = new Headers(res.headers);
   headers.set('x-cache-timestamp', timestamp.toString());
   if (freshFor !== undefined) headers.set('x-cache-ttl', String(freshFor));
-  const stamped = new Response(res.clone().body, {
-    status: res.status,
-    statusText: res.statusText,
-    headers
-  });
-  recordBodySize(stamped, bodySizeOf(res));
-  return stamped;
+  return withHeaders(res, headers);
 }
 
 /**
@@ -626,7 +652,7 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
     staleTtl = ttl,
     maxTotalBytes,
     storage = new MemoryCacheStorage(1000, maxTotalBytes),
-    sensitiveHeaders: pluginSensitiveHeaders,
+    sensitiveHeaders,
     staleWhileRevalidate = true,
     cacheAuthenticated = false,
     revalidate,
@@ -640,6 +666,7 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
     return async (_ctx, next) => next();
   }
 
+  const pluginSensitiveHeaders = normalizePluginHeaderNames(sensitiveHeaders, 'cacheWithSWR.sensitiveHeaders');
   const keyGen = keyGenerator ?? createCacheKeyGenerator();
   const inFlightRevalidations = new Map<string, Promise<void>>();
   const totalTtl = ttl + staleTtl;
@@ -657,16 +684,23 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
   const freshnessOf = (response: Response) => Math.min(ttl, calculateTTL(response, ttl));
   /** Store a bounded copy; the caller keeps its own (unbuffered) response. */
   const pendingStores = new PendingStores();
-  const store = (baseKey: string, req: Request, response: Response, startedAt: number): void => {
+  const store = (
+    baseKey: string,
+    req: Request,
+    response: Response,
+    startedAt: number,
+    credentials: string
+  ): void => {
     // Clone now (before the caller reads the body); read and store the copy in the background
-    const copying = bufferForCache(response, maxEntryBytes);
+    const copying = bufferForCache(response, maxEntryBytes, credentials);
     copying.catch(() => {});
     pendingStores.run(baseKey, startedAt, async (isCurrent) => {
       const copy = await copying;
       if (!copy || !isCurrent()) return;
       varyIndex.record(baseKey, response);
       const stamped = stampResponseWithTimestamp(copy, Date.now(), freshnessOf(response));
-      const key = varyIndex.keyFor(baseKey, req);
+      if (!stamped) return;
+      const key = varyIndex.keyFor(baseKey, req) + credentialSuffix(credentials);
       varyIndex.track(baseKey, key);
       await storage.set(key, stamped, totalTtl);
     });
@@ -693,19 +727,21 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
       return;
     }
     const directives = requestDirectives(request);
+    const credentials = requestCredentials(ctx, pluginSensitiveHeaders);
     if (
       directives.noStore ||
       isRangeRequest(request) ||
       isStreamingExchange(ctx) ||
-      (!cacheAuthenticated && isAuthenticatedRequest(request, credentialHeaderNames(ctx, pluginSensitiveHeaders)))
+      (!cacheAuthenticated && credentials !== '')
     ) {
       return next();
     }
 
     const baseKey = keyGen(request);
     await pendingStores.settle(baseKey, ctx.signal);
-    const cacheKey = varyIndex.keyFor(baseKey, request);
-    const cachedResponse = directives.noCache ? undefined : await storage.get(cacheKey);
+    const cacheKey = varyIndex.keyFor(baseKey, request) + credentialSuffix(credentials);
+    const found = directives.noCache ? undefined : await storage.get(cacheKey);
+    const cachedResponse = found && sameCredentials(found, credentials) ? found : undefined;
 
     if (cachedResponse) {
       const tsHeader = cachedResponse.headers.get('x-cache-timestamp');
@@ -715,15 +751,15 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
       const freshFor = Number.isFinite(ttlHeader) && ttlHeader >= 0 ? Math.min(ttl, ttlHeader) : ttl;
 
       if (age < freshFor) {
-        const cloned = cachedResponse.clone();
-        ctx.res = cloned;
-        ctx.response = cloned;
+        const hit = replay(cachedResponse);
+        ctx.res = hit;
+        ctx.response = hit;
         ctx.meta.cacheHit = true;
         return;
       } else if (age < totalTtl && staleWhileRevalidate) {
-        const cloned = cachedResponse.clone();
-        ctx.res = cloned;
-        ctx.response = cloned;
+        const hit = replay(cachedResponse);
+        ctx.res = hit;
+        ctx.response = hit;
         ctx.meta.cacheHit = true;
         ctx.meta.staleWhileRevalidate = true;
 
@@ -774,7 +810,7 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
             try {
               const newResponse = await fetchFresh();
               if (newResponse && isCacheable(newResponse)) {
-                store(baseKey, reqCopy, newResponse, revalidationStartedAt);
+                store(baseKey, reqCopy, newResponse, revalidationStartedAt, credentials);
                 newResponse.body?.cancel().catch(() => {});
               } else {
                 await newResponse?.body?.cancel().catch(() => {});
@@ -802,7 +838,7 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
 
     if (isCacheable(res) && !isStreamingExchange(ctx, res)) {
       // store() clones synchronously; the copy is read in the background
-      store(baseKey, request, res, startedAt);
+      store(baseKey, request, res, startedAt, credentials);
     }
 
     ctx.meta.cacheHit = false;
