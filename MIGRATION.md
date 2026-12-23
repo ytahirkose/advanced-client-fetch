@@ -350,12 +350,15 @@ Patch release (security and correctness fixes, no API removed):
 
 | Change | Opt-out / old behaviour |
 |---|---|
+| `dedupe()` keys on every `DEFAULT_SENSITIVE_HEADERS` credential (`Api-Key`, `X-Auth-Token`, `X-Access-Token`, `X-Goog-Api-Key`, `Private-Token`, `X-Amz-Security-Token` were missing), so requests of different users are no longer merged | custom `keyGenerator` |
 | `cache()` / `cacheWithSWR()` treat `X-API-Key`, `Api-Key`, `X-Auth-Token`, `Private-Token` and the other `DEFAULT_SENSITIVE_HEADERS` like `Authorization` (not cached) | `cacheAuthenticated: true` |
-| `cache()` honours `Expires` (a past or invalid `Expires` is not cached; a future one sets the TTL) | `ttlCalculator` / `validateResponse` |
+| `sensitiveHeaders` is a client option for every client; `cache()` / `dedupe()` treat those headers as credentials too (also a plugin option) | — |
+| `MemoryCacheStorage` / `MemoryDedupeStorage` keep at most 50 MiB of bodies (LRU) | `cache({ maxTotalBytes })`, `dedupe({ maxTotalBytes })` |
+| `cache()` honours `Expires`, read as a strict HTTP-date (a past or invalid `Expires` such as `2030` is not cached; a future one sets the TTL) | `cacheWithCustomTTL()` / `validateResponse` |
 | `dedupe({ maxAge })` stores a response only after its body completed, up to `maxEntryBytes` (default 5 MiB) | `dedupe({ maxAge, maxEntryBytes })` |
-| `retry({ totalTimeout \| timeoutPerAttempt })` also bounds reading buffered bodies (streamed/raw responses: until the headers); attempt timeouts reject with `TimeoutError` | larger timeouts |
+| `retry({ totalTimeout })`: what is left of the total budget also bounds reading a buffered body (a stalled body used to hang forever). `timeoutPerAttempt` is unchanged (until the headers). Streamed/raw responses stay open. Attempt timeouts reject with `TimeoutError` (`Request timed out after …ms`) | a larger `totalTimeout` |
 | `MemoryCookieJar`: case-insensitive `__Secure-`/`__Host-` prefixes; `http:` responses cannot overwrite or shadow `Secure` cookies | — |
-| `parseRetryAfter()` reads delay-seconds, HTTP-dates and ISO 8601 only (other values → 1 s) | — |
+| `parseRetryAfter()` reads delay-seconds, HTTP-dates (case-insensitive, `GMT`/`UTC`) and ISO 8601 only (other values → 1 s) | — |
 
 ## ⬆️ Upgrading to 1.9.0 (from 1.8.x)
 

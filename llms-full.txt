@@ -394,7 +394,7 @@ const api = createClient({
 
 ### Retry (`retry`, `retryIdempotent`, `retryAll`)
 
-Retries network errors, per-attempt timeouts and retryable HTTP status codes (`408`, `429`, `500`, `502`, `503`, `504`) using exponential backoff with full jitter, respects `Retry-After` (capped by `retryAfterCap`, default `maxDelay`), supports `timeoutPerAttempt` / `totalTimeout` (they also bound reading a buffered body; streamed/raw responses until the headers), updates `ctx.retryCount`, and never retries user aborts. Each attempt sends a fresh clone of the request, so `retryAll()` can replay `POST` bodies. Only `GET`/`HEAD`/`OPTIONS` are retried by default. When `Retry-After` asks for longer than the cap, `retryAfterExceedsCap: 'cap'` (default) waits the cap and retries anyway, `'stop'` returns the response to the caller right away:
+Retries network errors, per-attempt timeouts and retryable HTTP status codes (`408`, `429`, `500`, `502`, `503`, `504`) using exponential backoff with full jitter, respects `Retry-After` (capped by `retryAfterCap`, default `maxDelay`), supports `timeoutPerAttempt` (until the headers) / `totalTimeout` (what is left of it also bounds reading a buffered body; streamed/raw responses stay open), updates `ctx.retryCount`, and never retries user aborts. Each attempt sends a fresh clone of the request, so `retryAll()` can replay `POST` bodies. Only `GET`/`HEAD`/`OPTIONS` are retried by default. When `Retry-After` asks for longer than the cap, `retryAfterExceedsCap: 'cap'` (default) waits the cap and retries anyway, `'stop'` returns the response to the caller right away:
 
 ```typescript
 import { createClient, retry } from 'advanced-client-fetch/all';
@@ -419,7 +419,7 @@ const client = createClient({
 
 ### Request Deduplication (`dedupe`)
 
-Coalesces identical concurrent **in-flight** `GET`/`HEAD`/`OPTIONS` requests into a single transport call. Each caller gets its own response and keeps its own abort/timeout: one caller aborting does not reject the others, and the shared request is aborted only when every caller aborted. Streaming requests (SSE / NDJSON / `responseType: 'stream'`) are never shared, and `dedupe()` works behind `retry()` (the preset order). The default key (`defaultDedupeKeyGenerator`) is method + URL + a hash of `Authorization`, `Cookie`, `Proxy-Authorization`, `X-API-Key`, `Accept` and `Accept-Language` (`DEDUPE_KEY_HEADERS`), so requests of different users or representations are never merged (before 1.8.0 they were). Nothing is remembered after the request completes unless you opt in with `maxAge` (applies to safe methods and 2xx responses only; the response is kept once its whole body arrived, up to `maxEntryBytes`, default 5 MiB). `POST`/`PUT`/`PATCH`/`DELETE` are never deduplicated by default.
+Coalesces identical concurrent **in-flight** `GET`/`HEAD`/`OPTIONS` requests into a single transport call. Each caller gets its own response and keeps its own abort/timeout: one caller aborting does not reject the others, and the shared request is aborted only when every caller aborted. Streaming requests (SSE / NDJSON / `responseType: 'stream'`) are never shared, and `dedupe()` works behind `retry()` (the preset order). The default key (`defaultDedupeKeyGenerator`) is method + URL + a hash of every `DEFAULT_SENSITIVE_HEADERS` credential header (`Authorization`, `Cookie`, `X-API-Key`, `Api-Key`, `X-Auth-Token`, `Private-Token`, ...) plus `Accept` and `Accept-Language` (`DEDUPE_KEY_HEADERS`; since 1.9.1, before only the first four credentials). Headers named in the client's or the plugin's `sensitiveHeaders` are hashed into the key too, so requests of different users or representations are never merged. Nothing is remembered after the request completes unless you opt in with `maxAge` (applies to safe methods and 2xx responses only; the response is kept once its whole body arrived, up to `maxEntryBytes`, default 5 MiB, and `maxTotalBytes`, default 50 MiB in total). `POST`/`PUT`/`PATCH`/`DELETE` are never deduplicated by default.
 
 ```typescript
 import { createClient, dedupe, MemoryDedupeStorage, getDedupeStats } from 'advanced-client-fetch/all';
@@ -463,10 +463,11 @@ requests bypass the cache). Responses with `Set-Cookie`, streaming responses (SS
 request with `Cache-Control: no-store` bypasses the cache, `no-cache` skips the stored entry, and a
 successful `POST` / `PUT` / `PATCH` / `DELETE` invalidates cached entries of the same URL.
 `requireCacheHeaders: true` stores only responses with explicit freshness (`Cache-Control:
-max-age`/`s-maxage` or `Expires`; the Node.js presets set it); a past or invalid `Expires` means "not
+max-age`/`s-maxage` or `Expires`; the Node.js presets set it); a past or invalid `Expires` (strict HTTP-date) means "not
 cacheable" and a future one sets the TTL. `MemoryCacheStorage` evicts the least
-recently used entry. Requests carrying credentials (`Authorization`, `Cookie` and, since 1.9.1, the
-other `DEFAULT_SENSITIVE_HEADERS` such as `X-API-Key`) are not cached unless
+recently used entry and keeps at most `maxTotalBytes` (default 50 MiB) of bodies. Requests carrying
+credentials (`Authorization`, `Cookie` and, since 1.9.1, the other `DEFAULT_SENSITIVE_HEADERS` such as
+`X-API-Key`, plus the client's / plugin's `sensitiveHeaders`) are not cached unless
 `cacheAuthenticated: true`; `Cache-Control: no-store | no-cache | private` and `Vary: *` responses are
 never stored, and other `Vary` headers create per-variant entries. `cacheWithSWR` revalidates stale
 entries in the background through the remaining middleware chain and your `transport` (or a custom
@@ -801,6 +802,7 @@ const client = createClient({
 | `withCredentials` | `boolean` | `false` | `credentials: 'include'` |
 | `interceptors` | `{ request?, response? }` | - | Request (`Request` → `Request`) / response (envelope → envelope) interceptors |
 | `cookies` | `boolean \| CookieJar` | `false` | Automatic cookie jar (server-side) |
+| `sensitiveHeaders` | `string[]` | - | Extra credential headers (since 1.9.1 on every client): `cache()` does not cache requests with them, `dedupe()` hashes them into its key (`ctx.meta.sensitiveHeaders`); `createSafeClient` also strips them on cross-origin redirects |
 | `plugins` in presets | `Middleware[]` | `[]` | Kept by every preset (run after the preset middleware) |
 | `maxRedirects` | `number` | - | Only `0` is enforced by the core (don't follow redirects) |
 
@@ -1010,8 +1012,8 @@ a wrapper `Response` and its clones; internal helper for the bundled plugins).
 | `retryStatusCodes` | `[408,429,500,502,503,504]` | Responses that trigger a retry |
 | `respectRetryAfter` / `retryAfterCap` | `true` / `maxDelay` | Honour `Retry-After`, capped |
 | `retryAfterExceedsCap` | `'cap'` | `'cap'`: wait the cap and retry; `'stop'`: return the 429/503 when `Retry-After` exceeds the cap |
-| `timeoutPerAttempt` | - | Abort and retry slow attempts (covers reading buffered bodies since 1.9.1; streamed/raw responses: until the headers) |
-| `totalTimeout` | - | Overall budget across attempts (same body rule) |
+| `timeoutPerAttempt` | - | Abort and retry attempts that take longer until the response headers |
+| `totalTimeout` | - | Overall budget across attempts; since 1.9.1 the rest of it also bounds reading a buffered body (streamed/raw responses stay open) |
 | `retryOn(error)` | network/timeout/5xx | Which thrown errors are retried |
 | `onRetry(info)` | - | `{ attempt, delay, error?, response?, totalAttempts }` |
 
@@ -1019,10 +1021,12 @@ a wrapper `Response` and its clones; internal helper for the bundled plugins).
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `ttl` | `300000` | TTL in ms (`Cache-Control: max-age` wins, then `Expires`; a past or invalid `Expires` is not stored) |
+| `ttl` | `300000` | TTL in ms (`Cache-Control: max-age` wins, then `Expires`; a past or invalid `Expires` (strict HTTP-date) is not stored) |
 | `storage` | `MemoryCacheStorage` | Storage implementation |
 | `keyGenerator` | `METHOD:url` | Cache key |
-| `cacheAuthenticated` | `false` | Cache requests with credentials: `Authorization`, `Cookie` and, since 1.9.1, the other `DEFAULT_SENSITIVE_HEADERS` (`X-API-Key`, `Api-Key`, `X-Auth-Token`, `Private-Token`, ...) |
+| `cacheAuthenticated` | `false` | Cache requests with credentials: `Authorization`, `Cookie` and, since 1.9.1, the other `DEFAULT_SENSITIVE_HEADERS` (`X-API-Key`, `Api-Key`, `X-Auth-Token`, `Private-Token`, ...) and the client's / plugin's `sensitiveHeaders` |
+| `sensitiveHeaders` | - | Extra credential headers |
+| `maxTotalBytes` | 50 MiB | Total body bytes of the default `MemoryCacheStorage` (`new MemoryCacheStorage(maxEntries, maxTotalBytes)`), LRU |
 | `validateResponse` | `200`/`203`, not `no-store`/`private` (SWR also `no-cache`, `max-age=0`) | Storability check; `206` and `Range` requests are never cached |
 | `staleTtl` (SWR) | `ttl` | Extra stale window |
 | `revalidateTimeout` (SWR) | `30000` | Deadline of a background revalidation |
@@ -1062,7 +1066,9 @@ upstream; use `(req) => req.url` for per-URL). `maxEntries` (default `1000`) bou
 | `maxAge` | `0` | Opt-in reuse of completed responses (safe methods, 2xx only; stored once the whole body arrived) |
 | `maxEntryBytes` | 5 MiB | Largest body kept for `maxAge` (larger, failed or aborted bodies are not kept) |
 | `maxPending` | `100` | Tracked in-flight requests |
-| `keyGenerator` | `defaultDedupeKeyGenerator` | Key (may be async); default = method + URL + hashed `DEDUPE_KEY_HEADERS` (`authorization`, `cookie`, `proxy-authorization`, `x-api-key`, `accept`, `accept-language`) |
+| `keyGenerator` | `defaultDedupeKeyGenerator` | Key (may be async); default = method + URL + hashed `DEDUPE_KEY_HEADERS` (every `DEFAULT_SENSITIVE_HEADERS` entry + `accept`, `accept-language`); the client's / plugin's `sensitiveHeaders` are hashed into the key too |
+| `sensitiveHeaders` | - | Extra credential headers (hashed into the key) |
+| `maxTotalBytes` | 50 MiB | Total body bytes of the default `MemoryDedupeStorage` (`new MemoryDedupeStorage(maxEntryAge, maxEntries, maxTotalBytes)`) |
 | `storage` | `MemoryDedupeStorage` | Completed-response storage + stats (`getDedupeStats`); `new MemoryDedupeStorage(maxEntryAge = 300000, maxEntries = 1000)` |
 | `onDedupe` | - | Called when a request is shared |
 
@@ -1158,12 +1164,12 @@ Include:
 - **Address policy:** loopback/unspecified addresses are controlled by `allowLocalhost`, all other private/reserved ranges by `allowPrivateIPs` (`isDisallowedAddress`).
 - **Credential confinement:** `allowAbsoluteUrls: false` (core client and axios adapter) keeps user-supplied URLs below `baseURL` — host and path (`//host` becomes a path below `baseURL`; `../` and encoded dot segments are rejected) — so default `Authorization` headers cannot be sent to another host or another part of the API. `dedupe()` keys include hashed credential headers, so concurrent requests of different users are never merged.
 - **Bounded streaming & payload limits:** `parseSSEStream` and `parseNDJSONStream` enforce raw UTF-8 byte limits (`maxEventBytes` / `maxLineBytes`, default `1 MiB`) before decoding and optional `maxEvents` caps. `createSafeFetchTool` enforces `maxBytes` (default `2 MiB`), `timeoutMs` (default `15s`, a deadline covering headers and body), optional `allowedContentTypes`, linear-time HTML stripping, and `maxChars` truncation (default `20,000`); with `returnErrors: true` error messages never contain resolved IP addresses. `maxContentLength` is enforced while streamed responses are read.
-- **Prototype pollution & credential isolation:** `deepMerge` ignores `__proto__`, `constructor`, and `prototype`; `cache()` / `cacheWithSWR()` skip requests carrying credentials (`Authorization`, `Cookie`, `X-API-Key` and the other `DEFAULT_SENSITIVE_HEADERS`) by default; `createDomainCookieMiddleware` enforces label-boundary domain matching; `MemoryCookieJar` validates `Domain` and path segment boundaries per RFC 6265, rejects `Domain` attributes on public suffixes (small built-in list; plug in a full Public Suffix List with `isPublicSuffix`) and mismatched IP hosts, rejects control characters, is bounded (50 per domain, 3000 total, 4 KiB per cookie), refuses `Secure` cookies from `http:`, never lets an `http:` response overwrite or shadow a `Secure` cookie, and enforces `__Secure-` / `__Host-` prefixes case-insensitively (RFC 6265bis); caches never store `Set-Cookie` responses; `internHeaders()` never caches header values.
+- **Prototype pollution & credential isolation:** `deepMerge` ignores `__proto__`, `constructor`, and `prototype`; `cache()` / `cacheWithSWR()` skip requests carrying credentials (`Authorization`, `Cookie`, `X-API-Key` and the other `DEFAULT_SENSITIVE_HEADERS`, plus the client's `sensitiveHeaders`) by default and keep at most 50 MiB in memory; `dedupe()` keys hash every credential header; `createDomainCookieMiddleware` enforces label-boundary domain matching; `MemoryCookieJar` validates `Domain` and path segment boundaries per RFC 6265, rejects `Domain` attributes on public suffixes (small built-in list; plug in a full Public Suffix List with `isPublicSuffix`) and mismatched IP hosts, rejects control characters, is bounded (50 per domain, 3000 total, 4 KiB per cookie), refuses `Secure` cookies from `http:`, never lets an `http:` response overwrite or shadow a `Secure` cookie, and enforces `__Secure-` / `__Host-` prefixes case-insensitively (RFC 6265bis); caches never store `Set-Cookie` responses; `internHeaders()` never caches header values.
 
 ## Runtime & release integrity
 
-- **Node.js:** `engines` is `>=18`. CI tests Node 20, 22, 24 and 26 and smoke-tests the built package on Node 18. Node 18 and 20 are end-of-life (their bundled `undici` misses 2025–2026 `fetch` security fixes such as CVE-2026-22036); run a supported Node line (22, 24 or 26) or pass a patched `undici` `dispatcher` via `fetchOptions`.
-- **Releases** are published from GitHub Actions with npm trusted publishing (OIDC) and provenance (`npm audit signatures` verifies them). Workflow actions are pinned to commit SHAs; dependencies are updated by Dependabot with a 7-day cooldown and pnpm `minimumReleaseAge`.
+- **Node.js:** `engines` is `>=18`. CI tests Node 20, 22, 24 and 26 and smoke-tests the built package on Node 18. Node 18 and 20 are end-of-life (their bundled `undici` misses 2026 `fetch` security fixes such as CVE-2026-6733, keep-alive response queue poisoning, fixed in undici 6.27.0); run a supported Node line (22, 24 or 26) or pass a patched `undici` `dispatcher` via `fetchOptions`.
+- **Releases:** from 1.9.1 on, releases published via `release.yml` (GitHub Actions) use npm trusted publishing (OIDC) and carry provenance (`npm audit signatures` verifies them); earlier versions were published manually without provenance. Workflow actions are pinned to commit SHAs; dependencies are updated by Dependabot with a 7-day cooldown and pnpm `minimumReleaseAge`.
 
 ### Non-Goals
 

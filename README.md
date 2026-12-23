@@ -208,9 +208,9 @@ requests get a `404` (or `fallback`).
 | `cache()` never stores `Set-Cookie`, streaming/raw (`stream`, `document`) or > `maxEntryBytes` (5 MiB) responses; unsafe methods invalidate the URL | `cache({ maxEntryBytes })` changes the size limit |
 | Presets keep your `plugins` (they run after the preset middleware) | — |
 | Error bodies of `responseType: 'stream'` / `'document'` / `sse()` / `ndjson()` are not read (`error.data` is `undefined`, `error.response.body` stays readable) | — |
-| 1.9.1: `cache()` / `cacheWithSWR()` also skip requests with `X-API-Key` and the other `DEFAULT_SENSITIVE_HEADERS`; `Expires` sets the TTL (past/invalid → not cached) | `cacheAuthenticated: true` |
-| 1.9.1: `dedupe({ maxAge })` keeps a response only once its whole body arrived, up to `maxEntryBytes` (5 MiB) | `dedupe({ maxAge, maxEntryBytes })` |
-| 1.9.1: `retry({ totalTimeout, timeoutPerAttempt })` also bound reading a buffered body | — |
+| 1.9.1: `dedupe()` keys on every `DEFAULT_SENSITIVE_HEADERS` credential; `cache()` / `cacheWithSWR()` also skip requests with `X-API-Key` and the other `DEFAULT_SENSITIVE_HEADERS` (plus the client's `sensitiveHeaders`); `Expires` sets the TTL (past/invalid → not cached) | `cacheAuthenticated: true` |
+| 1.9.1: `dedupe({ maxAge })` keeps a response only once its whole body arrived, up to `maxEntryBytes` (5 MiB); memory stores keep at most 50 MiB in total | `maxEntryBytes`, `maxTotalBytes` |
+| 1.9.1: the rest of `retry({ totalTimeout })` also bounds reading a buffered body (`timeoutPerAttempt` still ends at the headers) | — |
 | 1.9.1: `MemoryCookieJar` matches `__Secure-`/`__Host-` case-insensitively; an `http:` response cannot overwrite a `Secure` cookie | — (RFC 6265bis) |
 
 See the [Changelog](https://github.com/ytahirkose/advanced-client-fetch/blob/main/CHANGELOG.md) for every fix.

@@ -36,6 +36,7 @@ const client = createClient({
 | `withCredentials` | `boolean` | `false` | `credentials: 'include'` |
 | `interceptors` | `{ request?, response? }` | - | Request (`Request` → `Request`) / response (envelope → envelope) interceptors |
 | `cookies` | `boolean \| CookieJar` | `false` | Automatic cookie jar (server-side) |
+| `sensitiveHeaders` | `string[]` | - | Extra credential headers (since 1.9.1 on every client): `cache()` does not cache requests with them, `dedupe()` hashes them into its key (`ctx.meta.sensitiveHeaders`); `createSafeClient` also strips them on cross-origin redirects |
 | `plugins` in presets | `Middleware[]` | `[]` | Kept by every preset (run after the preset middleware) |
 | `maxRedirects` | `number` | - | Only `0` is enforced by the core (don't follow redirects) |
 
@@ -245,8 +246,8 @@ a wrapper `Response` and its clones; internal helper for the bundled plugins).
 | `retryStatusCodes` | `[408,429,500,502,503,504]` | Responses that trigger a retry |
 | `respectRetryAfter` / `retryAfterCap` | `true` / `maxDelay` | Honour `Retry-After`, capped |
 | `retryAfterExceedsCap` | `'cap'` | `'cap'`: wait the cap and retry; `'stop'`: return the 429/503 when `Retry-After` exceeds the cap |
-| `timeoutPerAttempt` | - | Abort and retry slow attempts (covers reading buffered bodies since 1.9.1; streamed/raw responses: until the headers) |
-| `totalTimeout` | - | Overall budget across attempts (same body rule) |
+| `timeoutPerAttempt` | - | Abort and retry attempts that take longer until the response headers |
+| `totalTimeout` | - | Overall budget across attempts; since 1.9.1 the rest of it also bounds reading a buffered body (streamed/raw responses stay open) |
 | `retryOn(error)` | network/timeout/5xx | Which thrown errors are retried |
 | `onRetry(info)` | - | `{ attempt, delay, error?, response?, totalAttempts }` |
 
@@ -254,10 +255,12 @@ a wrapper `Response` and its clones; internal helper for the bundled plugins).
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `ttl` | `300000` | TTL in ms (`Cache-Control: max-age` wins, then `Expires`; a past or invalid `Expires` is not stored) |
+| `ttl` | `300000` | TTL in ms (`Cache-Control: max-age` wins, then `Expires`; a past or invalid `Expires` (strict HTTP-date) is not stored) |
 | `storage` | `MemoryCacheStorage` | Storage implementation |
 | `keyGenerator` | `METHOD:url` | Cache key |
-| `cacheAuthenticated` | `false` | Cache requests with credentials: `Authorization`, `Cookie` and, since 1.9.1, the other `DEFAULT_SENSITIVE_HEADERS` (`X-API-Key`, `Api-Key`, `X-Auth-Token`, `Private-Token`, ...) |
+| `cacheAuthenticated` | `false` | Cache requests with credentials: `Authorization`, `Cookie` and, since 1.9.1, the other `DEFAULT_SENSITIVE_HEADERS` (`X-API-Key`, `Api-Key`, `X-Auth-Token`, `Private-Token`, ...) and the client's / plugin's `sensitiveHeaders` |
+| `sensitiveHeaders` | - | Extra credential headers |
+| `maxTotalBytes` | 50 MiB | Total body bytes of the default `MemoryCacheStorage` (`new MemoryCacheStorage(maxEntries, maxTotalBytes)`), LRU |
 | `validateResponse` | `200`/`203`, not `no-store`/`private` (SWR also `no-cache`, `max-age=0`) | Storability check; `206` and `Range` requests are never cached |
 | `staleTtl` (SWR) | `ttl` | Extra stale window |
 | `revalidateTimeout` (SWR) | `30000` | Deadline of a background revalidation |
@@ -297,7 +300,9 @@ upstream; use `(req) => req.url` for per-URL). `maxEntries` (default `1000`) bou
 | `maxAge` | `0` | Opt-in reuse of completed responses (safe methods, 2xx only; stored once the whole body arrived) |
 | `maxEntryBytes` | 5 MiB | Largest body kept for `maxAge` (larger, failed or aborted bodies are not kept) |
 | `maxPending` | `100` | Tracked in-flight requests |
-| `keyGenerator` | `defaultDedupeKeyGenerator` | Key (may be async); default = method + URL + hashed `DEDUPE_KEY_HEADERS` (`authorization`, `cookie`, `proxy-authorization`, `x-api-key`, `accept`, `accept-language`) |
+| `keyGenerator` | `defaultDedupeKeyGenerator` | Key (may be async); default = method + URL + hashed `DEDUPE_KEY_HEADERS` (every `DEFAULT_SENSITIVE_HEADERS` entry + `accept`, `accept-language`); the client's / plugin's `sensitiveHeaders` are hashed into the key too |
+| `sensitiveHeaders` | - | Extra credential headers (hashed into the key) |
+| `maxTotalBytes` | 50 MiB | Total body bytes of the default `MemoryDedupeStorage` (`new MemoryDedupeStorage(maxEntryAge, maxEntries, maxTotalBytes)`) |
 | `storage` | `MemoryDedupeStorage` | Completed-response storage + stats (`getDedupeStats`); `new MemoryDedupeStorage(maxEntryAge = 300000, maxEntries = 1000)` |
 | `onDedupe` | - | Called when a request is shared |
 

@@ -190,7 +190,7 @@ const api = createClient({
 
 ### Retry (`retry`, `retryIdempotent`, `retryAll`)
 
-Retries network errors, per-attempt timeouts and retryable HTTP status codes (`408`, `429`, `500`, `502`, `503`, `504`) using exponential backoff with full jitter, respects `Retry-After` (capped by `retryAfterCap`, default `maxDelay`), supports `timeoutPerAttempt` / `totalTimeout` (they also bound reading a buffered body; streamed/raw responses until the headers), updates `ctx.retryCount`, and never retries user aborts. Each attempt sends a fresh clone of the request, so `retryAll()` can replay `POST` bodies. Only `GET`/`HEAD`/`OPTIONS` are retried by default. When `Retry-After` asks for longer than the cap, `retryAfterExceedsCap: 'cap'` (default) waits the cap and retries anyway, `'stop'` returns the response to the caller right away:
+Retries network errors, per-attempt timeouts and retryable HTTP status codes (`408`, `429`, `500`, `502`, `503`, `504`) using exponential backoff with full jitter, respects `Retry-After` (capped by `retryAfterCap`, default `maxDelay`), supports `timeoutPerAttempt` (until the headers) / `totalTimeout` (what is left of it also bounds reading a buffered body; streamed/raw responses stay open), updates `ctx.retryCount`, and never retries user aborts. Each attempt sends a fresh clone of the request, so `retryAll()` can replay `POST` bodies. Only `GET`/`HEAD`/`OPTIONS` are retried by default. When `Retry-After` asks for longer than the cap, `retryAfterExceedsCap: 'cap'` (default) waits the cap and retries anyway, `'stop'` returns the response to the caller right away:
 
 ```typescript
 import { createClient, retry } from 'advanced-client-fetch/all';
@@ -215,7 +215,7 @@ const client = createClient({
 
 ### Request Deduplication (`dedupe`)
 
-Coalesces identical concurrent **in-flight** `GET`/`HEAD`/`OPTIONS` requests into a single transport call. Each caller gets its own response and keeps its own abort/timeout: one caller aborting does not reject the others, and the shared request is aborted only when every caller aborted. Streaming requests (SSE / NDJSON / `responseType: 'stream'`) are never shared, and `dedupe()` works behind `retry()` (the preset order). The default key (`defaultDedupeKeyGenerator`) is method + URL + a hash of `Authorization`, `Cookie`, `Proxy-Authorization`, `X-API-Key`, `Accept` and `Accept-Language` (`DEDUPE_KEY_HEADERS`), so requests of different users or representations are never merged (before 1.8.0 they were). Nothing is remembered after the request completes unless you opt in with `maxAge` (applies to safe methods and 2xx responses only; the response is kept once its whole body arrived, up to `maxEntryBytes`, default 5 MiB). `POST`/`PUT`/`PATCH`/`DELETE` are never deduplicated by default.
+Coalesces identical concurrent **in-flight** `GET`/`HEAD`/`OPTIONS` requests into a single transport call. Each caller gets its own response and keeps its own abort/timeout: one caller aborting does not reject the others, and the shared request is aborted only when every caller aborted. Streaming requests (SSE / NDJSON / `responseType: 'stream'`) are never shared, and `dedupe()` works behind `retry()` (the preset order). The default key (`defaultDedupeKeyGenerator`) is method + URL + a hash of every `DEFAULT_SENSITIVE_HEADERS` credential header (`Authorization`, `Cookie`, `X-API-Key`, `Api-Key`, `X-Auth-Token`, `Private-Token`, ...) plus `Accept` and `Accept-Language` (`DEDUPE_KEY_HEADERS`; since 1.9.1, before only the first four credentials). Headers named in the client's or the plugin's `sensitiveHeaders` are hashed into the key too, so requests of different users or representations are never merged. Nothing is remembered after the request completes unless you opt in with `maxAge` (applies to safe methods and 2xx responses only; the response is kept once its whole body arrived, up to `maxEntryBytes`, default 5 MiB, and `maxTotalBytes`, default 50 MiB in total). `POST`/`PUT`/`PATCH`/`DELETE` are never deduplicated by default.
 
 ```typescript
 import { createClient, dedupe, MemoryDedupeStorage, getDedupeStats } from 'advanced-client-fetch/all';
@@ -259,10 +259,11 @@ requests bypass the cache). Responses with `Set-Cookie`, streaming responses (SS
 request with `Cache-Control: no-store` bypasses the cache, `no-cache` skips the stored entry, and a
 successful `POST` / `PUT` / `PATCH` / `DELETE` invalidates cached entries of the same URL.
 `requireCacheHeaders: true` stores only responses with explicit freshness (`Cache-Control:
-max-age`/`s-maxage` or `Expires`; the Node.js presets set it); a past or invalid `Expires` means "not
+max-age`/`s-maxage` or `Expires`; the Node.js presets set it); a past or invalid `Expires` (strict HTTP-date) means "not
 cacheable" and a future one sets the TTL. `MemoryCacheStorage` evicts the least
-recently used entry. Requests carrying credentials (`Authorization`, `Cookie` and, since 1.9.1, the
-other `DEFAULT_SENSITIVE_HEADERS` such as `X-API-Key`) are not cached unless
+recently used entry and keeps at most `maxTotalBytes` (default 50 MiB) of bodies. Requests carrying
+credentials (`Authorization`, `Cookie` and, since 1.9.1, the other `DEFAULT_SENSITIVE_HEADERS` such as
+`X-API-Key`, plus the client's / plugin's `sensitiveHeaders`) are not cached unless
 `cacheAuthenticated: true`; `Cache-Control: no-store | no-cache | private` and `Vary: *` responses are
 never stored, and other `Vary` headers create per-variant entries. `cacheWithSWR` revalidates stale
 entries in the background through the remaining middleware chain and your `transport` (or a custom
