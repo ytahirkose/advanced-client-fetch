@@ -350,10 +350,12 @@ Patch release (security and correctness fixes, no API removed):
 
 | Change | Opt-out / old behaviour |
 |---|---|
-| `dedupe()` keys on every `DEFAULT_SENSITIVE_HEADERS` credential (`Api-Key`, `X-Auth-Token`, `X-Access-Token`, `X-Goog-Api-Key`, `Private-Token`, `X-Amz-Security-Token` were missing), so requests of different users are no longer merged | custom `keyGenerator` |
+| `dedupe()` keeps callers with different credential headers apart (every `DEFAULT_SENSITIVE_HEADERS` entry, plus the client's / plugin's `sensitiveHeaders`; `Api-Key`, `X-Auth-Token`, `X-Access-Token`, `X-Goog-Api-Key`, `Private-Token`, `X-Amz-Security-Token` were missing), with an exact comparison, also with a custom `keyGenerator` | none (security fix). A custom `keyGenerator` still controls the rest of the key (e.g. dropping `Accept*`) |
 | `cache()` / `cacheWithSWR()` treat `X-API-Key`, `Api-Key`, `X-Auth-Token`, `Private-Token` and the other `DEFAULT_SENSITIVE_HEADERS` like `Authorization` (not cached) | `cacheAuthenticated: true` |
-| `sensitiveHeaders` is a client option for every client; `cache()` / `dedupe()` treat those headers as credentials too (also a plugin option) | — |
-| `MemoryCacheStorage` / `MemoryDedupeStorage` keep at most 50 MiB of bodies (LRU) | `cache({ maxTotalBytes })`, `dedupe({ maxTotalBytes })` |
+| `cache({ cacheAuthenticated: true })` keeps one entry per credential set (it shared one entry per URL between all callers) | none (security fix) |
+| `sensitiveHeaders` is a client option for every client; `cache()` / `dedupe()` treat those headers as credentials too (also a plugin option). Names are trimmed and lower-cased; invalid names throw `ConfigurationError` when the client / plugin is created; a request's `meta.sensitiveHeaders` can only add names | fix the name (e.g. `'x-tenant:'` → `'x-tenant'`) |
+| `hashKey(…, 'sha256' \| 'md5')` / `createKeyGenerator({ hashAlgorithm: 'sha256' \| 'md5' })` compute real SHA-256 / MD5 (they returned the FNV hash): such keys change once | `hashAlgorithm: 'fnv'` gives the old keys |
+| `MemoryCacheStorage` / `MemoryDedupeStorage` keep at most 50 MiB of bodies (LRU), counted exactly; `get()` returns a new response each time; `set()` reads (consumes) a body it did not produce to measure it | `cache({ maxTotalBytes })`, `dedupe({ maxTotalBytes })` |
 | `cache()` honours `Expires`, read as a strict HTTP-date (a past or invalid `Expires` such as `2030` is not cached; a future one sets the TTL) | `cacheWithCustomTTL()` / `validateResponse` |
 | `dedupe({ maxAge })` stores a response only after its body completed, up to `maxEntryBytes` (default 5 MiB) | `dedupe({ maxAge, maxEntryBytes })` |
 | `retry({ totalTimeout })`: what is left of the total budget also bounds reading a buffered body (a stalled body used to hang forever). `timeoutPerAttempt` is unchanged (until the headers). Streamed/raw responses stay open. Attempt timeouts reject with `TimeoutError` (`Request timed out after …ms`) | a larger `totalTimeout` |
@@ -390,6 +392,8 @@ No API was removed, but a few defaults changed (see CHANGELOG):
   `circuitBreaker({ keyGenerator: (req) => req.url })`.
 - `dedupe()` no longer merges requests whose `Authorization` / `Cookie` / `X-API-Key` / `Accept*`
   headers differ. Pass `keyGenerator: defaultKeyGenerator` to restore the old method+URL key.
+  (Since 1.9.1 the plugin always keeps different credential headers apart, whatever the
+  `keyGenerator`; a custom generator only changes the rest of the key, such as `Accept*`.)
 - `allowLocalhost: true` alone now allows `127.0.0.1` / `::1`; `allowPrivateIPs: true` no longer
   implies loopback access — set both if you relied on that.
 - Options passed to specialised presets (`createAPIServerClient`, ...) now override preset defaults.

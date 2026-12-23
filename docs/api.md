@@ -36,7 +36,7 @@ const client = createClient({
 | `withCredentials` | `boolean` | `false` | `credentials: 'include'` |
 | `interceptors` | `{ request?, response? }` | - | Request (`Request` → `Request`) / response (envelope → envelope) interceptors |
 | `cookies` | `boolean \| CookieJar` | `false` | Automatic cookie jar (server-side) |
-| `sensitiveHeaders` | `string[]` | - | Extra credential headers (since 1.9.1 on every client): `cache()` does not cache requests with them, `dedupe()` hashes them into its key (`ctx.meta.sensitiveHeaders`); `createSafeClient` also strips them on cross-origin redirects |
+| `sensitiveHeaders` | `string[]` | - | Extra credential headers (since 1.9.1 on every client): `cache()` does not cache requests with them, `dedupe()` keeps their callers apart (`ctx.meta.sensitiveHeaders`; a request's `meta.sensitiveHeaders` can add names, not remove these); `createSafeClient` also strips them on cross-origin redirects. Trimmed and lower-cased; an invalid name throws `ConfigurationError` at creation |
 | `plugins` in presets | `Middleware[]` | `[]` | Kept by every preset (run after the preset middleware) |
 | `maxRedirects` | `number` | - | Only `0` is enforced by the core (don't follow redirects) |
 
@@ -222,8 +222,8 @@ the oldest cookie is evicted when a limit is reached.
 
 `buildURL(baseURL, url, query?, serializer?, allowAbsoluteUrls = true)`, `mergeHeaders(...sources)`, `normalizeBody`,
 `getRequestSize`, `getBodySize`, `calculateBackoffDelay`, `parseRetryAfter`, `sleep`,
-`createKeyGenerator`, `hashKey(key, 'fnv' | 'md5' | 'sha256' | 'base64' | 'none')` (`'md5'` and
-`'sha256'` are legacy aliases of the same non-cryptographic FNV-1a hash), `combineSignals`,
+`createKeyGenerator`, `hashKey(key, 'fnv' | 'md5' | 'sha256' | 'base64' | 'none')` (`'fnv'`: unkeyed,
+non-cryptographic; `'sha256'` / `'md5'`: real SHA-256 / MD5 since 1.9.1, FNV before), `combineSignals`,
 `combineSignalsWithCleanup`, `combineTimeoutAndSignal`, `VERSION`,
 `isWithinBaseURL(url, baseURL)` (same origin and at/below the `baseURL` path after dot-segment
 normalisation), `attachResponseCleanup(response, cleanup)` (returns a `Response` whose body runs
@@ -258,7 +258,7 @@ a wrapper `Response` and its clones; internal helper for the bundled plugins).
 | `ttl` | `300000` | TTL in ms (`Cache-Control: max-age` wins, then `Expires`; a past or invalid `Expires` (strict HTTP-date) is not stored) |
 | `storage` | `MemoryCacheStorage` | Storage implementation |
 | `keyGenerator` | `METHOD:url` | Cache key |
-| `cacheAuthenticated` | `false` | Cache requests with credentials: `Authorization`, `Cookie` and, since 1.9.1, the other `DEFAULT_SENSITIVE_HEADERS` (`X-API-Key`, `Api-Key`, `X-Auth-Token`, `Private-Token`, ...) and the client's / plugin's `sensitiveHeaders` |
+| `cacheAuthenticated` | `false` | Cache requests with credentials: `Authorization`, `Cookie` and, since 1.9.1, the other `DEFAULT_SENSITIVE_HEADERS` (`X-API-Key`, `Api-Key`, `X-Auth-Token`, `Private-Token`, ...) and the client's / plugin's `sensitiveHeaders`. Since 1.9.1 entries are kept per credential set (keyed digest in the key, exact comparison on every hit) |
 | `sensitiveHeaders` | - | Extra credential headers |
 | `maxTotalBytes` | 50 MiB | Total body bytes of the default `MemoryCacheStorage` (`new MemoryCacheStorage(maxEntries, maxTotalBytes)`), LRU |
 | `validateResponse` | `200`/`203`, not `no-store`/`private` (SWR also `no-cache`, `max-age=0`) | Storability check; `206` and `Range` requests are never cached |
@@ -300,8 +300,8 @@ upstream; use `(req) => req.url` for per-URL). `maxEntries` (default `1000`) bou
 | `maxAge` | `0` | Opt-in reuse of completed responses (safe methods, 2xx only; stored once the whole body arrived) |
 | `maxEntryBytes` | 5 MiB | Largest body kept for `maxAge` (larger, failed or aborted bodies are not kept) |
 | `maxPending` | `100` | Tracked in-flight requests |
-| `keyGenerator` | `defaultDedupeKeyGenerator` | Key (may be async); default = method + URL + hashed `DEDUPE_KEY_HEADERS` (every `DEFAULT_SENSITIVE_HEADERS` entry + `accept`, `accept-language`); the client's / plugin's `sensitiveHeaders` are hashed into the key too |
-| `sensitiveHeaders` | - | Extra credential headers (hashed into the key) |
+| `keyGenerator` | `defaultDedupeKeyGenerator` | Key (may be async); default = method + URL + hashed `DEDUPE_KEY_HEADERS` (every `DEFAULT_SENSITIVE_HEADERS` entry + `accept`, `accept-language`). With any generator the plugin appends a keyed digest of the credential headers (defaults + client's / plugin's `sensitiveHeaders`) and only joins / reuses entries whose credential headers are exactly equal |
+| `sensitiveHeaders` | - | Extra credential headers (invalid names throw `ConfigurationError` at creation) |
 | `maxTotalBytes` | 50 MiB | Total body bytes of the default `MemoryDedupeStorage` (`new MemoryDedupeStorage(maxEntryAge, maxEntries, maxTotalBytes)`) |
 | `storage` | `MemoryDedupeStorage` | Completed-response storage + stats (`getDedupeStats`); `new MemoryDedupeStorage(maxEntryAge = 300000, maxEntries = 1000)` |
 | `onDedupe` | - | Called when a request is shared |

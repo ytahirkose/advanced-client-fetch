@@ -215,7 +215,7 @@ const client = createClient({
 
 ### Request Deduplication (`dedupe`)
 
-Coalesces identical concurrent **in-flight** `GET`/`HEAD`/`OPTIONS` requests into a single transport call. Each caller gets its own response and keeps its own abort/timeout: one caller aborting does not reject the others, and the shared request is aborted only when every caller aborted. Streaming requests (SSE / NDJSON / `responseType: 'stream'`) are never shared, and `dedupe()` works behind `retry()` (the preset order). The default key (`defaultDedupeKeyGenerator`) is method + URL + a hash of every `DEFAULT_SENSITIVE_HEADERS` credential header (`Authorization`, `Cookie`, `X-API-Key`, `Api-Key`, `X-Auth-Token`, `Private-Token`, ...) plus `Accept` and `Accept-Language` (`DEDUPE_KEY_HEADERS`; since 1.9.1, before only the first four credentials). Headers named in the client's or the plugin's `sensitiveHeaders` are hashed into the key too, so requests of different users or representations are never merged. Nothing is remembered after the request completes unless you opt in with `maxAge` (applies to safe methods and 2xx responses only; the response is kept once its whole body arrived, up to `maxEntryBytes`, default 5 MiB, and `maxTotalBytes`, default 50 MiB in total). `POST`/`PUT`/`PATCH`/`DELETE` are never deduplicated by default.
+Coalesces identical concurrent **in-flight** `GET`/`HEAD`/`OPTIONS` requests into a single transport call. Each caller gets its own response and keeps its own abort/timeout: one caller aborting does not reject the others, and the shared request is aborted only when every caller aborted. Streaming requests (SSE / NDJSON / `responseType: 'stream'`) are never shared, and `dedupe()` works behind `retry()` (the preset order). The default key (`defaultDedupeKeyGenerator`) is method + URL + a hash of every `DEFAULT_SENSITIVE_HEADERS` credential header (`Authorization`, `Cookie`, `X-API-Key`, `Api-Key`, `X-Auth-Token`, `Private-Token`, ...) plus `Accept` and `Accept-Language` (`DEDUPE_KEY_HEADERS`; since 1.9.1, before only the first four credentials). Whatever the key generator (default or custom), the plugin adds credential separation: a keyed digest (random per-process key) of the credential headers (`DEFAULT_SENSITIVE_HEADERS` plus the client's and the plugin's `sensitiveHeaders`) is appended to the key, and a request only joins or reuses an entry whose credential headers are exactly equal to its own, so requests of different users are never merged, even if two keys collided. Keys and `onDedupe` never contain credential values. Nothing is remembered after the request completes unless you opt in with `maxAge` (applies to safe methods and 2xx responses only; the response is kept once its whole body arrived, up to `maxEntryBytes`, default 5 MiB, and `maxTotalBytes`, default 50 MiB in total). `POST`/`PUT`/`PATCH`/`DELETE` are never deduplicated by default.
 
 ```typescript
 import { createClient, dedupe, MemoryDedupeStorage, getDedupeStats } from 'advanced-client-fetch/all';
@@ -264,7 +264,7 @@ cacheable" and a future one sets the TTL. `MemoryCacheStorage` evicts the least
 recently used entry and keeps at most `maxTotalBytes` (default 50 MiB) of bodies. Requests carrying
 credentials (`Authorization`, `Cookie` and, since 1.9.1, the other `DEFAULT_SENSITIVE_HEADERS` such as
 `X-API-Key`, plus the client's / plugin's `sensitiveHeaders`) are not cached unless
-`cacheAuthenticated: true`; `Cache-Control: no-store | no-cache | private` and `Vary: *` responses are
+`cacheAuthenticated: true` (then entries are kept per credential set, compared exactly); `Cache-Control: no-store | no-cache | private` and `Vary: *` responses are
 never stored, and other `Vary` headers create per-variant entries. `cacheWithSWR` revalidates stale
 entries in the background through the remaining middleware chain and your `transport` (or a custom
 `revalidate` function), never via the global `fetch`; it follows the same `no-cache` / `max-age` /
@@ -550,7 +550,7 @@ Supports `.get/.post/.put/.patch/.delete/.head/.options/.request`, calling the i
 - Library errors are never re-wrapped; other errors thrown by your middleware are passed through unchanged.
 - Type guards: `isHttpError`, `isNetworkError`, `isTimeoutError` (true for client timeouts too), `isAbortError`, `isSecurityError`, `isRetryError`, `isRateLimitError`, `isCircuitBreakerError`
 
-Key generators: `hashKey`/`createKeyGenerator` accept `'fnv' | 'md5' | 'sha256' | 'base64' | 'none'`; `'md5'` and `'sha256'` are legacy names for the same non-cryptographic FNV-1a hash.
+Key generators: `hashKey`/`createKeyGenerator` accept `'fnv' | 'md5' | 'sha256' | 'base64' | 'none'`. `'fnv'` (default) is a fast, unkeyed, non-cryptographic 64-bit hash: fine for keys, never a security boundary. `'sha256'` and `'md5'` compute real SHA-256 / MD5 since 1.9.1 (before, they returned the FNV hash).
 
 ---
 

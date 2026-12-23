@@ -34,7 +34,7 @@ Include:
 
 ## Runtime & release integrity
 
-- **Node.js:** `engines` is `>=18`. CI tests Node 20, 22, 24 and 26 and smoke-tests the built package on Node 18. Node 18 and 20 are end-of-life (their bundled `undici` misses 2026 `fetch` security fixes such as CVE-2026-6733, keep-alive response queue poisoning, fixed in undici 6.27.0); run a supported Node line (22, 24 or 26) or pass a patched `undici` `dispatcher` via `fetchOptions`.
+- **Node.js:** `engines` is `>=18`. CI tests Node 20, 22, 24 and 26 and smoke-tests the built package on Node 18. Node 18 and 20 are end-of-life (their bundled `undici` misses 2026 `fetch` security fixes such as CVE-2026-6733, keep-alive response queue poisoning, fixed in undici 6.26.0+ per the advisory / 6.27.0 per OSV); run a supported Node line (22, 24 or 26) or pass a patched `undici` `dispatcher` via `fetchOptions`.
 - **Releases:** from 1.9.1 on, releases published via `release.yml` (GitHub Actions) use npm trusted publishing (OIDC) and carry provenance (`npm audit signatures` verifies them); earlier versions were published manually without provenance. Workflow actions are pinned to commit SHAs; dependencies are updated by Dependabot with a 7-day cooldown and pnpm `minimumReleaseAge`.
 
 ### Non-Goals
