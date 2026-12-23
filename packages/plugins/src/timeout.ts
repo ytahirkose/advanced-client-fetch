@@ -7,6 +7,7 @@ import {
   attachResponseCleanup,
   combineSignalsWithCleanup,
   cloneRequest,
+  type Context,
   type HttpMethod,
   type Middleware
 } from '@advanced-client-fetch/core';
@@ -18,6 +19,21 @@ export interface TimeoutPluginOptions {
   enabled?: boolean;
   /** Custom timeout message */
   message?: string;
+}
+
+/**
+ * @internal `true` for raw/streamed results (`responseType: 'stream' | 'document'`, SSE / NDJSON
+ * `Accept`), whose body may legitimately stay open: plugin timeouts end with their headers. Other
+ * (buffered) responses are bounded until the body has been read.
+ */
+export function isStreamedExchange(ctx: Context): boolean {
+  const responseType = (ctx.meta as { responseType?: string } | undefined)?.responseType;
+  const accept = ctx.req.headers.get('accept') ?? '';
+  return (
+    responseType === 'stream' ||
+    responseType === 'document' ||
+    /text\/event-stream|application\/(?:x-)?ndjson|application\/jsonl/i.test(accept)
+  );
 }
 
 /**
@@ -71,12 +87,7 @@ export function timeout(options: TimeoutPluginOptions = {}): Middleware {
       // like the client-level `timeout`. Streamed/raw responses (stream, document, SSE/NDJSON)
       // may legitimately stay open, so for them it covers the time until the headers only. Either
       // way the caller's signal stays linked until the body is read or cancelled.
-      const responseType = (ctx.meta as { responseType?: string } | undefined)?.responseType;
-      const accept = ctx.req.headers.get('accept') ?? '';
-      const streamed =
-        responseType === 'stream' ||
-        responseType === 'document' ||
-        /text\/event-stream|application\/(?:x-)?ndjson|application\/jsonl/i.test(accept);
+      const streamed = isStreamedExchange(ctx);
       const res = ctx.res ?? ctx.response;
       if (streamed && timer !== undefined) clearTimeout(timer);
       if (res && res.body && !res.bodyUsed) {

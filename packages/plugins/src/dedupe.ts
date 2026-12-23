@@ -19,6 +19,7 @@ import {
   type Request,
   type Response
 } from '@advanced-client-fetch/core';
+import { bufferForCache } from './cache';
 
 const SAFE_METHODS: HttpMethod[] = ['GET', 'HEAD', 'OPTIONS'];
 
@@ -54,6 +55,12 @@ export interface DedupePluginOptions {
    * (GET/HEAD/OPTIONS) and successful (2xx) responses, whatever `methods` contains.
    */
   maxAge?: number;
+  /**
+   * Largest body (bytes) kept for `maxAge` (default: 5 MiB, as `cache()`). The copy is read in the
+   * background and stored only once the whole body arrived; larger, failed or aborted bodies are
+   * never stored.
+   */
+  maxEntryBytes?: number;
   /** Maximum number of tracked in-flight requests (oldest stops being shared when exceeded) */
   maxPending?: number;
   /** Methods eligible for in-flight sharing (default: GET, HEAD, OPTIONS) */
@@ -304,6 +311,7 @@ export class MemoryDedupeStorage implements DedupeStorage {
 export function dedupe(options: DedupePluginOptions = {}): Middleware {
   const {
     maxAge = 0,
+    maxEntryBytes = 5 * 1024 * 1024,
     maxPending = 100,
     methods = SAFE_METHODS,
     keyGenerator = defaultDedupeKeyGenerator,
@@ -428,10 +436,14 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
           throw new Error('No response received');
         }
         if (canUseCompletedCache && res.ok) {
-          await storage.set(key, {
-            response: res.clone(),
-            timestamp: Date.now()
-          });
+          // Store a complete, bounded copy once its body has arrived (an unread tee branch would
+          // buffer without limit and replay a body that timed out or was aborted to later callers)
+          const limit = Number.isFinite(maxEntryBytes) && maxEntryBytes >= 0 ? maxEntryBytes : 5 * 1024 * 1024;
+          bufferForCache(res, limit)
+            .then(async (copy) => {
+              if (copy) await storage.set(key, { response: copy, timestamp: Date.now() });
+            })
+            .catch(() => {});
         }
         return res;
       } finally {

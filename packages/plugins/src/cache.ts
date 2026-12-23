@@ -4,6 +4,7 @@
  */
 
 import {
+  DEFAULT_SENSITIVE_HEADERS,
   getBodyKey,
   getContentType,
   type Context,
@@ -158,7 +159,8 @@ class PendingStores {
  * Content-Length already says so, when it takes longer than `MAX_COPY_MS`, or when reading fails.
  * The caller's response is untouched.
  */
-async function bufferForCache(response: Response, maxBytes: number): Promise<Response | undefined> {
+/** @internal also used by `dedupe({ maxAge })` */
+export async function bufferForCache(response: Response, maxBytes: number): Promise<Response | undefined> {
   const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > maxBytes) return undefined;
   const copy = response.clone();
@@ -333,8 +335,13 @@ function createCacheKeyGenerator(): (request: Request) => string {
   return (request: Request): string => keyCacheManager.generateKey(request);
 }
 
+/**
+ * Requests carrying credentials (`Authorization`, `Cookie` and the API-key / token headers of
+ * `DEFAULT_SENSITIVE_HEADERS`, e.g. `X-API-Key`) are personalised: never shared through the cache
+ * unless `cacheAuthenticated` is set.
+ */
 function isAuthenticatedRequest(request: Request): boolean {
-  return request.headers.has('authorization') || request.headers.has('cookie');
+  return DEFAULT_SENSITIVE_HEADERS.some((name) => request.headers.has(name));
 }
 
 function isBypassed(meta: Record<string, any> | undefined): boolean {
@@ -544,7 +551,7 @@ function defaultValidateResponse(response: Response): boolean {
 
 function calculateTTL(response: Response, defaultTTL: number): number {
   const cacheControl = response.headers.get('cache-control')?.toLowerCase();
-  if (!cacheControl) return defaultTTL;
+  if (!cacheControl) return expiresTTL(response) ?? defaultTTL;
 
   // no-cache requires revalidation before every reuse; no-store forbids storage
   if (cacheControl.includes('no-cache') || cacheControl.includes('no-store')) {
@@ -561,7 +568,21 @@ function calculateTTL(response: Response, defaultTTL: number): number {
     return parseInt(sMaxAgeMatch[1], 10) * 1000;
   }
 
-  return defaultTTL;
+  return expiresTTL(response) ?? defaultTTL;
+}
+
+/**
+ * Freshness from `Expires` (RFC 9111 §4.2.1: `Expires` minus the response `Date`, or now). An
+ * invalid date or one in the past means "already expired" (§5.3): 0. `undefined` when absent.
+ */
+function expiresTTL(response: Response): number | undefined {
+  const expires = response.headers.get('expires');
+  if (expires === null) return undefined;
+  const expiresAt = Date.parse(expires);
+  if (Number.isNaN(expiresAt)) return 0;
+  const date = Date.parse(response.headers.get('date') ?? '');
+  const ttl = expiresAt - (Number.isNaN(date) ? Date.now() : date);
+  return ttl > 0 ? ttl : 0;
 }
 
 /** Only complete representations may be stored (never 206 partial content, 304, ...). */

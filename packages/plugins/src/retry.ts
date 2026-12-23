@@ -18,6 +18,7 @@ import {
   type HttpMethod,
   type Context
 } from '@advanced-client-fetch/core';
+import { isStreamedExchange } from './timeout';
 
 export interface RetryPluginOptions extends RetryOptions {
   /** Enable retry plugin */
@@ -203,9 +204,10 @@ export function retry(options: RetryPluginOptions = {}): Middleware {
         }
 
         if (attemptSignal && res && res.body && !res.bodyUsed) {
-          // Per-attempt / total timeouts end with the headers; keep the caller's signal linked
-          // until the body is finished so streamed downloads stay abortable.
-          attemptSignal.clearTimer();
+          // Buffered responses: the per-attempt / total timeout also bounds reading the body (as
+          // `timeout()` and the client `timeout` do). Streamed/raw ones: it ends with the headers.
+          // Either way the caller's signal stays linked until the body is finished.
+          if (isStreamedExchange(ctx)) attemptSignal.clearTimer();
           const linked = attemptSignal;
           const wrapped = attachResponseCleanup(res, () => linked.cleanup());
           ctx.res = wrapped;

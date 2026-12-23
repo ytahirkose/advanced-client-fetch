@@ -3,6 +3,7 @@
  */
 
 import type { Headers, Request, Response, KeyGeneratorOptions } from './types';
+import { TimeoutError } from './errors';
 
 export type { KeyGeneratorOptions };
 
@@ -633,9 +634,8 @@ export function createAttemptSignal(
 
   const timeoutId = setTimeout(() => {
     originalSignal?.removeEventListener('abort', onAbort);
-    const timeoutErr = new Error(`Attempt timeout after ${timeoutMs}ms`);
-    timeoutErr.name = 'TimeoutError';
-    controller.abort(timeoutErr);
+    // A typed TimeoutError, so a timeout that fires while the body is read surfaces as one
+    controller.abort(new TimeoutError(timeoutMs, controller.signal));
   }, timeoutMs);
   if (typeof (timeoutId as any).unref === 'function') {
     (timeoutId as any).unref();
