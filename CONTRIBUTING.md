@@ -113,8 +113,8 @@ When requesting features, please include:
 ## 🔧 Development Setup
 
 ### Prerequisites
-- Node.js 20+ for development and tests (the published package supports Node.js 18+, checked by the CI runtime smoke job)
-- pnpm 8+
+- Node.js 22+ recommended for development (tests run on Node 20+; the published package supports Node.js 18+, checked by the CI runtime smoke job)
+- pnpm 10 (`minimumReleaseAge` in `pnpm-workspace.yaml` needs pnpm >= 10.16)
 
 ### Commands
 ```bash
@@ -183,11 +183,34 @@ git commit -m "docs: update README with new examples"
 
 ## 🚀 Release Process
 
-1. Update version numbers in package.json files
-2. Update CHANGELOG.md
-3. Create release PR
-4. Merge after review
-5. Publish to npm
+Releases use [npm trusted publishing](https://docs.npmjs.com/trusted-publishers) (OIDC, no npm token)
+with provenance, from `.github/workflows/release.yml`:
+
+1. Bump the version in `package.json` and `packages/core/package.json` (and
+   `packages/axios-adapter/package.json` when the adapter changed), the demo pins in
+   `demo/index.html` and `RELEASE_NOTES.md`; update `CHANGELOG.md`; run `pnpm build` (regenerates
+   `llms-full.txt`).
+2. Open a PR; merge into `main` once CI is green.
+3. Tag the merge commit `v<root version>` and push the tag. The workflow checks that the tag is on
+   `main` and matches `package.json`, runs lint/typecheck/tests/build/smoke tests, packs both packages
+   (the adapter with `pnpm pack`, which rewrites `workspace:` ranges), and publishes from a separate
+   job (environment `npm`, `id-token: write`, npm >= 11.5.1): `advanced-client-fetch` first, then
+   `advanced-client-fetch-axios-adapter`. Versions already on npm are skipped.
+
+One-time setup (maintainer): on npmjs.com add a trusted publisher for **both** packages (GitHub
+Actions, `ytahirkose/advanced-client-fetch`, workflow `release.yml`, environment `npm`), then set
+"Require two-factor authentication and disallow tokens"; create the `npm` environment in the GitHub
+repository settings (deployment tags `v*`).
+
+Fallback: `scripts/publish.sh [--dry-run]` publishes from a maintainer machine (interactive
+`npm login` with 2FA; no provenance).
+
+### Supported Node.js versions
+
+`engines` is `>=18` and is not narrowed in a minor/patch release. CI runs the full test suite on
+Node 20, 22, 24 and 26 and a runtime smoke test of the built package on Node 18. As of December 2026
+Node 18 and 20 are end-of-life, 22 and 24 are maintenance LTS and 26 is the active LTS; fixes are
+only guaranteed on supported Node lines (older lines also ship an unpatched `undici`).
 
 ## 🤝 Community
 

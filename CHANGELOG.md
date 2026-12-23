@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+## [1.9.1] - 2026-12-23
+
+Security and correctness fixes from a third review pass. `advanced-client-fetch-axios-adapter` is unchanged (1.6.0).
+
+### Behaviour changes (please read)
+- **`cache()` / `cacheWithSWR()` no longer share responses of requests that carry API keys.** Only `Authorization` and `Cookie` counted as credentials, so two tenants calling with different `X-API-Key` headers got each other's cached responses. Every `DEFAULT_SENSITIVE_HEADERS` name (`X-API-Key`, `Api-Key`, `X-Auth-Token`, `X-Access-Token`, `X-Goog-Api-Key`, `Private-Token`, `X-Amz-Security-Token`, …) now makes a request "authenticated" (not cached unless `cacheAuthenticated: true`).
+- **`cache()` honours `Expires`.** It was ignored when computing the TTL, so with `requireCacheHeaders` (the `createNodeClient()` default) a response with `Expires` in the past — a common "do not cache" signal — was cached for the default 5 minutes. A future `Expires` now sets the TTL (relative to the response `Date`); a past or invalid one means not cacheable (RFC 9111 §4.2.1, §5.3). `Cache-Control: max-age` still wins.
+- **`dedupe({ maxAge })` stores a completed response only after its whole body arrived**, up to the new `maxEntryBytes` (default 5 MiB, as `cache()`). It stored an unread copy at once: a first caller whose body read timed out or was aborted made every later caller within `maxAge` fail with `ABORT_ERROR` without a request, and each entry buffered the full body without limit.
+- **`retry({ totalTimeout | timeoutPerAttempt })` also bounds reading a buffered body** (json/text/blob/arrayBuffer), as `timeout()` and the client `timeout` do since 1.9.0: a server that sent headers and then stalled hung the call forever. Streamed/raw responses (`stream`, `document`, SSE/NDJSON) are still bounded until the headers. Attempt timeouts now abort with a typed `TimeoutError` (message `Request timed out after …ms`).
+
+### Security & Bug Fixes
+- **`MemoryCookieJar` (RFC 6265bis):** `__Secure-` / `__Host-` prefixes are matched case-insensitively (an `http:` response could store `__host-sid` with a `Domain`); a non-`Secure` cookie set from an `http:` URL can no longer overwrite or shadow (narrower `Path`, parent `Domain`) a `Secure` cookie of the same name ("leave Secure cookies alone").
+- **`parseRetryAfter()`** used V8's lenient date parser, so garbage such as `+5` or `abc 1` became a 0 ms delay (no backoff) and `x 2030` years; only delay-seconds, RFC 9110 HTTP-dates (asctime read as GMT) and ISO 8601 timestamps are parsed now, anything else is 1 s.
+
+### Tooling, CI & supply chain
+- GitHub Actions upgraded to node24 majors (checkout v7, setup-node v7, pnpm/action-setup v6, configure-pages v6, upload-pages-artifact v5, deploy-pages v5; the node20 versions no longer run on GitHub-hosted runners) and pinned to full commit SHAs; least-privilege `permissions`, `persist-credentials: false`, timeouts; test matrix Node 20/22/24/26 plus the Node 18 runtime smoke test; checked with actionlint and zizmor.
+- New `release.yml`: publishes on `v*` tags with npm trusted publishing (OIDC) and provenance (build and pack without `id-token`, publish from a separate `npm` environment job, core before adapter, already-published versions skipped). `scripts/publish.sh` remains the manual fallback.
+- Dependabot (npm + GitHub Actions, grouped, 7-day cooldown); pnpm `minimumReleaseAge: 1440`.
+- esbuild 0.28.2 via a pnpm override (GHSA-g7r4-m6w7-qqqr in 0.27.x, dev-only); prettier 3.10.3, typescript-eslint 8.77.0.
+- SECURITY.md: GitHub private vulnerability reporting link, Node.js support policy and the unpatched `undici` of end-of-life Node lines; CONTRIBUTING.md: release process and supported Node versions.
+
 ## [1.9.0] - 2026-12-22
 
 ### Behaviour changes (please read)

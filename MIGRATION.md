@@ -344,6 +344,19 @@ The axios adapter accepts the same `transport` option:
 Run your existing integration tests against a real server; the adapter returns axios-shaped
 responses and errors (`error.response.status`, `error.code`, `axios.isCancel`).
 
+## ⬆️ Upgrading to 1.9.1 (from 1.9.0)
+
+Patch release (security and correctness fixes, no API removed):
+
+| Change | Opt-out / old behaviour |
+|---|---|
+| `cache()` / `cacheWithSWR()` treat `X-API-Key`, `Api-Key`, `X-Auth-Token`, `Private-Token` and the other `DEFAULT_SENSITIVE_HEADERS` like `Authorization` (not cached) | `cacheAuthenticated: true` |
+| `cache()` honours `Expires` (a past or invalid `Expires` is not cached; a future one sets the TTL) | `ttlCalculator` / `validateResponse` |
+| `dedupe({ maxAge })` stores a response only after its body completed, up to `maxEntryBytes` (default 5 MiB) | `dedupe({ maxAge, maxEntryBytes })` |
+| `retry({ totalTimeout \| timeoutPerAttempt })` also bounds reading buffered bodies (streamed/raw responses: until the headers); attempt timeouts reject with `TimeoutError` | larger timeouts |
+| `MemoryCookieJar`: case-insensitive `__Secure-`/`__Host-` prefixes; `http:` responses cannot overwrite or shadow `Secure` cookies | — |
+| `parseRetryAfter()` reads delay-seconds, HTTP-dates and ISO 8601 only (other values → 1 s) | — |
+
 ## ⬆️ Upgrading to 1.9.0 (from 1.8.x)
 
 No API was removed. These defaults changed (security or correctness fixes); each has an opt-out:

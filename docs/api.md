@@ -245,8 +245,8 @@ a wrapper `Response` and its clones; internal helper for the bundled plugins).
 | `retryStatusCodes` | `[408,429,500,502,503,504]` | Responses that trigger a retry |
 | `respectRetryAfter` / `retryAfterCap` | `true` / `maxDelay` | Honour `Retry-After`, capped |
 | `retryAfterExceedsCap` | `'cap'` | `'cap'`: wait the cap and retry; `'stop'`: return the 429/503 when `Retry-After` exceeds the cap |
-| `timeoutPerAttempt` | - | Abort and retry slow attempts |
-| `totalTimeout` | - | Overall budget across attempts |
+| `timeoutPerAttempt` | - | Abort and retry slow attempts (covers reading buffered bodies since 1.9.1; streamed/raw responses: until the headers) |
+| `totalTimeout` | - | Overall budget across attempts (same body rule) |
 | `retryOn(error)` | network/timeout/5xx | Which thrown errors are retried |
 | `onRetry(info)` | - | `{ attempt, delay, error?, response?, totalAttempts }` |
 
@@ -254,10 +254,10 @@ a wrapper `Response` and its clones; internal helper for the bundled plugins).
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `ttl` | `300000` | TTL in ms (`Cache-Control: max-age` wins) |
+| `ttl` | `300000` | TTL in ms (`Cache-Control: max-age` wins, then `Expires`; a past or invalid `Expires` is not stored) |
 | `storage` | `MemoryCacheStorage` | Storage implementation |
 | `keyGenerator` | `METHOD:url` | Cache key |
-| `cacheAuthenticated` | `false` | Cache requests with `Authorization`/`Cookie` |
+| `cacheAuthenticated` | `false` | Cache requests with credentials: `Authorization`, `Cookie` and, since 1.9.1, the other `DEFAULT_SENSITIVE_HEADERS` (`X-API-Key`, `Api-Key`, `X-Auth-Token`, `Private-Token`, ...) |
 | `validateResponse` | `200`/`203`, not `no-store`/`private` (SWR also `no-cache`, `max-age=0`) | Storability check; `206` and `Range` requests are never cached |
 | `staleTtl` (SWR) | `ttl` | Extra stale window |
 | `revalidateTimeout` (SWR) | `30000` | Deadline of a background revalidation |
@@ -294,7 +294,8 @@ upstream; use `(req) => req.url` for per-URL). `maxEntries` (default `1000`) bou
 | Option | Default | Description |
 |--------|---------|-------------|
 | `methods` | `['GET','HEAD','OPTIONS']` | Methods whose in-flight requests are shared |
-| `maxAge` | `0` | Opt-in reuse of completed responses (safe methods, 2xx only) |
+| `maxAge` | `0` | Opt-in reuse of completed responses (safe methods, 2xx only; stored once the whole body arrived) |
+| `maxEntryBytes` | 5 MiB | Largest body kept for `maxAge` (larger, failed or aborted bodies are not kept) |
 | `maxPending` | `100` | Tracked in-flight requests |
 | `keyGenerator` | `defaultDedupeKeyGenerator` | Key (may be async); default = method + URL + hashed `DEDUPE_KEY_HEADERS` (`authorization`, `cookie`, `proxy-authorization`, `x-api-key`, `accept`, `accept-language`) |
 | `storage` | `MemoryDedupeStorage` | Completed-response storage + stats (`getDedupeStats`); `new MemoryDedupeStorage(maxEntryAge = 300000, maxEntries = 1000)` |

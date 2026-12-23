@@ -11,6 +11,10 @@
 # The workspace packages @advanced-client-fetch/core, /plugins and /presets are internal build
 # inputs and are NOT published.
 #
+# The regular release path is .github/workflows/release.yml (push a v<version> tag on main): it
+# publishes with npm trusted publishing (OIDC) and provenance. This script is the manual fallback
+# (interactive `npm login` with 2FA; no provenance).
+#
 # Usage: scripts/publish.sh [--dry-run]
 
 set -euo pipefail

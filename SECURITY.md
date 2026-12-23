@@ -4,7 +4,7 @@
 
 | Version | Supported |
 | ------- | --------- |
-| 1.9.x   | Yes       |
+| 1.9.x (latest 1.9.1) | Yes |
 | 1.8.x   | Security fixes only |
 | < 1.8.0 | No        |
 
@@ -12,7 +12,7 @@
 
 ## Reporting a Vulnerability
 
-Please report suspected security vulnerabilities privately via email to **ytahirkose@gmail.com** (or through GitHub Security Advisories if enabled on the repository). Do not open public GitHub issues for undisclosed vulnerabilities.
+Please report suspected security vulnerabilities privately through GitHub: **[Report a vulnerability](https://github.com/ytahirkose/advanced-client-fetch/security/advisories/new)** (private vulnerability reporting), or by email to **ytahirkose@gmail.com**. Do not open public GitHub issues for undisclosed vulnerabilities. We aim to acknowledge reports within 5 working days.
 
 Include:
 - Affected version (`advanced-client-fetch` or `advanced-client-fetch-axios-adapter`)
@@ -30,7 +30,12 @@ Include:
 - **Address policy:** loopback/unspecified addresses are controlled by `allowLocalhost`, all other private/reserved ranges by `allowPrivateIPs` (`isDisallowedAddress`).
 - **Credential confinement:** `allowAbsoluteUrls: false` (core client and axios adapter) keeps user-supplied URLs below `baseURL` — host and path (`//host` becomes a path below `baseURL`; `../` and encoded dot segments are rejected) — so default `Authorization` headers cannot be sent to another host or another part of the API. `dedupe()` keys include hashed credential headers, so concurrent requests of different users are never merged.
 - **Bounded streaming & payload limits:** `parseSSEStream` and `parseNDJSONStream` enforce raw UTF-8 byte limits (`maxEventBytes` / `maxLineBytes`, default `1 MiB`) before decoding and optional `maxEvents` caps. `createSafeFetchTool` enforces `maxBytes` (default `2 MiB`), `timeoutMs` (default `15s`, a deadline covering headers and body), optional `allowedContentTypes`, linear-time HTML stripping, and `maxChars` truncation (default `20,000`); with `returnErrors: true` error messages never contain resolved IP addresses. `maxContentLength` is enforced while streamed responses are read.
-- **Prototype pollution & credential isolation:** `deepMerge` ignores `__proto__`, `constructor`, and `prototype`; `cache()` skips authenticated requests by default; `createDomainCookieMiddleware` enforces label-boundary domain matching; `MemoryCookieJar` validates `Domain` and path segment boundaries per RFC 6265, rejects `Domain` attributes on public suffixes (small built-in list; plug in a full Public Suffix List with `isPublicSuffix`) and mismatched IP hosts, rejects control characters, is bounded (50 per domain, 3000 total, 4 KiB per cookie), refuses `Secure` cookies from `http:` and enforces `__Secure-` / `__Host-` prefixes; caches never store `Set-Cookie` responses; `internHeaders()` never caches header values.
+- **Prototype pollution & credential isolation:** `deepMerge` ignores `__proto__`, `constructor`, and `prototype`; `cache()` / `cacheWithSWR()` skip requests carrying credentials (`Authorization`, `Cookie`, `X-API-Key` and the other `DEFAULT_SENSITIVE_HEADERS`) by default; `createDomainCookieMiddleware` enforces label-boundary domain matching; `MemoryCookieJar` validates `Domain` and path segment boundaries per RFC 6265, rejects `Domain` attributes on public suffixes (small built-in list; plug in a full Public Suffix List with `isPublicSuffix`) and mismatched IP hosts, rejects control characters, is bounded (50 per domain, 3000 total, 4 KiB per cookie), refuses `Secure` cookies from `http:`, never lets an `http:` response overwrite or shadow a `Secure` cookie, and enforces `__Secure-` / `__Host-` prefixes case-insensitively (RFC 6265bis); caches never store `Set-Cookie` responses; `internHeaders()` never caches header values.
+
+## Runtime & release integrity
+
+- **Node.js:** `engines` is `>=18`. CI tests Node 20, 22, 24 and 26 and smoke-tests the built package on Node 18. Node 18 and 20 are end-of-life (their bundled `undici` misses 2025–2026 `fetch` security fixes such as CVE-2026-22036); run a supported Node line (22, 24 or 26) or pass a patched `undici` `dispatcher` via `fetchOptions`.
+- **Releases** are published from GitHub Actions with npm trusted publishing (OIDC) and provenance (`npm audit signatures` verifies them). Workflow actions are pinned to commit SHAs; dependencies are updated by Dependabot with a 7-day cooldown and pnpm `minimumReleaseAge`.
 
 ### Non-Goals
 
