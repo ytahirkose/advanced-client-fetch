@@ -297,7 +297,7 @@ upstream; use `(req) => req.url` for per-URL). `maxEntries` (default `1000`) bou
 | Option | Default | Description |
 |--------|---------|-------------|
 | `methods` | `['GET','HEAD','OPTIONS']` | Methods whose in-flight requests are shared |
-| `maxAge` | `0` | Opt-in reuse of completed responses (safe methods, 2xx only, not with `Set-Cookie` / `no-store`; stored once the whole body arrived) |
+| `maxAge` | `0` | Opt-in reuse of completed responses (safe methods, 2xx only, not with `Set-Cookie`, `Cache-Control: no-store / private / no-cache` or `Vary: *`, as `cache()`; stored once the whole body arrived) |
 | `maxEntryBytes` | 5 MiB | Largest body kept for `maxAge` (larger, failed or aborted bodies are not kept) |
 | `maxPending` | `100` | Tracked in-flight requests |
 | `keyGenerator` | `defaultDedupeKeyGenerator` | Key (may be async); default = method + URL + hashed `DEDUPE_KEY_HEADERS` (every `DEFAULT_SENSITIVE_HEADERS` entry + `accept`, `accept-language`). With any generator the plugin appends a keyed digest of the credential headers (defaults + client's / plugin's `sensitiveHeaders`) and only joins / reuses entries whose credential headers are exactly equal |

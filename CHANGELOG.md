@@ -7,18 +7,22 @@
 Fixes from a fourth review pass. `advanced-client-fetch-axios-adapter` 1.6.1 raises its peer range.
 
 ### Behaviour changes (please read)
-- **`dedupe({ maxAge })` no longer reuses responses with `Set-Cookie` or `Cache-Control: no-store`.** Within `maxAge`, later callers received the first caller's response, including its `Set-Cookie` header (for example a fresh anonymous session), and responses the server marked `no-store`. They are now not kept, as `cache()` already does; concurrent in-flight callers still share one call.
+- **`dedupe({ maxAge })` reuses only what `cache()` would reuse.** Within `maxAge`, later callers received the first caller's response even with `Set-Cookie` (for example a fresh anonymous session), `Cache-Control: no-store`, `private` (a per-user response), `no-cache` or `Vary: *`. Such responses are no longer kept. `cache()`, `cacheWithSWR()` (with their default `validateResponse` / TTL) and `dedupe({ maxAge })` now use one predicate for this, so they cannot drift apart. Cache-Control directives are matched as directives: a quoted extension value such as `foo="a,no-store"` no longer counts as `no-store`.
+- **Concurrent `dedupe()` callers no longer share a response that sets cookies** (the in-flight sharing the presets enable by default). When the shared response carries `Set-Cookie`, only the first waiting caller (normally the one that started the request) receives it; every other caller sends its own request, which is not deduplicated again and runs with that caller's own timeout and abort. Responses without `Set-Cookie` are still shared from one network call. Browsers are unaffected (they never expose `Set-Cookie`).
 
 ### Bug Fixes
-- **Cache and `dedupe({ maxAge })` hits keep `url` and `redirected`.** Responses rebuilt from stored bytes (`cache()`, `cacheWithSWR()`, `dedupe({ maxAge })`, `MemoryCacheStorage.get()`, `MemoryDedupeStorage.get()`) had `url: ''` and `redirected: false`; middleware that read `ctx.res.url` after a redirect saw an empty URL. For `dedupe({ maxAge })` this was a regression in 1.9.1. (`type` stays `'default'`, and `clone()` of a hit still has an empty `url`: the Fetch API cannot set them.)
+- **Cache and `dedupe({ maxAge })` hits keep `url`, `redirected` and `type`, also on their clones.** Responses rebuilt from stored bytes (`cache()`, `cacheWithSWR()`, `dedupe({ maxAge })`, `MemoryCacheStorage.get()`, `MemoryDedupeStorage.get()`) had `url: ''`, `redirected: false` and `type: 'default'`; middleware that read `ctx.res.url` after a redirect saw an empty URL, and so did concurrent `dedupe()` callers that joined a cache hit. For `dedupe({ maxAge })` this was a regression in 1.9.1.
 
 ### `advanced-client-fetch-axios-adapter` 1.6.1
-- **Peer range `^1.9.1`** (was `^1.6.0`). With core 1.6–1.8, which the old range allowed, `maxContentLength` was not enforced for `responseType: 'stream'` responses and `data:` URLs, so the protection the adapter documents for the axios CVE-2025-58754 class did not apply. No code change.
+- **Peer range `^1.9.1`** (was `^1.6.0`). With core 1.6–1.8, which the old range allowed, `maxContentLength` was not enforced for `responseType: 'stream'` responses and `data:` URLs, so the protection the adapter documents for the axios CVE-2025-58754 class did not apply. No code change. If your project pins an older core exactly (for example `"advanced-client-fetch": "1.8.1"`), `npm install` now fails with `ERESOLVE`; upgrade `advanced-client-fetch` to 1.9.1 or later (or stay on adapter 1.6.0 until you can). pnpm and Yarn only warn; with a range such as `^1.8.0` npm upgrades core.
 
 ### Tooling, CI & supply chain
 - pnpm settings (`autoInstallPeers`, `linkWorkspacePackages`) moved from `.npmrc` to `pnpm-workspace.yaml`. pnpm 11 and later, which Dependabot runs, ignore them in `.npmrc`, so Dependabot's lockfile had `autoInstallPeers: true` and its PR failed at `pnpm install --frozen-lockfile`.
 - CI and release workflows install exactly pnpm 10.34.9 (not the newest 10.x at run time); the GitHub Pages build no longer restores the pnpm store from the Actions cache.
 - `@types/node` 22.20.8 (dev).
+
+### Docs
+- SECURITY.md: provenance is claimed only for releases published via `release.yml`, not for versions published by hand; `hashKey('md5' | 'sha256')` are no longer called legacy aliases.
 
 ## [1.9.1] - 2026-12-23
 

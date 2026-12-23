@@ -346,7 +346,12 @@ responses and errors (`error.response.status`, `error.code`, `axios.isCancel`).
 
 ## ⬆️ Upgrading to 1.9.2 (from 1.9.1)
 
-No API changes. `dedupe({ maxAge })` no longer reuses completed responses that carry `Set-Cookie` or `Cache-Control: no-store` (each later caller makes its own request). Cache and `dedupe({ maxAge })` hits now report the stored response's `url` and `redirected`. `advanced-client-fetch-axios-adapter` 1.6.1 needs `advanced-client-fetch` ^1.9.1.
+No API changes.
+
+- `dedupe({ maxAge })` no longer reuses completed responses with `Set-Cookie` or `Cache-Control: no-store | private | no-cache` or `Vary: *` (the same rule as `cache()`); later callers make their own request.
+- Concurrent `dedupe()` callers (in flight, the preset default) no longer share a response with `Set-Cookie`: the first waiting caller gets it, the others send their own request. Expect one extra network call per extra concurrent caller for such responses (Node.js / Bun / Deno only; browsers hide `Set-Cookie`).
+- Cache and `dedupe({ maxAge })` hits (and their clones) report the stored response's `url`, `redirected` and `type`.
+- `advanced-client-fetch-axios-adapter` 1.6.1 has the peer range `^1.9.1`. If you pin an older core exactly, `npm install` fails with `ERESOLVE`: upgrade `advanced-client-fetch` to ≥ 1.9.1 (or keep adapter 1.6.0 until you can). pnpm and Yarn print a peer warning.
 
 ## ⬆️ Upgrading to 1.9.1 (from 1.9.0)
 
