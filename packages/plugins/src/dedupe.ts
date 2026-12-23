@@ -517,7 +517,7 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
         if (!res) {
           throw new Error('No response received');
         }
-        if (canUseCompletedCache && res.ok) {
+        if (canUseCompletedCache && res.ok && isReusable(res)) {
           // Store a complete, bounded copy once its body has arrived (an unread tee branch would
           // buffer without limit and replay a body that timed out or was aborted to later callers)
           const limit = Number.isFinite(maxEntryBytes) && maxEntryBytes >= 0 ? maxEntryBytes : 5 * 1024 * 1024;
@@ -569,6 +569,15 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
     ctx.res = res;
     ctx.response = res;
   };
+}
+
+/**
+ * `maxAge` reuse never replays a response that sets cookies (another caller would receive the
+ * first caller's session) or that the server marked `no-store`, as `cache()` does not store them.
+ */
+function isReusable(res: Response): boolean {
+  if (res.headers.has('set-cookie')) return false;
+  return !/(?:^|,)\s*no-store\s*(?:$|,|=)/i.test(res.headers.get('cache-control') ?? '');
 }
 
 export function dedupeWithCustomKey(

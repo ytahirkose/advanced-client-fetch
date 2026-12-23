@@ -19,6 +19,9 @@ interface StoredBody {
   readonly status: number;
   readonly statusText: string;
   readonly headers: ReadonlyArray<[string, string]>;
+  /** Final URL and redirect flag of the fetched response (`new Response()` cannot set them) */
+  readonly url: string;
+  readonly redirected: boolean;
   /** Exact credential headers (`credentialTuple`) of the request that produced it */
   readonly credentials: string;
 }
@@ -50,6 +53,14 @@ function responseFrom(record: StoredBody): Response {
     statusText: record.statusText,
     headers: new Headers(record.headers as [string, string][])
   });
+  // Keep what `fetch()` reported (a hit used to have `url: ''` / `redirected: false`); own
+  // properties shadow the prototype getters. (`clone()` of a hit still yields `url: ''`.)
+  if (record.url) {
+    Object.defineProperty(response, 'url', { value: record.url, enumerable: false, configurable: true });
+  }
+  if (record.redirected) {
+    Object.defineProperty(response, 'redirected', { value: true, enumerable: false, configurable: true });
+  }
   records.set(response, record);
   return response;
 }
@@ -136,6 +147,8 @@ async function store(
     status: source.status,
     statusText: source.statusText,
     headers: [...source.headers],
+    url: typeof source.url === 'string' ? source.url : '',
+    redirected: source.redirected === true,
     credentials
   });
 }
