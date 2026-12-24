@@ -344,6 +344,14 @@ The axios adapter accepts the same `transport` option:
 Run your existing integration tests against a real server; the adapter returns axios-shaped
 responses and errors (`error.response.status`, `error.code`, `axios.isCancel`).
 
+## ⬆️ Upgrading to 1.9.3 (from 1.9.2)
+
+No API changes.
+
+- `dedupe()` no longer merges requests whose `Range` or conditional headers (`If-None-Match`, …) differ, nor callers that sent other values for a header named in the response's `Vary`. Expect one network call per distinct value.
+- A custom `DedupeStorage` must keep the new optional `variant` field of `DedupeEntry`; without it, stored responses with `Vary` are not reused.
+- `cache()` treats an unreadable `max-age` as stale, and `requireCacheHeaders` accepts `s-maxage`.
+
 ## ⬆️ Upgrading to 1.9.2 (from 1.9.1)
 
 No API changes.

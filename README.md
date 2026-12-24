@@ -213,6 +213,7 @@ requests get a `404` (or `fallback`).
 | 1.9.1: the rest of `retry({ totalTimeout })` also bounds reading a buffered body (`timeoutPerAttempt` still ends at the headers) | — |
 | 1.9.1: `MemoryCookieJar` matches `__Secure-`/`__Host-` case-insensitively; an `http:` response cannot overwrite a `Secure` cookie | — (RFC 6265bis) |
 | 1.9.2: `dedupe({ maxAge })` reuses only what `cache()` would (no `Set-Cookie`, `no-store`, `private`, `no-cache`, `Vary: *`); concurrent `GET`/`HEAD`/`OPTIONS` `dedupe()` callers never share a `Set-Cookie` response (followers send their own request; unsafe methods are never sent twice) | — (security fix) |
+| 1.9.3: `dedupe()` keeps requests with different `Range` / conditional headers apart, and never hands a response to a caller with other values of the headers in its `Vary` | — (security fix) |
 
 See the [Changelog](https://github.com/ytahirkose/advanced-client-fetch/blob/main/CHANGELOG.md) for every fix.
 

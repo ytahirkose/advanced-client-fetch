@@ -20,6 +20,7 @@ import {
   credentialTuple,
   normalizePluginHeaderNames,
   replay,
+  requestDirectives,
   reuseDirectives,
   storedCredentials,
   storedSize,
@@ -96,17 +97,9 @@ function isStreamingExchange(ctx: Context, response?: Response): boolean {
   return STREAMING_CONTENT_TYPE.test(type);
 }
 
-/** Request `Cache-Control: no-store` / `no-cache` (or `Pragma: no-cache`) skips cached entries. */
-function requestDirectives(request: Request): { noStore: boolean; noCache: boolean } {
-  const cc = (request.headers.get('cache-control') ?? '').toLowerCase();
-  const pragma = (request.headers.get('pragma') ?? '').toLowerCase();
-  const noStore = /(?:^|,)\s*no-store\b/.test(cc);
-  return { noStore, noCache: noStore || /(?:^|,)\s*(?:no-cache|max-age=0)\b/.test(cc) || pragma.includes('no-cache') };
-}
-
 function hasExplicitFreshness(response: Response): boolean {
   const cc = response.headers.get('cache-control') ?? '';
-  return /(?:^|,)\s*(?:s-)?max-age=\d+/i.test(cc) || response.headers.has('expires');
+  return /(?:^|,)\s*(?:max-age|s-maxage)="?\d+/i.test(cc) || response.headers.has('expires');
 }
 
 /** Longest time a lookup waits for another request's background cache write (ms). */
@@ -381,7 +374,7 @@ class VaryIndex {
   keyFor(baseKey: string, request: Request): string {
     const names = this.names.get(baseKey);
     if (!names || names.length === 0) return baseKey;
-    return `${baseKey}|vary:${names.map((n) => `${n}=${request.headers.get(n) ?? ''}`).join('&')}`;
+    return `${baseKey}|vary:${JSON.stringify(names.map((n) => [n, request.headers.get(n)]))}`;
   }
 
   /** Remember a stored key of `baseKey` so that every variant can be invalidated later. */
@@ -586,15 +579,17 @@ function calculateTTL(response: Response, defaultTTL: number): number {
     return 0;
   }
 
-  const maxAgeMatch = cacheControl.match(/(?:^|,\s*)max-age=(\d+)/);
+  const maxAgeMatch = cacheControl.match(/(?:^|,\s*)max-age="?(\d+)/);
   if (maxAgeMatch) {
     return parseInt(maxAgeMatch[1], 10) * 1000;
   }
 
-  const sMaxAgeMatch = cacheControl.match(/(?:^|,\s*)s-maxage=(\d+)/);
+  const sMaxAgeMatch = cacheControl.match(/(?:^|,\s*)s-maxage="?(\d+)/);
   if (sMaxAgeMatch) {
     return parseInt(sMaxAgeMatch[1], 10) * 1000;
   }
+  // Present but unreadable (`public max-age=0`, `max-age=-1`): stale (RFC 9111 §4.2.1), never the default TTL
+  if (/max-age|s-maxage/.test(cacheControl)) return 0;
 
   return expiresTTL(response) ?? defaultTTL;
 }

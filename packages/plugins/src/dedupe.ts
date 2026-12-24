@@ -14,6 +14,7 @@ import {
   copyResponseMeta,
   bodyAwareKeyGenerator,
   createKeyGenerator,
+  hashKey,
   type Context,
   type HttpMethod,
   type Middleware,
@@ -26,12 +27,14 @@ import {
   credentialDigest,
   credentialHeaderNames,
   credentialTuple,
+  requestDirectives,
   forbidsReuse,
   normalizePluginHeaderNames,
   replay,
   storedCredentials,
   storedSize,
-  toStored
+  toStored,
+  varyNames
 } from './body-buffer';
 
 const SAFE_METHODS: HttpMethod[] = ['GET', 'HEAD', 'OPTIONS'];
@@ -42,6 +45,33 @@ const SAFE_METHODS: HttpMethod[] = ['GET', 'HEAD', 'OPTIONS'];
  * different representations are never merged into one response.
  */
 export const DEDUPE_KEY_HEADERS: string[] = [...DEFAULT_SENSITIVE_HEADERS, 'accept', 'accept-language'];
+
+/**
+ * Request headers that select a different response for the same URL (a byte range, a 304 / 412).
+ * Their values are part of every key, whatever the key generator: a plain GET must never receive
+ * another caller's 206 part or empty 304.
+ */
+const SELECTING_HEADERS = ['range', 'if-range', 'if-none-match', 'if-modified-since', 'if-match', 'if-unmodified-since'];
+
+/** The selecting headers of a request as `name:value` pairs, '' when it has none. */
+function selectingTuple(headers: Headers): string {
+  const pairs: Array<[string, string]> = [];
+  for (const name of SELECTING_HEADERS) {
+    const value = headers.get(name);
+    if (value !== null) pairs.push([name, value]);
+  }
+  return pairs.length > 0 ? JSON.stringify(pairs) : '';
+}
+
+/** `true` when both requests have the same value for every header named in the response's `Vary`. */
+function sameVariant(names: readonly string[], a: Headers, b: Headers): boolean {
+  return names.every((name) => a.get(name) === b.get(name));
+}
+
+/** Hash of the request's values of the `Vary` headers (values are never stored in clear). */
+function variantOf(names: readonly string[], headers: Headers): string {
+  return hashKey(JSON.stringify(names.map((name) => [name, headers.get(name)])), 'sha256');
+}
 
 /**
  * Default dedupe key: method + URL (with query) + a hash of the credential / content-negotiation
@@ -61,7 +91,11 @@ export interface DedupePluginOptions {
    * Default: 0 (disabled — only in-flight requests are shared). Only applied to safe methods
    * (GET/HEAD/OPTIONS) and successful (2xx) responses, whatever `methods` contains. Since 1.9.2
    * never to responses that `cache()` would not reuse either: `Set-Cookie`,
-   * `Cache-Control: no-store | private | no-cache`, `Vary: *`.
+   * `Cache-Control: no-store | private | no-cache`, `Vary: *`. A stored response with another
+   * `Vary` is reused only by requests with equal values of the named headers (since 1.9.3). The
+   * lifetime is `maxAge`, not the response's own `max-age` / `Expires`. Requests with `Range` or
+   * conditional headers (`If-None-Match`, …) neither store nor reuse completed responses, and a
+   * request with `Cache-Control: no-cache` / `no-store` skips the stored one.
    */
   maxAge?: number;
   /**
@@ -127,6 +161,11 @@ export interface DedupeEntry {
    */
   response: Response;
   timestamp: number;
+  /**
+   * Hash of the request headers named in the response's `Vary` (absent without `Vary`). Custom
+   * storages must keep it: an entry with `Vary` but without this field is never reused.
+   */
+  variant?: string;
 }
 
 export interface InFlightRequest {
@@ -143,15 +182,19 @@ interface SharedRequest extends InFlightRequest {
   waiting: Set<Waiter>;
   /** Exact credential headers of the leader; only requests with an equal tuple may join */
   credentials: string;
+  /** The leader's request headers as sent to dedupe (compared for the headers in `Vary`) */
+  headers: Headers;
 }
 
 /**
- * Handed to a waiting caller instead of a response: the shared response sets cookies, so this
- * caller sends its own (not deduplicated) request rather than receive another caller's session.
+ * Handed to a waiting caller instead of a response: the shared response sets cookies or varies on
+ * a header this caller sent differently, so it sends its own (not deduplicated) request.
  */
 const OWN_REQUEST: unique symbol = Symbol('dedupe.ownRequest');
 
 interface Waiter {
+  /** The caller's request headers (compared for the headers in `Vary`) */
+  headers: Headers;
   /** The caller's own signal (client timeout / user abort) */
   signal?: AbortSignal;
   resolve(res: Response | typeof OWN_REQUEST): void;
@@ -381,9 +424,10 @@ export class MemoryDedupeStorage implements DedupeStorage {
 
 /**
  * Create deduplication middleware: identical concurrent requests share one network call and every
- * caller gets its own copy of the response. For GET/HEAD/OPTIONS a response with `Set-Cookie` is
- * not shared: the first waiting caller receives it and the others send their own (not
- * deduplicated) request. Unsafe methods (`dedupeWithBody()`, custom `methods`) are never sent
+ * caller gets its own copy of the response. `Range` and conditional headers are part of the key.
+ * For GET/HEAD/OPTIONS a response with `Set-Cookie` is not shared: the first waiting caller
+ * receives it and the others send their own (not deduplicated) request. So do callers whose
+ * values of the headers named in the response's `Vary` differ from the first caller's. Unsafe methods (`dedupeWithBody()`, custom `methods`) are never sent
  * more than once, so their response is shared whatever its headers.
  */
 export function dedupe(options: DedupePluginOptions = {}): Middleware {
@@ -413,7 +457,11 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
    * Wait for the shared response as one caller. The caller's own abort/timeout rejects only this
    * caller; the shared network call is aborted once every waiting caller has aborted.
    */
-  const join = (shared: SharedRequest, signal: AbortSignal | undefined): Promise<Response | typeof OWN_REQUEST> => {
+  const join = (
+    shared: SharedRequest,
+    signal: AbortSignal | undefined,
+    headers: Headers
+  ): Promise<Response | typeof OWN_REQUEST> => {
     return new Promise<Response | typeof OWN_REQUEST>((resolve, reject) => {
       if (signal?.aborted) {
         reject(abortErrorFrom(signal));
@@ -432,6 +480,7 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
         }
       };
       const waiter: Waiter = {
+        headers,
         signal,
         resolve: (res) => {
           signal?.removeEventListener('abort', onAbort);
@@ -458,15 +507,20 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
     // compared before joining or reusing an entry, so requests of different users are never
     // merged, even if two keys collided
     const credentials = credentialTuple(ctx.req, credentialHeaderNames(ctx, pluginSensitiveHeaders));
-    const key = `${method}|${await keyGenerator(ctx.req)}${credentials ? `|cred:${credentialDigest(credentials)}` : ''}`;
-    const canUseCompletedCache = maxAge > 0 && SAFE_METHODS.includes(method as HttpMethod);
+    const selecting = selectingTuple(ctx.req.headers);
+    const key = `${method}|${await keyGenerator(ctx.req)}${credentials ? `|cred:${credentialDigest(credentials)}` : ''}${selecting ? `|sel:${selecting}` : ''}`;
+    const directives = requestDirectives(ctx.req);
+    const canUseCompletedCache =
+      maxAge > 0 && SAFE_METHODS.includes(method as HttpMethod) && !selecting && !directives.noStore;
 
-    if (canUseCompletedCache) {
+    if (canUseCompletedCache && !directives.noCache) {
       const cachedEntry = await storage.get(key);
+      const names = cachedEntry ? varyNames(cachedEntry.response) : [];
       if (
         cachedEntry &&
         Date.now() - cachedEntry.timestamp < maxAge &&
-        (storedCredentials(cachedEntry.response) ?? credentials) === credentials
+        (storedCredentials(cachedEntry.response) ?? credentials) === credentials &&
+        (names.length === 0 || cachedEntry.variant === variantOf(names, ctx.req.headers))
       ) {
         onDedupe?.(key);
         storage.recordHit?.();
@@ -491,7 +545,7 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
     if (existing) {
       onDedupe?.(key);
       storage.recordHit?.();
-      const res = await join(existing, callerSignal);
+      const res = await join(existing, callerSignal, ctx.req.headers);
       if (res === OWN_REQUEST) {
         // Its own request, straight to the next middleware (never deduplicated again)
         return next();
@@ -514,9 +568,11 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
       key,
       controller: new AbortController(),
       waiting: new Set(),
-      credentials
+      credentials,
+      // A copy: middleware further in may add headers to the leader's request
+      headers: new Headers(ctx.req.headers)
     };
-    const leaderResult = join(shared, callerSignal);
+    const leaderResult = join(shared, callerSignal, shared.headers);
 
     shared.promise = (async () => {
       try {
@@ -534,13 +590,16 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
         if (!res) {
           throw new Error('No response received');
         }
-        if (canUseCompletedCache && res.ok && !forbidsReuse(res)) {
+        if (canUseCompletedCache && res.ok && res.status !== 206 && !forbidsReuse(res)) {
           // Store a complete, bounded copy once its body has arrived (an unread tee branch would
           // buffer without limit and replay a body that timed out or was aborted to later callers)
           const limit = Number.isFinite(maxEntryBytes) && maxEntryBytes >= 0 ? maxEntryBytes : 5 * 1024 * 1024;
           bufferForCache(res, limit, credentials)
             .then(async (copy) => {
-              if (copy) await storage.set(key, { response: copy, timestamp: Date.now() });
+              if (!copy) return;
+              const names = varyNames(copy);
+              const variant = names.length > 0 ? { variant: variantOf(names, shared.headers) } : {};
+              await storage.set(key, { response: copy, timestamp: Date.now(), ...variant });
             })
             .catch(() => {});
         }
@@ -566,21 +625,36 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
           res.body?.cancel().catch(() => {});
           return;
         }
-        // Every caller keeps its own signal in charge of its body; once every body was aborted or
-        // cancelled before it ended, the shared network call is aborted too.
-        // For safe methods, a response that sets cookies goes to one caller only (the first still
-        // waiting, normally the leader); the others send their own request. Unsafe methods
-        // (dedupeWithBody / custom `methods`) are never sent twice, so they keep sharing.
-        // (Browsers never expose Set-Cookie.)
-        const splitCookies = SAFE_METHODS.includes(method as HttpMethod) && res.headers.has('set-cookie');
-        const receivers = splitCookies ? waiters.slice(0, 1) : waiters;
-        for (const waiter of waiters.slice(receivers.length)) waiter.resolve(OWN_REQUEST);
-        let abortedBodies = 0;
-        const release = (aborted: boolean) => {
-          if (aborted && ++abortedBodies === receivers.length) shared.controller.abort();
-        };
-        const bodies = receivers.map((_, i) => (i === 0 ? res : res.clone()));
-        receivers.forEach((waiter, i) => waiter.resolve(linkBodyToCaller(bodies[i], waiter.signal, release)));
+        try {
+          // For safe methods the response only goes to callers it was meant for: the ones whose
+          // headers named in `Vary` equal the leader's, and only one of them (the first still
+          // waiting, normally the leader) when it sets cookies. The others send their own request.
+          // Unsafe methods (dedupeWithBody / custom `methods`) are never sent twice, so they keep
+          // sharing. (Browsers never expose Set-Cookie.)
+          let receivers = waiters;
+          if (SAFE_METHODS.includes(method as HttpMethod)) {
+            const names = varyNames(res);
+            if (names.length > 0) receivers = waiters.filter((w) => sameVariant(names, w.headers, shared.headers));
+            if (res.headers?.has?.('set-cookie')) receivers = receivers.slice(0, 1);
+          }
+          // Every caller keeps its own signal in charge of its body; once every body was aborted or
+          // cancelled before it ended, the shared network call is aborted too.
+          let abortedBodies = 0;
+          const release = (aborted: boolean) => {
+            if (aborted && ++abortedBodies === receivers.length) shared.controller.abort();
+          };
+          const bodies = receivers.map((_, i) => (i === 0 ? res : res.clone()));
+          receivers.forEach((waiter, i) => waiter.resolve(linkBodyToCaller(bodies[i], waiter.signal, release)));
+          if (receivers.length === 0) res.body?.cancel().catch(() => {});
+          if (receivers.length < waiters.length) {
+            const served = new Set(receivers);
+            for (const waiter of waiters) if (!served.has(waiter)) waiter.resolve(OWN_REQUEST);
+          }
+        } catch (error) {
+          // e.g. a body already consumed further in cannot be cloned: no caller may be left hanging
+          // (rejecting an already settled caller does nothing)
+          for (const waiter of waiters) waiter.reject(error);
+        }
       },
       (error) => {
         const waiters = [...shared.waiting];

@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [1.9.3] - 2026-12-24
+
+Fixes from a last independent review. All of these are older than 1.9.2 unless noted. Upgrade if you use `dedupe()`, which the presets (`createNodeClient()`, …) enable by default.
+
+### Security & Bug Fixes
+- **`dedupe()` gave concurrent `Range` and conditional requests each other's response.** Its key ignored `Range`, `If-Range`, `If-None-Match`, `If-Modified-Since`, `If-Match` and `If-Unmodified-Since`: parallel chunk downloads of one URL all received the first chunk (silent corruption), and a plain `GET` could receive another caller's `206` part or empty `304`. The values are now part of every key, also with a custom `keyGenerator`; identical range requests still share one call. With `maxAge`, such requests neither store nor reuse completed responses, and a `206` is never stored.
+- **`dedupe()` ignored `Vary`** (except `Vary: *` with `maxAge`). With `Vary: X-Tenant`, a caller with `X-Tenant: b` received the response for `X-Tenant: a`, in flight and within `maxAge`, unless the header was listed in `sensitiveHeaders`. The 1.9.2 notes said `dedupe({ maxAge })` reuses only what `cache()` would, which was not true here. A response now only goes to requests with equal values of the headers it names; other concurrent `GET`/`HEAD`/`OPTIONS` callers send their own request (as for `Set-Cookie`). Unsafe methods (`dedupeWithBody()`, custom `methods`) are still never sent twice: list tenant headers in `sensitiveHeaders`.
+- **`dedupe()` callers could hang** when handing out the response failed: a body already consumed by middleware further in (two or more callers), or, new in 1.9.2, a custom transport whose `headers` object has no `has()`. The first now rejects every caller; the second works again.
+- `dedupe({ maxAge })` skips the stored response for requests with `Cache-Control: no-cache` / `no-store`, like `cache()`.
+- `cache()` / `cacheWithSWR()` kept responses with an unreadable `max-age` (`public max-age=0`, `max-age=-1`, `Max-Age = 0`) for the default `ttl`; they are now stale at once. Quoted values (`max-age="60"`) are read.
+- `requireCacheHeaders` (the Node.js preset default) recognises `s-maxage`, as documented; only the misspelling `s-max-age` matched.
+- `cache()` variant keys are unambiguous: crafted header values could make two `Vary` variants share one entry. An unreadable name in `Vary` counts as `Vary: *` (it made the next request to that URL throw).
+
+### Notes
+- `DedupeEntry` has an optional `variant` field. A custom `DedupeStorage` that does not keep it never reuses responses with `Vary`.
+- `dedupe({ maxAge })` keeps a response for `maxAge`, whatever its own `max-age` / `Expires`; use `cache()` for HTTP freshness.
+
 ## [1.9.2] - 2026-12-23
 
 Fixes from a fourth review pass. `advanced-client-fetch-axios-adapter` 1.6.1 raises its peer range.
