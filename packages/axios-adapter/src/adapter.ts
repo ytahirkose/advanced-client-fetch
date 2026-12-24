@@ -261,9 +261,64 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
       cleanup();
       throw transformError(error as Error, config, request);
     }
-    // A stream is read later and must stay linked to the signal
-    if (config.responseType !== "stream") cleanup();
-    return settle(config, response, responseHeaders(raw?.headers ?? new Headers(response.headers)));
+    // A stream is read later: keep the signal linked until it ends, errors, or is cancelled,
+    // and always clean up if `settle()` rejects (e.g. `validateStatus` fails).
+    const isStream =
+      config.responseType === "stream" &&
+      response.data !== null &&
+      typeof response.data === "object" &&
+      typeof (response.data as ReadableStream<Uint8Array>).getReader === "function";
+    if (!isStream) {
+      cleanup();
+      return settle(
+        config,
+        response,
+        responseHeaders(raw?.headers ?? new Headers(response.headers))
+      );
+    }
+    const stream = response.data as ReadableStream<Uint8Array>;
+    const reader = stream.getReader();
+    let finished = false;
+    const finish = () => {
+      if (!finished) {
+        finished = true;
+        cleanup();
+      }
+    };
+    const wrapped = new ReadableStream<Uint8Array>(
+      {
+        async pull(controller) {
+          try {
+            const { done, value } = await reader.read();
+            if (done) {
+              finish();
+              controller.close();
+              return;
+            }
+            controller.enqueue(value);
+          } catch (error) {
+            finish();
+            controller.error(error);
+          }
+        },
+        cancel(reason) {
+          finish();
+          return reader.cancel(reason);
+        }
+      },
+      { highWaterMark: 0 }
+    );
+    try {
+      return settle(
+        config,
+        { ...response, data: wrapped },
+        responseHeaders(raw?.headers ?? new Headers(response.headers))
+      );
+    } catch (error) {
+      finish();
+      void reader.cancel(error).catch(() => {});
+      throw error;
+    }
   }
 
   /** The axios response, or the error for a status that `validateStatus` rejects */

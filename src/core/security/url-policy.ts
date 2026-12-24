@@ -36,10 +36,12 @@ function parseHostPattern(pattern: string): HostPattern {
 
   let port: string | undefined;
   if (!isIPLiteral(host)) {
+    const authorityEnd = host.search(/[/?#]/);
+    const authority = authorityEnd === -1 ? host : host.slice(0, authorityEnd);
     try {
       const url = new URL(`http://${host}`);
       host = url.hostname;
-      port = /:(\d+)(?:[/?#]|$)/.exec(pattern)?.[1];
+      port = /:(\d+)$/.exec(authority)?.[1];
     } catch {
       // not a host name: compared as written
     }

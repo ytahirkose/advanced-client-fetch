@@ -3,7 +3,7 @@
 [![npm version](https://img.shields.io/npm/v/advanced-client-fetch.svg)](https://www.npmjs.com/package/advanced-client-fetch)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-GitHub%20Pages-0ea5e9)](https://ytahirkose.github.io/advanced-client-fetch/)
 [![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](https://www.npmjs.com/package/advanced-client-fetch)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-blue.svg)](https://www.typescriptlang.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-Ready-blue.svg)](https://www.typescriptlang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/ytahirkose/advanced-client-fetch/blob/main/LICENSE)
 
 **SSRF-hardened HTTP Client for AI Agents, Webhooks & Modern Apps.** Zero runtime dependencies, fetch-first universal runtime support (Node 18+, Browsers, Edge, Deno, Bun — Node 18 is EOL; covered by a runtime smoke test in CI), hop-by-hop redirect SSRF validation, composable retry/dedupe/cache middleware, and an optional Axios adapter.
@@ -50,25 +50,36 @@ const { data, status } = await safeFetch.get('https://api.example.com/public-fee
 ## AI Agent `fetch_url` Tool & Bounded SSE / NDJSON Streaming
 
 ```ts
-import { createClient, createSafeFetchTool, isSafeFetchToolError } from 'advanced-client-fetch';
+import {
+  createClient,
+  createSafeFetchTool,
+  isSafeFetchToolError,
+  toAnthropicTool,
+  toOpenAITool,
+  toAISDKTool
+} from 'advanced-client-fetch';
+import { jsonSchema } from 'ai'; // only needed for the Vercel AI SDK adapter
 
-// 1. Ready-to-register tool object ({ name, description, inputSchema, execute })
-//    On Node.js / Bun / Deno every hostname is resolved and must be public (default since 1.9.0),
-//    so `http://localtest.me/` (-> 127.0.0.1) is blocked too.
-const fetchUrlTool = createSafeFetchTool({
+// 1. Ready-to-register tool ({ name, description, inputSchema, execute })
+//    Checks DNS by default on Node.js / Bun / Deno (opt out: resolveHost: false).
+const fetchUrl = createSafeFetchTool({
   maxBytes: 2 * 1024 * 1024,
-  timeoutMs: 15_000,
+  timeoutMs: 15_000, // covers headers + body
   maxChars: 20_000,
-  allowedContentTypes: ['text/', 'application/json'], // reject PDFs, images, ... before reading
-  returnErrors: true // failures resolve to { url, error: { code, message } } instead of throwing
+  allowedContentTypes: ['text/', 'application/json'],
+  allowedDomains: ['docs.example.com'], // optional alias of allowedHosts; blockedDomains too
+  returnErrors: true // resolve failures to { url, error: { code, message } } instead of throwing
 });
-const result = await fetchUrlTool.execute({ url: 'https://example.com/docs' });
+
+const result = await fetchUrl.execute({ url: 'https://example.com/docs' }, { abortSignal });
 if (isSafeFetchToolError(result)) {
   // result.error.code: 'invalid_input' | 'url_not_allowed' | 'too_large' |
-  //   'unsupported_content_type' | 'timeout' | 'aborted' | 'fetch_failed' (no resolved IPs in messages)
-} else {
-  // { url, status, contentType, text, truncated, bytesRead }
+  //   'unsupported_content_type' | 'timeout' | 'aborted' | 'fetch_failed'
 }
+// Anthropic: toAnthropicTool(fetchUrl)
+// OpenAI:    toOpenAITool(fetchUrl, { strict: true })
+// AI SDK:    toAISDKTool(fetchUrl, jsonSchema)   (no runtime dependency on `ai`)
+// MCP:       already matches { name, description, inputSchema }
 
 // 2. Bounded SSE streaming (stops cleanly on `data: [DONE]`, caps bytes/events)
 const llm = createClient({ baseURL: 'https://api.openai.com' });
@@ -82,6 +93,8 @@ for await (const event of llm.sse('/v1/chat/completions', {
   process.stdout.write(event.data);
 }
 ```
+
+`toSafeFetchToolError(err, url)` builds the same `{ url, error: { code, message } }` shape from any error if you keep the throwing default. Error messages never contain resolved IP addresses.
 
 > **What "SSRF-safe" covers.** `createSafeFetchTool()` resolves hostnames by default on Node.js /
 > Bun / Deno (`createNodeDnsResolver()`; one cached lookup per host, fails closed when DNS is
@@ -101,7 +114,7 @@ for await (const event of llm.sse('/v1/chat/completions', {
 
 `createSafeLookup()` is a drop-in `lookup` for undici's `Agent` (Node's built-in `fetch`) and for
 `http(s).Agent`. Every address DNS returns must be public, otherwise the connection fails with an
-`ESSRF` error. Pass the dispatcher through the new `fetchOptions`:
+`ESSRF` error. Pass the dispatcher through `fetchOptions`:
 
 ```ts
 import { Agent } from 'undici'; // npm i undici (Node's fetch accepts an undici dispatcher)
@@ -128,7 +141,7 @@ const api = createClient({
 });
 await api.get(userPath); // 'https://evil.test/x' -> https://api.example.com/v1/https://evil.test/x
 // '//evil.test/x' -> https://api.example.com/v1/evil.test/x
-// '../admin', '%2e%2e/admin' -> ValidationError (the path stays below /v1, since 1.9.0)
+// '../admin', '%2e%2e/admin' -> ValidationError (the path stays below /v1)
 ```
 
 With the default `allowAbsoluteUrls: true`, an absolute URL replaces `baseURL` (axios / fetch
@@ -146,30 +159,6 @@ const User = z.object({ id: z.number(), name: z.string() });
 const { data } = await api.get<z.infer<typeof User>>('/users/1', { schema: User });
 // invalid body -> ValidationError (field: 'schema', value: issues[])
 ```
-
-## Use the `fetch_url` tool with Claude, OpenAI, the Vercel AI SDK or MCP
-
-```ts
-import { createSafeFetchTool, toAnthropicTool, toOpenAITool, toAISDKTool } from 'advanced-client-fetch';
-import { jsonSchema } from 'ai'; // only for the Vercel AI SDK adapter
-
-// Deadline covers headers + body; DNS is checked by default on Node.js; errors come back as data
-const fetchUrl = createSafeFetchTool({
-  timeoutMs: 15_000,
-  returnErrors: true,
-  allowedDomains: ['docs.example.com'], // optional (alias of allowedHosts); blockedDomains too
-});
-
-// Anthropic Messages API:  tools: [toAnthropicTool(fetchUrl)]
-// OpenAI Chat Completions: tools: [toOpenAITool(fetchUrl, { strict: true })]
-// Vercel AI SDK:           tools: { fetch_url: toAISDKTool(fetchUrl, jsonSchema) }  (no dependency on `ai`)
-// MCP: the tool already has the MCP shape { name, description, inputSchema }
-const result = await fetchUrl.execute({ url: 'https://example.com/docs' }, { abortSignal });
-```
-
-With `returnErrors: true`, a blocked URL, timeout or oversized body resolves to
-`{ url, error: { code, message } }` that you can hand straight back to the model;
-`toSafeFetchToolError(err, url)` produces the same shape from any error if you keep the throwing default.
 
 ## Test without a network (`createMockTransport`)
 
@@ -193,30 +182,14 @@ Routes match by method, exact URL, path, `RegExp` or predicate; replies can be a
 `{ status, headers, body, delayMs }` object (delays respect aborts) or a function. Unmatched
 requests get a `404` (or `fallback`).
 
-## Upgrading to 1.9 / 1.10: default behaviour changes
+## Key Defaults (1.9 / 1.10)
 
-| Change | Opt out / restore |
-|--------|-------------------|
-| `createSafeFetchTool()` checks DNS on Node.js / Bun / Deno | `resolveHost: false` (or pass your own `resolveHost`) |
-| Credential headers in `DEFAULT_SENSITIVE_HEADERS` are stripped on cross-origin redirects (`createSafeClient`, fetch tool) | none (security fix); `sensitiveHeaders: [...]` adds names |
-| `allowAbsoluteUrls: false` also keeps the *path* below `baseURL` (`../admin` → `ValidationError`) | none (security fix) |
-| `MemoryCookieJar` rejects public-suffix `Domain=` cookies and is bounded (50 per domain, 3000 total, 4096 bytes each) | `createCookieJar({ isPublicSuffix, maxCookiesPerDomain, maxCookies, maxCookieSize })` |
-| `createNodeClient()` caches only responses with `Cache-Control: max-age`/`s-maxage` or `Expires` | `createNodeClient({ cache: { requireCacheHeaders: false } })` |
-| `rateLimit()` keys by request origin (`defaultRateLimitKey`) | `rateLimit({ ..., keyGenerator: (req) => req.url })` |
-| `cache()` never stores `Set-Cookie`, streaming/raw (`stream`, `document`) or > `maxEntryBytes` (5 MiB) responses; unsafe methods invalidate the URL | `cache({ maxEntryBytes })` changes the size limit |
-| Presets keep your `plugins` (they run after the preset middleware) | — |
-| Error bodies of `responseType: 'stream'` / `'document'` / `sse()` / `ndjson()` are not read (`error.data` is `undefined`, `error.response.body` stays readable) | — |
-| 1.9.1: `dedupe()` keeps callers with different credential headers apart (exact comparison, also with a custom `keyGenerator`); `cacheAuthenticated` entries are per credential set; invalid `sensitiveHeaders` names throw at creation; `hashKey('sha256' \| 'md5')` are real; `cache()` / `cacheWithSWR()` also skip requests with `X-API-Key` and the other `DEFAULT_SENSITIVE_HEADERS` (plus the client's `sensitiveHeaders`); `Expires` sets the TTL (past/invalid → not cached) | `cacheAuthenticated: true` |
-| 1.9.1: `dedupe({ maxAge })` keeps a response only once its whole body arrived, up to `maxEntryBytes` (5 MiB); memory stores keep at most 50 MiB in total | `maxEntryBytes`, `maxTotalBytes` |
-| 1.9.1: the rest of `retry({ totalTimeout })` also bounds reading a buffered body (`timeoutPerAttempt` still ends at the headers) | — |
-| 1.9.1: `MemoryCookieJar` matches `__Secure-`/`__Host-` case-insensitively; an `http:` response cannot overwrite a `Secure` cookie | — (RFC 6265bis) |
-| 1.9.2: `dedupe({ maxAge })` reuses only what `cache()` would (no `Set-Cookie`, `no-store`, `private`, `no-cache`, `Vary: *`); concurrent `GET`/`HEAD`/`OPTIONS` `dedupe()` callers never share a `Set-Cookie` response (followers send their own request; unsafe methods are never sent twice) | — (security fix) |
-| 1.9.3: `dedupe()` keeps requests with different `Range` / conditional headers apart, and never hands a response to a caller with other values of the headers in its `Vary` | — (security fix) |
-| 1.9.4: `query` dates are sent as ISO 8601 and plain objects as JSON; `circuitBreaker()` does not count requests aborted by the caller | pass strings / a custom `querySerializer` |
-| 1.10.0: `blockedHosts` / `allowedHosts` entries such as `*.example.com`, `.example.com`, `bücher.de` or `example.com:8080` take effect (they never matched before) | — (security fix) |
-| 1.10.0: `timeout()` and `retry({ totalTimeout })` no longer cut a raw `Response` download after its headers arrived | pass a `signal` with your own deadline |
+- **DNS & SSRF:** `createSafeFetchTool()` resolves hostnames by default on Node.js / Bun / Deno (`resolveHost: false` opts out). `DEFAULT_SENSITIVE_HEADERS` are stripped on cross-origin redirects; `allowAbsoluteUrls: false` keeps paths below `baseURL`; host patterns like `*.example.com`, `.example.com`, `bücher.de`, and `example.com:8080` are normalized.
+- **Caching & deduplication:** `cache()` and `dedupe({ maxAge })` never store `Set-Cookie`, `private`/`no-store`/`no-cache`, `Vary: *`, streaming/raw, or > 5 MiB responses, and isolate entries by credential headers, `Vary`, and `Range`.
+- **Cookies:** `MemoryCookieJar` rejects public-suffix `Domain=` cookies, bounds storage (50/domain, 3000 total, 4 KiB/cookie), and enforces `__Secure-`/`__Host-` case-insensitively.
+- **Streaming & timeouts:** Error bodies on `stream`/`document`/`sse()`/`ndjson()` stay unread (`error.response.body` remains readable). `timeout()` and `retry({ totalTimeout })` stop at headers for raw `Response` downloads; `circuitBreaker()` ignores caller-aborted requests.
 
-See the [Changelog](https://github.com/ytahirkose/advanced-client-fetch/blob/main/CHANGELOG.md) for every fix.
+See the [Changelog](https://github.com/ytahirkose/advanced-client-fetch/blob/main/CHANGELOG.md) for the full list of changes and opt-out flags.
 
 ## Comparison
 

@@ -14,7 +14,7 @@
 - `advanced-client-fetch/all`: Everything in core plus middleware plugins (`retry`, `timeout`, `cache`, `cacheWithSWR`, `dedupe`, `rateLimit`, `circuitBreaker`, `metrics`, `progress`, `xsrf`, `idempotencyKey`) and platform presets (`createNodeClient`, `createEdgeClient`, `createBrowserClient`, `createDenoClient`, `createBunClient`).
 - `advanced-client-fetch/llms.txt`: This file.
 - `advanced-client-fetch/llms-full.txt`: This file plus the full guide, API reference and security policy.
-- Separate package `advanced-client-fetch-axios-adapter`: Drop-in Axios-compatible adapter.
+- Separate package `advanced-client-fetch-axios-adapter`: Axios-compatible adapter.
 
 All `Client` methods resolve to `ClientResponse<T>`: `{ data, status, statusText, headers, config, request, meta }`.
 

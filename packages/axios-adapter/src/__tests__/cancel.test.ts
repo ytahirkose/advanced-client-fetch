@@ -58,4 +58,49 @@ describe("signals", () => {
     }
     expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
   });
+
+  it("releases abort listeners when a stream ends, cancels, or fails validateStatus", async () => {
+    const controller = new AbortController();
+    const makeStreamResponse = (status = 200) =>
+      new Response(
+        new ReadableStream({
+          start(c) {
+            c.enqueue(new TextEncoder().encode("ok"));
+            c.close();
+          }
+        }),
+        { status }
+      );
+    const api = createAxiosAdapter({
+      transport: async (req) => makeStreamResponse(req.url.endsWith("/fail") ? 500 : 200)
+    });
+
+    const r1 = await api.get("https://api.test/read", {
+      responseType: "stream",
+      signal: controller.signal,
+      cancelToken: api.CancelToken.source().token
+    });
+    const reader1 = (r1.data as ReadableStream<Uint8Array>).getReader();
+    while (!(await reader1.read()).done) {
+      // drain
+    }
+    expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+
+    const r2 = await api.get("https://api.test/cancel", {
+      responseType: "stream",
+      signal: controller.signal,
+      cancelToken: api.CancelToken.source().token
+    });
+    await (r2.data as ReadableStream<Uint8Array>).cancel();
+    expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+
+    await expect(
+      api.get("https://api.test/fail", {
+        responseType: "stream",
+        signal: controller.signal,
+        cancelToken: api.CancelToken.source().token
+      })
+    ).rejects.toMatchObject({ code: "ERR_BAD_RESPONSE" });
+    expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+  });
 });

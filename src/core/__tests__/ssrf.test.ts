@@ -447,6 +447,19 @@ describe("host names", () => {
     expect(validateUrlForSSRF("http://ok.com.evil.com/", { allowedHosts: ["*.ok.com"] })).toBe(
       false
     );
+    // trailing whitespace must not drop the port restriction
+    expect(
+      validateUrlForSSRF("https://example.com:9000/", { allowedHosts: ["example.com:8443 "] })
+    ).toBe(false);
+    expect(
+      validateUrlForSSRF("https://example.com:8443/", { allowedHosts: ["example.com:8443 "] })
+    ).toBe(true);
+    // colon-digits in the path must not be parsed as a port
+    expect(
+      validateUrlForSSRF("https://example.com/item:123", {
+        blockedHosts: ["https://example.com/item:123"]
+      })
+    ).toBe(false);
   });
 });
 

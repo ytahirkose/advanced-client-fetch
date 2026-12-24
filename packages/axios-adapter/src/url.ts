@@ -15,10 +15,18 @@ function combineURL(
   const isAbsolute = /^([a-z][a-z\d+\-.]*:)?\/\//i.test(target);
   if (!baseURL || (allowAbsoluteUrls && isAbsolute)) return target;
   if (!target) return baseURL;
+  const queryIndex = baseURL.indexOf("?");
+  const basePath = queryIndex === -1 ? baseURL : baseURL.slice(0, queryIndex);
+  const baseQuery = queryIndex === -1 ? "" : baseURL.slice(queryIndex);
   // A loop: `/\/+$/` takes quadratic time on a long run of slashes inside the string
-  let end = baseURL.length;
-  while (baseURL[end - 1] === "/") end--;
-  return `${baseURL.slice(0, end)}/${target.replace(/^\/+/, "")}`;
+  let end = basePath.length;
+  while (basePath[end - 1] === "/") end--;
+  const joined = `${basePath.slice(0, end)}/${target.replace(/^\/+/, "")}`;
+  if (!baseQuery) return joined;
+  const hashIndex = joined.indexOf("#");
+  const withoutHash = hashIndex === -1 ? joined : joined.slice(0, hashIndex);
+  const hash = hashIndex === -1 ? "" : joined.slice(hashIndex);
+  return `${withoutHash}${withoutHash.includes("?") ? `&${baseQuery.slice(1)}` : baseQuery}${hash}`;
 }
 
 /** Text form of a parameter or form field that is not an object */

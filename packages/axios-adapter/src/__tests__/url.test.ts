@@ -76,6 +76,14 @@ describe("params", () => {
   it("params: null drops the default params", async () => {
     expect((await make({ params: { a: 1 } }).get(U, { params: null as any })).data.url).toBe(U);
   });
+
+  it("preserves query strings in baseURL when combining with a path", async () => {
+    const api = make({ baseURL: "https://api.example.com/v1?key=1" });
+    expect((await api.get("/users")).data.url).toBe("https://api.example.com/v1/users?key=1");
+    expect((await api.get("/users?page=2#top")).data.url).toBe(
+      "https://api.example.com/v1/users?page=2&key=1#top"
+    );
+  });
 });
 
 describe("allowAbsoluteUrls", () => {
