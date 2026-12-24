@@ -178,17 +178,19 @@ export async function toStored(response: Response, maxBytes: number): Promise<Re
   return store(response, response.body, maxBytes, '');
 }
 
-const directive = (name: string) => new RegExp(`(?:^|,)\\s*${name}\\s*(?:$|,|=)`, 'i');
-const NO_STORE = directive('no-store');
-const PRIVATE = directive('private');
-const NO_CACHE = directive('no-cache');
+// Case-insensitive substring matches, as in 1.9.1: fail closed on malformed lists such as
+// `private; max-age=60`, `max-age=60 private` or `"no-store"`
+const NO_STORE = /no-store/i;
+const PRIVATE = /private/i;
+const NO_CACHE = /no-cache/i;
 
 /**
  * Response headers that forbid handing a stored response to another request: `Set-Cookie` (one
  * caller's session), `Cache-Control: no-store`, `private` or `no-cache` (RFC 9111 §5.2.2: no reuse
  * without revalidation, which these plugins do not do) and `Vary: *`. The single predicate behind
  * `cache()` / `cacheWithSWR()` (with their default `validateResponse` / TTL) and
- * `dedupe({ maxAge })`, so the plugins cannot drift apart.
+ * `dedupe({ maxAge })`, so the plugins cannot drift apart. Directives are found by substring
+ * (fail closed): anything that mentions them, however malformed, is not reused.
  */
 export function reuseDirectives(response: Response): {
   setCookie: boolean;

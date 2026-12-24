@@ -381,8 +381,10 @@ export class MemoryDedupeStorage implements DedupeStorage {
 
 /**
  * Create deduplication middleware: identical concurrent requests share one network call and every
- * caller gets its own copy of the response. A response with `Set-Cookie` is never shared: the
- * first waiting caller receives it and the others send their own (not deduplicated) request.
+ * caller gets its own copy of the response. For GET/HEAD/OPTIONS a response with `Set-Cookie` is
+ * not shared: the first waiting caller receives it and the others send their own (not
+ * deduplicated) request. Unsafe methods (`dedupeWithBody()`, custom `methods`) are never sent
+ * more than once, so their response is shared whatever its headers.
  */
 export function dedupe(options: DedupePluginOptions = {}): Middleware {
   const {
@@ -566,9 +568,12 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
         }
         // Every caller keeps its own signal in charge of its body; once every body was aborted or
         // cancelled before it ended, the shared network call is aborted too.
-        // A response that sets cookies goes to one caller only (the first still waiting, normally
-        // the leader); the others send their own request. (Browsers never expose Set-Cookie.)
-        const receivers = res.headers.has('set-cookie') ? waiters.slice(0, 1) : waiters;
+        // For safe methods, a response that sets cookies goes to one caller only (the first still
+        // waiting, normally the leader); the others send their own request. Unsafe methods
+        // (dedupeWithBody / custom `methods`) are never sent twice, so they keep sharing.
+        // (Browsers never expose Set-Cookie.)
+        const splitCookies = SAFE_METHODS.includes(method as HttpMethod) && res.headers.has('set-cookie');
+        const receivers = splitCookies ? waiters.slice(0, 1) : waiters;
         for (const waiter of waiters.slice(receivers.length)) waiter.resolve(OWN_REQUEST);
         let abortedBodies = 0;
         const release = (aborted: boolean) => {

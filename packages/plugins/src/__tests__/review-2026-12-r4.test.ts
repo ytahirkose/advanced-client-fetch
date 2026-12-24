@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { createClient, type Middleware } from '@advanced-client-fetch/core';
-import { cache, cacheWithSWR, dedupe, MemoryCacheStorage, MemoryDedupeStorage } from '../index';
+import { cache, cacheWithSWR, dedupe, dedupeWithBody, idempotencyKey, MemoryCacheStorage, MemoryDedupeStorage } from '../index';
 
 const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 
@@ -95,7 +95,15 @@ describe('round 4 review: one reuse predicate for cache() and dedupe({ maxAge })
     ['private="set-cookie"', { 'cache-control': 'max-age=60, private="set-cookie"' }, false],
     ['no-cache', { 'cache-control': 'no-cache, max-age=60' }, false],
     ['Vary: *', { vary: '*' }, false],
-    ['quoted extension', { 'cache-control': 'max-age=60, foo="a,no-store"' }, true]
+    ['quoted extension (fail closed)', { 'cache-control': 'max-age=60, foo="a,no-store"' }, false],
+    ['private; max-age=60', { 'cache-control': 'private; max-age=60' }, false],
+    ['no-store; max-age=60', { 'cache-control': 'no-store; max-age=60' }, false],
+    ['max-age=60; no-store', { 'cache-control': 'max-age=60; no-store' }, false],
+    ['no-cache; no-store', { 'cache-control': 'no-cache; no-store' }, false],
+    ['private;', { 'cache-control': 'private;' }, false],
+    ['max-age=60 private', { 'cache-control': 'max-age=60 private' }, false],
+    ['"no-store"', { 'cache-control': '"no-store"' }, false],
+    ['NO-CACHE upper case', { 'cache-control': 'NO-CACHE' }, false]
   ];
   for (const [label, headers, reusable] of variants) {
     it(`${label}: ${reusable ? 'reused' : 'not reused'} by cache(), cacheWithSWR() and dedupe({ maxAge }) alike`, async () => {
@@ -194,4 +202,32 @@ describe('round 4 review: clones of stored hits keep url', () => {
     expect(calls).toBe(1);
     expect(seen).toEqual(Array(3).fill({ url: 'https://api.test/final', cloneUrl: 'https://api.test/final', redirected: true }));
   });
+});
+
+describe('final check F2: unsafe methods are never sent more than once', () => {
+  const cases: Array<[string, () => Middleware[], 'post' | 'delete']> = [
+    ['POST, dedupeWithBody()', () => [dedupeWithBody()], 'post'],
+    ['DELETE, dedupeWithBody()', () => [dedupeWithBody()], 'delete'],
+    ['POST, idempotencyKey() + dedupeWithBody()', () => [idempotencyKey(), dedupeWithBody()], 'post']
+  ];
+  for (const [label, plugins, verb] of cases) {
+    it(`${label}: 3 concurrent identical requests with a Set-Cookie response = 1 server hit`, async () => {
+      let calls = 0;
+      const keys = new Set<string | null>();
+      const c = createClient({
+        transport: async (req: Request) => {
+          calls++;
+          keys.add(req.headers.get('idempotency-key'));
+          await tick(30);
+          return new Response('{"ok":true}', { headers: { 'set-cookie': `sid=${calls}`, 'content-type': 'application/json' } });
+        },
+        plugins: plugins()
+      });
+      const send = () => (verb === 'post' ? c.post('https://api.test/orders', { n: 1 }) : c.delete('https://api.test/orders/1'));
+      const got = await Promise.all([send(), send(), send()]);
+      expect(calls).toBe(1);
+      expect(keys.size).toBe(1);
+      expect(got.map((r) => r.data.ok)).toEqual([true, true, true]);
+    });
+  }
 });
