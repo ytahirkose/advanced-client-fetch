@@ -21,8 +21,6 @@ One package, two entry points:
 - `advanced-client-fetch` — core client, SSRF guards (`createSafeClient`, `createSafeLookup`), `createNodeDnsResolver`, `createSafeFetchTool` (+ `toAnthropicTool` / `toOpenAITool` / `toAISDKTool`), bounded SSE/NDJSON parsers, Standard Schema response validation, cookies, `createMockTransport` (offline tests)
 - `advanced-client-fetch/all` — everything in core **plus** plugins (`retry`, `cache`, `dedupe`, `idempotencyKey`, ...) and runtime presets
 
-The `@advanced-client-fetch/*` workspace packages in this repository are internal build inputs and are not published.
-
 ## Quick Start: SSRF-Hardened Client (`createSafeClient`)
 
 `createSafeClient` validates the initial URL AND every `301/302/303/307/308` redirect hop (`redirect: 'manual'`) before issuing the request, blocks loopback/private/reserved/cloud-metadata IP literals (including IPv4-mapped, IPv4-translated `::ffff:0:0:0/96`, NAT64 and 6to4 IPv6 forms), enforces `maxRedirects`, and strips credential headers on cross-origin redirects (`Authorization`, `Cookie`, `Proxy-Authorization`, `X-API-Key`, `Api-Key`, `X-Auth-Token`, `X-Access-Token`, `X-Goog-Api-Key`, `X-CSRF-Token`, `X-XSRF-Token`, `Private-Token`, `X-Amz-Security-Token` — exported as `DEFAULT_SENSITIVE_HEADERS`). A redirect `Location` containing `user:pass@` is rejected:
@@ -195,7 +193,7 @@ Routes match by method, exact URL, path, `RegExp` or predicate; replies can be a
 `{ status, headers, body, delayMs }` object (delays respect aborts) or a function. Unmatched
 requests get a `404` (or `fallback`).
 
-## Upgrading to 1.9: default behaviour changes
+## Upgrading to 1.9 / 1.10: default behaviour changes
 
 | Change | Opt out / restore |
 |--------|-------------------|
@@ -215,6 +213,8 @@ requests get a `404` (or `fallback`).
 | 1.9.2: `dedupe({ maxAge })` reuses only what `cache()` would (no `Set-Cookie`, `no-store`, `private`, `no-cache`, `Vary: *`); concurrent `GET`/`HEAD`/`OPTIONS` `dedupe()` callers never share a `Set-Cookie` response (followers send their own request; unsafe methods are never sent twice) | — (security fix) |
 | 1.9.3: `dedupe()` keeps requests with different `Range` / conditional headers apart, and never hands a response to a caller with other values of the headers in its `Vary` | — (security fix) |
 | 1.9.4: `query` dates are sent as ISO 8601 and plain objects as JSON; `circuitBreaker()` does not count requests aborted by the caller | pass strings / a custom `querySerializer` |
+| 1.10.0: `blockedHosts` / `allowedHosts` entries such as `*.example.com`, `.example.com`, `bücher.de` or `example.com:8080` take effect (they never matched before) | — (security fix) |
+| 1.10.0: `timeout()` and `retry({ totalTimeout })` no longer cut a raw `Response` download after its headers arrived | pass a `signal` with your own deadline |
 
 See the [Changelog](https://github.com/ytahirkose/advanced-client-fetch/blob/main/CHANGELOG.md) for every fix.
 
@@ -260,7 +260,7 @@ December 2026; please open an issue if one is out of date.
 | `rateLimit` / `circuitBreaker` / `metrics` | `advanced-client-fetch/all` | Fixed- or sliding-window rate limiter (per origin by default), circuit breaker with sliding failure window, timing telemetry |
 | `idempotencyKey()` | `advanced-client-fetch/all` | One `Idempotency-Key` per logical `POST`/`PATCH`, reused across retries |
 | `createNodeClient` / `Edge` / `Browser` / `Deno` / `Bun` | `advanced-client-fetch/all` | Runtime-tuned client presets |
-| `createAxiosAdapter` | `advanced-client-fetch-axios-adapter` | Axios-compatible layer (~3.9 KB gzipped; `allowAbsoluteUrls`, `CancelToken`, interceptors) |
+| `createAxiosAdapter` | `advanced-client-fetch-axios-adapter` | Axios-compatible layer (~5 KB gzipped; `allowAbsoluteUrls`, `CancelToken`, interceptors) |
 
 ## Documentation & Links
 

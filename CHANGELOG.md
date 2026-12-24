@@ -2,6 +2,44 @@
 
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-25
+
+Released together with `advanced-client-fetch-axios-adapter` 1.7.0. The public API is unchanged; both packages are now built, linted and checked with one toolchain.
+
+### Security
+- **`blockedHosts` entries that could never match let the host through.** `*.example.com`, `.example.com`, `bücher.de` and `example.com:8080` were compared literally with the host name. They now work, in `allowedHosts` too: `*.example.com` and `.example.com` cover the subdomains (not the domain itself), a port limits the entry to that port. A plain `example.com` still covers the host and its subdomains.
+- **`dedupe()` could give a caller the response for another URL.** The default key was a 64-bit FNV hash, for which two colliding URLs can be found in under a second. Keys now use SHA-256, also for request bodies in `dedupeWithBody()` and `cache({ cacheOnlyGET: false })`.
+- **A very long host name or `baseURL` could block the process.** 60,000 dots took 1.5 to 5 seconds; the time is now linear.
+- `createComprehensiveSecurity({ maxResponseSize })` also limits responses without `Content-Length`.
+- Cache keys no longer contain the values of headers named in `Vary` in clear.
+- A redirect that turns into a `GET` drops `Content-Encoding`, `Content-Language` and `Content-Location` with the body. `cleanHopByHopHeaders()` also removes `Trailer` and the headers listed in `Connection`.
+
+### Fixed
+- **Timeouts above 24.8 days fired at once**, because `setTimeout` overflows. This affected `timeout`, `retry({ totalTimeout, timeoutPerAttempt })`, long `Retry-After` waits with `retryAfterCap: Infinity` (which retried immediately), `sleep()`, `createSafeFetchTool({ timeoutMs })` and others.
+- **A timeout or abort could get lost** while the body of a custom `transport` was read: garbage collection could drop the link between the signal and the request, and the call then never ended.
+- `timeout()` and `retry({ totalTimeout })` cut a raw `Response` download (e.g. of a binary file) in the middle. As for streams, they now end with the headers.
+- `cache()` kept outdated variants after a write when a URL had more than 100 of them.
+- A Node.js `Readable` as request body was sent as JSON text; it is now streamed.
+- `response.headers['set-cookie']` contains every cookie instead of only the last one.
+- `createEnhancedSecurity()` scanned all known clients on every request (2.2 s for 20,000 clients, now 0.15 s).
+- `createLazyLoader().getAsync()` tries again after a failed load.
+- `internObjectKeys()` no longer sets the prototype from a `__proto__` key.
+
+### Axios adapter 1.7.0
+Compared call by call with axios 1.22:
+- `headers['set-cookie']` of a response is an array, as in axios.
+- Request headers in interceptors and `transformRequest` have `get`, `set`, `has` and `delete`.
+- `transformRequest` / `transformResponse` accept a single function and get `(data, headers, status)`; `transformRequest` also runs without a body.
+- `params` accepts `URLSearchParams`; objects with `Content-Type: multipart/form-data` are sent as a form; `FormData` with that header set by hand gets its boundary; `https://user:pass@host` is sent as basic auth.
+- `signal` and `cancelToken` can be combined (one of them was ignored), and tokens of axios itself are accepted.
+- `timeoutErrorMessage` and the interceptor option `runWhen` work; progress events have `progress` and `bytes`.
+- Errors: `error.request` is set for timeouts and cancellations; other codes than 4xx are `ERR_BAD_RESPONSE`; size limits are `ERR_BAD_RESPONSE` / `ERR_BAD_REQUEST` and unparsable URLs `ERR_INVALID_URL` (all three were `VALIDATION_ERROR` or `ERR_BAD_REQUEST`); an abort without a reason has the message `canceled`.
+
+### Tooling
+- tsdown, Biome, TypeScript 7 and Vitest 5 replace tsup, ESLint and Prettier. The tarballs contain no source maps.
+- `pnpm verify` runs every check, including publint and attw on both tarballs; the adapter is tested against the real axios.
+- The build is tested on Node.js 18 and 20, everything else on 22, 24 and 26.
+
 ## [1.9.4] - 2026-12-24
 
 Released together with `advanced-client-fetch-axios-adapter` 1.6.2. All fixes concern behaviour older than 1.9.3.

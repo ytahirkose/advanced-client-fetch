@@ -4,11 +4,11 @@
 
 | Version | Supported |
 | ------- | --------- |
-| 1.9.x (latest 1.9.4) | Yes |
-| 1.8.x   | Security fixes only |
-| < 1.8.0 | No        |
+| 1.10.x (latest 1.10.0) | Yes |
+| 1.9.x   | Security fixes only |
+| < 1.9.0 | No        |
 
-`advanced-client-fetch-axios-adapter`: 1.6.x supported, 1.5.x security fixes only.
+`advanced-client-fetch-axios-adapter`: 1.7.x supported, 1.6.x security fixes only.
 
 ## Reporting a Vulnerability
 
@@ -34,7 +34,7 @@ Include:
 
 ## Runtime & release integrity
 
-- **Node.js:** `engines` is `>=18`. CI tests Node 20, 22, 24 and 26 and smoke-tests the built package on Node 18. Node 18 and 20 are end-of-life (their bundled `undici` misses 2026 `fetch` security fixes such as CVE-2026-6733, keep-alive response queue poisoning, fixed in undici 6.26.0+ per the advisory / 6.27.0 per OSV); run a supported Node line (22, 24 or 26) or pass a patched `undici` `dispatcher` via `fetchOptions`.
+- **Node.js:** `engines` is `>=18`. CI tests Node 22, 24 and 26 and smoke-tests the built package on Node 18 and 20. Node 18 and 20 are end-of-life (their bundled `undici` misses 2026 `fetch` security fixes such as CVE-2026-6733, keep-alive response queue poisoning, fixed in undici 6.26.0+ per the advisory / 6.27.0 per OSV); run a supported Node line (22, 24 or 26) or pass a patched `undici` `dispatcher` via `fetchOptions`.
 - **Releases:** releases published via `release.yml` (GitHub Actions) use npm trusted publishing (OIDC) and carry provenance (`npm audit signatures` verifies them); versions published by hand with `scripts/publish.sh` have no provenance. Workflow actions are pinned to commit SHAs; dependencies are updated by Dependabot with a 7-day cooldown and pnpm `minimumReleaseAge`.
 
 ### Non-Goals

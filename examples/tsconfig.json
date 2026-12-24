@@ -1,6 +1,6 @@
 {
   // Type-checks the examples against the built package (run `pnpm build` first):
-  //   npx tsc -p examples/tsconfig.json
+  //   pnpm typecheck:examples
   "compilerOptions": {
     "target": "ES2022",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
@@ -13,7 +13,6 @@
     "isolatedModules": true,
     "allowJs": true,
     "checkJs": true,
-    "baseUrl": ".",
     "paths": {
       "advanced-client-fetch": ["../dist/index.d.ts"],
       "advanced-client-fetch/all": ["../dist/all.d.ts"],

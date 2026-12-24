@@ -2,7 +2,25 @@
  * Axios-compatible types for Advanced Client Fetch
  */
 
-import type { Request } from 'advanced-client-fetch';
+import type { Request } from "advanced-client-fetch";
+
+export type AxiosRequestTransformer = (
+  this: AxiosRequestConfig,
+  data: any,
+  headers: Record<string, any>
+) => unknown;
+
+export type AxiosResponseTransformer = (
+  this: AxiosRequestConfig,
+  data: any,
+  headers: Record<string, any>,
+  status: number
+) => unknown;
+
+export interface AxiosInterceptorOptions {
+  /** Skip the interceptor for requests this returns `false` for */
+  runWhen?: ((config: AxiosRequestConfig) => boolean) | null;
+}
 
 // Axios-compatible request config
 export interface AxiosRequestConfig {
@@ -14,21 +32,30 @@ export interface AxiosRequestConfig {
    * (axios >= 1.8 option). Use it when `url` can come from user input. Default: `true`.
    */
   allowAbsoluteUrls?: boolean;
-  /** Flat headers, optionally with axios-style `common` / per-method (`get`, `post`, ...) groups */
+  /**
+   * Flat headers, optionally with axios-style `common` / per-method (`get`, `post`, ...) groups.
+   * In interceptors and `transformRequest` the object also has the `AxiosHeaders` methods `get`,
+   * `set`, `has` and `delete` (case-insensitive).
+   */
   headers?: Record<string, any>;
+  /** Query parameters (`URLSearchParams` are sent as they are) */
   params?: Record<string, any>;
   data?: unknown;
   timeout?: number;
+  /** Message of the timeout error instead of `timeout of <n>ms exceeded` */
+  timeoutErrorMessage?: string;
   signal?: AbortSignal;
   validateStatus?: ((status: number) => boolean) | null;
-  transformRequest?: ((data: unknown, headers?: Record<string, string>) => unknown)[];
-  transformResponse?: ((data: unknown) => unknown)[];
+  /** One function or a list; `this` is the request config */
+  transformRequest?: AxiosRequestTransformer | AxiosRequestTransformer[];
+  /** One function or a list, called with the parsed body; `this` is the request config */
+  transformResponse?: AxiosResponseTransformer | AxiosResponseTransformer[];
   paramsSerializer?:
     | ((params: Record<string, any>) => string)
     | { serialize?: (params: Record<string, any>) => string };
   maxRedirects?: number;
   withCredentials?: boolean;
-  responseType?: 'json' | 'text' | 'blob' | 'arraybuffer' | 'stream' | 'document';
+  responseType?: "json" | "text" | "blob" | "arraybuffer" | "stream" | "document";
   maxContentLength?: number;
   maxBodyLength?: number;
   /** @deprecated Not supported by the fetch-based adapter; has no effect. */
@@ -103,7 +130,11 @@ export interface AxiosResponse<T = any> {
   data: T;
   status: number;
   statusText: string;
-  headers: Record<string, string>;
+  /**
+   * Lower-case names; `set-cookie` is an array. Also has the case-insensitive methods `get`, `has`
+   * and `getSetCookie`.
+   */
+  headers: Record<string, any>;
   config: AxiosRequestConfig;
   request: Request;
 }
@@ -123,7 +154,7 @@ export interface AxiosError<T = any> extends Error {
 export interface AxiosInstance {
   <T = any>(config: AxiosRequestConfig): Promise<AxiosResponse<T>>;
   <T = any>(url: string, config?: AxiosRequestConfig): Promise<AxiosResponse<T>>;
-  
+
   request<T = any>(config: AxiosRequestConfig): Promise<AxiosResponse<T>>;
   request<T = any>(url: string, config?: AxiosRequestConfig): Promise<AxiosResponse<T>>;
   get<T = any>(url: string, config?: AxiosRequestConfig): Promise<AxiosResponse<T>>;
@@ -133,13 +164,13 @@ export interface AxiosInstance {
   post<T = any>(url: string, data?: any, config?: AxiosRequestConfig): Promise<AxiosResponse<T>>;
   put<T = any>(url: string, data?: any, config?: AxiosRequestConfig): Promise<AxiosResponse<T>>;
   patch<T = any>(url: string, data?: any, config?: AxiosRequestConfig): Promise<AxiosResponse<T>>;
-  
+
   defaults: AxiosRequestConfig;
   interceptors: {
     request: AxiosInterceptorManager<AxiosRequestConfig>;
     response: AxiosInterceptorManager<AxiosResponse>;
   };
-  
+
   create(config?: AxiosRequestConfig): AxiosInstance;
   getUri(config?: AxiosRequestConfig): string;
   CancelToken: any;
@@ -153,7 +184,8 @@ export interface AxiosInstance {
 export interface AxiosInterceptorManager<V> {
   use<T = V>(
     onFulfilled?: (value: V) => T | Promise<T>,
-    onRejected?: (error: any) => any
+    onRejected?: (error: any) => any,
+    options?: AxiosInterceptorOptions
   ): number;
   eject(id: number): void;
   clear(): void;
@@ -170,9 +202,7 @@ export interface Cancel {
   message?: string;
 }
 
-export interface Canceler {
-  (message?: string): void;
-}
+export type Canceler = (message?: string) => void;
 
 export interface CancelTokenSource {
   token: CancelToken;

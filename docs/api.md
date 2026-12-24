@@ -164,7 +164,7 @@ Library errors are passed through unchanged; other errors thrown by your middlew
   | `maxChars` | `20000` | Returned text length |
   | `stripHtml` | `true` | HTML → text |
   | `allowedContentTypes` | all | Content-Type prefixes accepted (e.g. `['text/', 'application/json']`); others are cancelled before the body is read |
-  | `allowedDomains` / `blockedDomains` | - | Aliases of `allowedHosts` / `blockedHosts` (subdomains included) |
+  | `allowedDomains` / `blockedDomains` | - | Aliases of `allowedHosts` / `blockedHosts` (`example.com` includes subdomains, `*.example.com` only subdomains, `example.com:8443` one port) |
   | `returnErrors` | `false` | Resolve failures to `{ url, error: { code, message } }` instead of throwing |
 
   Result: `{ url, status, contentType, text, truncated, bytesRead }` (`SafeFetchToolResult`) or, with

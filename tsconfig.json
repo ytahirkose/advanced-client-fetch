@@ -1,42 +1,26 @@
 {
   "compilerOptions": {
     "target": "ES2022",
-    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "lib": ["ES2022", "DOM", "DOM.Iterable", "DOM.AsyncIterable"],
+    "types": ["node"],
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "allowImportingTsExtensions": false,
-    "resolveJsonModule": true,
-    "isolatedModules": true,
-    "noEmit": true,
-    "jsx": "preserve",
     "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "noFallthroughCasesInSwitch": true,
+    "verbatimModuleSyntax": true,
+    "erasableSyntaxOnly": true,
+    "isolatedModules": true,
     "skipLibCheck": true,
-    "forceConsistentCasingInFileNames": true,
-    "declaration": true,
-    "declarationMap": true,
-    "sourceMap": true,
-    "composite": true,
-    "baseUrl": ".",
+    "noEmit": true,
     "paths": {
-      "@advanced-client-fetch/core": ["./packages/core/src"],
-      "@advanced-client-fetch/core/*": ["./packages/core/src/*"],
-      "@advanced-client-fetch/plugins": ["./packages/plugins/src"],
-      "@advanced-client-fetch/plugins/*": ["./packages/plugins/src/*"],
-      "@advanced-client-fetch/axios-adapter": ["./packages/axios-adapter/src"],
-      "@advanced-client-fetch/axios-adapter/*": ["./packages/axios-adapter/src/*"],
-      "@advanced-client-fetch/presets": ["./packages/presets/src"],
-      "@advanced-client-fetch/presets/*": ["./packages/presets/src/*"]
+      "advanced-client-fetch": ["./src/index.ts"],
+      "advanced-client-fetch/all": ["./src/all.ts"]
     }
   },
-  "include": ["packages/*/src/**/*", "src/**/*"],
-  "references": [
-    { "path": "./packages/core" },
-    { "path": "./packages/plugins" },
-    { "path": "./packages/axios-adapter" },
-    { "path": "./packages/presets" }
-  ],
-  "exclude": ["node_modules", "dist", "**/*.test.ts", "**/*.spec.ts"]
+  "include": ["src", "packages/axios-adapter/src", "*.config.ts"]
 }

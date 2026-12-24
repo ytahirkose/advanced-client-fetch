@@ -321,6 +321,10 @@ Built-in hardening against Server-Side Request Forgery: IPv4 private/loopback/CG
 > `127.0.0.0/8`, `::1`, `0.0.0.0`, `::`); `allowPrivateIPs` governs every other private/reserved range.
 > They are independent since 1.8.0 (`isDisallowedAddress(host, options)` exposes the rule).
 >
+> **Host lists:** an `allowedHosts` / `blockedHosts` entry covers the host and its subdomains;
+> `*.example.com` or `.example.com` covers the subdomains only, `example.com:8443` one port, `*` every
+> host. International names may be written as such (`bücher.de`).
+>
 > **Browsers:** `redirect: 'manual'` yields an opaque response whose target cannot be read, so
 > `createSSRFProtection` rejects it with a `SecurityError`; pass `validateRedirects: false` in browsers
 > if redirects must be followed.

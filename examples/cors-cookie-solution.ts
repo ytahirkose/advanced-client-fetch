@@ -19,22 +19,22 @@ import {
   createDomainCookieMiddleware,
   createMockTransport,
   isHttpError
-} from 'advanced-client-fetch';
-import { createBrowserClient, xsrf } from 'advanced-client-fetch/all';
+} from "advanced-client-fetch";
+import { createBrowserClient, xsrf } from "advanced-client-fetch/all";
 
 // 1. Browser ---------------------------------------------------------------------------
 export function createBrowserApi() {
   return createBrowserClient({
-    baseURL: '/api', // same-origin through the dev proxy / reverse proxy
+    baseURL: "/api", // same-origin through the dev proxy / reverse proxy
     withCredentials: true, // fetch credentials: 'include'
-    plugins: [xsrf({ cookieName: 'XSRF-TOKEN', headerName: 'X-XSRF-TOKEN' })] // presets keep your plugins
+    plugins: [xsrf({ cookieName: "XSRF-TOKEN", headerName: "X-XSRF-TOKEN" })] // presets keep your plugins
   });
 }
 
 export async function loadProfile() {
   const api = createBrowserApi();
   try {
-    const { data } = await api.get<{ name: string }>('/me');
+    const { data } = await api.get<{ name: string }>("/me");
     return data;
   } catch (error) {
     if (isHttpError(error) && error.status === 401) return null; // not logged in
@@ -46,46 +46,55 @@ export async function loadProfile() {
 async function serverDemo() {
   const transport = createMockTransport([
     {
-      method: 'POST',
-      url: 'https://app.example.com/login',
+      method: "POST",
+      url: "https://app.example.com/login",
       reply: new Response(null, {
         status: 204,
         headers: [
-          ['set-cookie', 'session=abc123; Path=/; Secure; HttpOnly; SameSite=Lax'],
-          ['set-cookie', 'tracker=1; Domain=com; Path=/'] // supercookie: rejected by the jar
+          ["set-cookie", "session=abc123; Path=/; Secure; HttpOnly; SameSite=Lax"],
+          ["set-cookie", "tracker=1; Domain=com; Path=/"] // supercookie: rejected by the jar
         ]
       })
     },
     {
-      url: 'https://app.example.com/me',
+      url: "https://app.example.com/me",
       reply: (req) =>
-        req.headers.get('cookie')?.includes('session=abc123')
-          ? Response.json({ name: 'Ada' })
-          : Response.json({ message: 'login required' }, { status: 401 })
+        req.headers.get("cookie")?.includes("session=abc123")
+          ? Response.json({ name: "Ada" })
+          : Response.json({ message: "login required" }, { status: 401 })
     },
-    { url: 'https://other.example.net/', reply: (req) => Response.json({ cookie: req.headers.get('cookie') }) }
+    {
+      url: "https://other.example.net/",
+      reply: (req) => Response.json({ cookie: req.headers.get("cookie") })
+    }
   ]);
 
   const jar = createCookieJar({
     // Optional: plug in a complete Public Suffix List; a small built-in list is always checked
-    isPublicSuffix: (domain) => domain === 'com' || domain === 'co.uk',
+    isPublicSuffix: (domain) => domain === "com" || domain === "co.uk",
     maxCookiesPerDomain: 50,
     maxCookies: 3000,
     maxCookieSize: 4096
   });
 
   // Only app.example.com (and subdomains) may read or write the jar
-  const client = createClient({ transport, plugins: [createDomainCookieMiddleware(jar, ['app.example.com'])] });
+  const client = createClient({
+    transport,
+    plugins: [createDomainCookieMiddleware(jar, ["app.example.com"])]
+  });
 
-  await client.post('https://app.example.com/login', { user: 'ada', password: 'demo' });
-  console.log('cookies for app.example.com:', await jar.get('https://app.example.com/'));
-  console.log('supercookie stored for example.com?', (await jar.get('https://shop.example.com/')) !== '');
+  await client.post("https://app.example.com/login", { user: "ada", password: "demo" });
+  console.log("cookies for app.example.com:", await jar.get("https://app.example.com/"));
+  console.log(
+    "supercookie stored for example.com?",
+    (await jar.get("https://shop.example.com/")) !== ""
+  );
 
-  const { data: me } = await client.get<{ name: string }>('https://app.example.com/me');
-  console.log('profile:', me.name);
+  const { data: me } = await client.get<{ name: string }>("https://app.example.com/me");
+  console.log("profile:", me.name);
 
-  const { data: other } = await client.get<{ cookie: string | null }>('https://other.example.net/');
-  console.log('cookie sent to another site:', other.cookie); // null
+  const { data: other } = await client.get<{ cookie: string | null }>("https://other.example.net/");
+  console.log("cookie sent to another site:", other.cookie); // null
 }
 
 await serverDemo();

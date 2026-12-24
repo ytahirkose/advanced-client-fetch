@@ -30,8 +30,8 @@ git checkout -b feature/amazing-feature
 # Run all tests
 pnpm test
 
-# Run tests for specific package
-pnpm --filter @advanced-client-fetch/core test
+# Run the tests of one topic
+pnpm test src/plugins/__tests__/retry.test.ts
 
 # Run tests in watch mode
 pnpm test:watch
@@ -45,8 +45,11 @@ pnpm build
 # Lint code
 pnpm lint
 
-# Fix linting issues
-pnpm lint:fix
+# Fix linting issues and format
+pnpm format
+
+# Everything CI checks
+pnpm verify
 ```
 
 ### 7. Commit and Push
@@ -82,11 +85,12 @@ Create a pull request on GitHub with a clear description of your changes.
 
 ```
 advanced-client-fetch/
-├── packages/
-│   ├── core/           # Core HTTP client
+├── src/
+│   ├── core/           # HTTP client, SSRF guards, streaming, cookies, agent tool
 │   ├── plugins/        # Plugin collection
-│   ├── axios-adapter/  # Axios compatibility
 │   └── presets/        # Platform presets
+├── packages/
+│   └── axios-adapter/  # Axios compatibility (its own npm package)
 ├── docs/               # Documentation
 ├── examples/           # Usage examples
 ├── scripts/            # Build helpers, dist + Node 18 runtime smoke tests
@@ -113,7 +117,7 @@ When requesting features, please include:
 ## 🔧 Development Setup
 
 ### Prerequisites
-- Node.js 22+ recommended for development (tests run on Node 20+; the published package supports Node.js 18+, checked by the CI runtime smoke job)
+- Node.js 22.18+ or 24+ (the toolchain needs it; the published packages support Node.js 18+, checked by the CI smoke job)
 - pnpm 10 (`minimumReleaseAge` in `pnpm-workspace.yaml` needs pnpm >= 10.16)
 
 ### Commands
@@ -133,33 +137,14 @@ pnpm test:watch
 # Lint code
 pnpm lint
 
-# Fix linting issues
-pnpm lint:fix
+# Fix linting issues and format
+pnpm format
 
-# Clean build artifacts
-pnpm clean
+# Everything CI checks
+pnpm verify
 
 # Type check
 pnpm typecheck
-```
-
-### Package-specific Commands
-```bash
-# Core package
-pnpm --filter @advanced-client-fetch/core build
-pnpm --filter @advanced-client-fetch/core test
-
-# Plugins package
-pnpm --filter @advanced-client-fetch/plugins build
-pnpm --filter @advanced-client-fetch/plugins test
-
-# Axios adapter
-pnpm --filter advanced-client-fetch-axios-adapter build
-pnpm --filter advanced-client-fetch-axios-adapter test
-
-# Presets package
-pnpm --filter @advanced-client-fetch/presets build
-pnpm --filter @advanced-client-fetch/presets test
 ```
 
 ## 📝 Commit Convention
@@ -181,36 +166,9 @@ git commit -m "fix: resolve CORS issue in browser environment"
 git commit -m "docs: update README with new examples"
 ```
 
-## 🚀 Release Process
+## 🚀 Releases and supported Node.js versions
 
-Releases use [npm trusted publishing](https://docs.npmjs.com/trusted-publishers) (OIDC, no npm token)
-with provenance, from `.github/workflows/release.yml`:
-
-1. Bump the version in `package.json` and `packages/core/package.json` (and
-   `packages/axios-adapter/package.json` when the adapter changed), the demo pins in
-   `demo/index.html` and `RELEASE_NOTES.md`; update `CHANGELOG.md`; run `pnpm build` (regenerates
-   `llms-full.txt`).
-2. Open a PR; merge into `main` once CI is green.
-3. Tag the merge commit `v<root version>` and push the tag. The workflow checks that the tag is on
-   `main` and matches `package.json`, runs lint/typecheck/tests/build/smoke tests, packs both packages
-   (the adapter with `pnpm pack`, which rewrites `workspace:` ranges), and publishes from a separate
-   job (environment `npm`, `id-token: write`, npm >= 11.5.1): `advanced-client-fetch` first, then
-   `advanced-client-fetch-axios-adapter`. Versions already on npm are skipped.
-
-One-time setup (maintainer): on npmjs.com add a trusted publisher for **both** packages (GitHub
-Actions, `ytahirkose/advanced-client-fetch`, workflow `release.yml`, environment `npm`), then set
-"Require two-factor authentication and disallow tokens"; create the `npm` environment in the GitHub
-repository settings (deployment tags `v*`).
-
-Fallback: `scripts/publish.sh [--dry-run]` publishes from a maintainer machine (interactive
-`npm login` with 2FA; no provenance).
-
-### Supported Node.js versions
-
-`engines` is `>=18` and is not narrowed in a minor/patch release. CI runs the full test suite on
-Node 20, 22, 24 and 26 and a runtime smoke test of the built package on Node 18. As of December 2026
-Node 18 and 20 are end-of-life, 22 and 24 are maintenance LTS and 26 is the active LTS; fixes are
-only guaranteed on supported Node lines (older lines also ship an unpatched `undici`).
+See [RELEASING.md](./RELEASING.md).
 
 ## 🤝 Community
 

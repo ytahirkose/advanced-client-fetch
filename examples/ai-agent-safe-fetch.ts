@@ -11,6 +11,9 @@
  *
  *   node examples/ai-agent-safe-fetch.ts
  */
+
+import { pathToFileURL } from "node:url";
+import type { SafeFetchToolOptions, StandardSchemaV1 } from "advanced-client-fetch";
 import {
   createClient,
   createMockTransport,
@@ -19,11 +22,8 @@ import {
   isSafeFetchToolError,
   toAISDKTool,
   toAnthropicTool,
-  toOpenAITool,
-  type SafeFetchToolOptions,
-  type StandardSchemaV1
-} from 'advanced-client-fetch';
-import { pathToFileURL } from 'node:url';
+  toOpenAITool
+} from "advanced-client-fetch";
 
 // 1. fetch_url tool ---------------------------------------------------------------------
 // On Node.js / Bun / Deno every hostname (initial URL and each redirect hop) is resolved and every
@@ -34,7 +34,7 @@ export function createFetchUrlTool(extra: SafeFetchToolOptions = {}) {
     maxBytes: 2 * 1024 * 1024,
     timeoutMs: 15_000, // covers headers AND body
     maxChars: 20_000,
-    allowedContentTypes: ['text/', 'application/json', 'application/xml'],
+    allowedContentTypes: ["text/", "application/json", "application/xml"],
     returnErrors: true, // { url, error: { code, message } } instead of exceptions
     ...extra
   });
@@ -42,7 +42,7 @@ export function createFetchUrlTool(extra: SafeFetchToolOptions = {}) {
 
 // Optional: close the DNS-rebinding window by checking the address the socket really connects to.
 export async function createRebindingSafeFetchUrlTool() {
-  const { Agent } = await import('undici');
+  const { Agent } = await import("undici");
   return createFetchUrlTool({
     fetchOptions: { dispatcher: new Agent({ connect: { lookup: createSafeLookup() } }) }
   });
@@ -66,27 +66,27 @@ export async function runToolCall(input: { url: string }, abortSignal?: AbortSig
 // 3. Streaming an LLM response ---------------------------------------------------------
 export async function streamAnswer(prompt: string, stop: AbortController) {
   const llm = createClient({
-    baseURL: 'https://api.anthropic.com',
+    baseURL: "https://api.anthropic.com",
     headers: {
-      'x-api-key': process.env.ANTHROPIC_API_KEY ?? '',
-      'anthropic-version': '2023-06-01'
+      "x-api-key": process.env.ANTHROPIC_API_KEY ?? "",
+      "anthropic-version": "2023-06-01"
     }
   });
-  let text = '';
-  for await (const evt of llm.sse('/v1/messages', {
-    method: 'POST',
+  let text = "";
+  for await (const evt of llm.sse("/v1/messages", {
+    method: "POST",
     body: {
-      model: 'claude-sonnet-5-6',
+      model: "claude-sonnet-5-6",
       max_tokens: 1024,
       stream: true,
-      messages: [{ role: 'user', content: prompt }]
+      messages: [{ role: "user", content: prompt }]
     },
     signal: stop.signal, // stop.abort() cancels the download at any point
     maxEventBytes: 1024 * 1024,
     maxEvents: 10_000
   })) {
-    if (evt.event === 'content_block_delta') {
-      text += JSON.parse(evt.data).delta?.text ?? '';
+    if (evt.event === "content_block_delta") {
+      text += JSON.parse(evt.data).delta?.text ?? "";
     }
   }
   return text;
@@ -94,20 +94,20 @@ export async function streamAnswer(prompt: string, stop: AbortController) {
 
 // 4. Tenant API client: user-controlled paths stay below baseURL, responses are validated --
 const Invoice: StandardSchemaV1<unknown, { id: string; total: number }> = {
-  '~standard': {
+  "~standard": {
     version: 1,
-    vendor: 'example',
+    vendor: "example",
     validate: (value: any) =>
-      typeof value?.id === 'string' && typeof value?.total === 'number'
+      typeof value?.id === "string" && typeof value?.total === "number"
         ? { value: { id: value.id, total: value.total } }
-        : { issues: [{ message: 'Invalid invoice' }] }
+        : { issues: [{ message: "Invalid invoice" }] }
   }
 }; // in real code: a Zod / Valibot / ArkType schema
 
 export function createTenantApi(transport?: ReturnType<typeof createMockTransport>) {
   return createClient({
-    baseURL: 'https://billing.example.com/api',
-    headers: { authorization: `Bearer ${process.env.BILLING_TOKEN ?? 'demo-token'}` },
+    baseURL: "https://billing.example.com/api",
+    headers: { authorization: `Bearer ${process.env.BILLING_TOKEN ?? "demo-token"}` },
     // 'https://evil.test' -> https://billing.example.com/api/https://evil.test
     // '//evil.test'       -> https://billing.example.com/api/evil.test
     // '../admin'          -> ValidationError (the path must stay below /api)
@@ -119,33 +119,48 @@ export function createTenantApi(transport?: ReturnType<typeof createMockTranspor
 // Offline demo ---------------------------------------------------------------------------
 async function demo() {
   const web = createMockTransport([
-    { url: 'https://docs.example.com/', reply: { headers: { 'content-type': 'text/html' }, body: '<h1>Docs</h1><script>track()</script><p>Hello</p>' } },
-    { url: 'https://docs.example.com/report.pdf', reply: { headers: { 'content-type': 'application/pdf' }, body: '%PDF-1.7' } }
+    {
+      url: "https://docs.example.com/",
+      reply: {
+        headers: { "content-type": "text/html" },
+        body: "<h1>Docs</h1><script>track()</script><p>Hello</p>"
+      }
+    },
+    {
+      url: "https://docs.example.com/report.pdf",
+      reply: { headers: { "content-type": "application/pdf" }, body: "%PDF-1.7" }
+    }
   ]);
   // Simulated DNS so the demo needs no network: localtest.me points at loopback, like the real record
   const tool = createFetchUrlTool({
     transport: web,
-    resolveHost: async (host) => (host === 'localtest.me' ? ['127.0.0.1'] : ['93.184.215.14'])
+    resolveHost: async (host) => (host === "localtest.me" ? ["127.0.0.1"] : ["93.184.215.14"])
   });
 
   for (const url of [
-    'https://docs.example.com/',
-    'https://docs.example.com/report.pdf',
-    'http://localtest.me:8080/admin',
-    'http://169.254.169.254/latest/meta-data/',
-    'not a url'
+    "https://docs.example.com/",
+    "https://docs.example.com/report.pdf",
+    "http://localtest.me:8080/admin",
+    "http://169.254.169.254/latest/meta-data/",
+    "not a url"
   ]) {
     const result = await tool.execute({ url });
-    console.log(url, '->', isSafeFetchToolError(result) ? result.error.code : JSON.stringify(result.text));
+    console.log(
+      url,
+      "->",
+      isSafeFetchToolError(result) ? result.error.code : JSON.stringify(result.text)
+    );
   }
 
   const api = createTenantApi(
-    createMockTransport([{ url: /\/api\/invoices\/1$/, reply: { body: { id: 'inv_1', total: 42 } } }])
+    createMockTransport([
+      { url: /\/api\/invoices\/1$/, reply: { body: { id: "inv_1", total: 42 } } }
+    ])
   );
-  console.log('invoice:', (await api.get('invoices/1', { schema: Invoice })).data);
-  for (const path of ['../admin', '%2e%2e/admin']) {
-    await api.get(path).catch((error: Error) => console.log(path, '->', error.name));
+  console.log("invoice:", (await api.get("invoices/1", { schema: Invoice })).data);
+  for (const path of ["../admin", "%2e%2e/admin"]) {
+    await api.get(path).catch((error: Error) => console.log(path, "->", error.name));
   }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) await demo();
+if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) await demo();

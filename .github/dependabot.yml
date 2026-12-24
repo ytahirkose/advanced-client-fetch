@@ -12,7 +12,7 @@ updates:
         dependency-type: development
         update-types: [ minor, patch ]
     ignore:
-      # majors are reviewed by hand (tsup 9 / vitest 5 / eslint 10 / typescript 7 drop or change Node support)
+      # majors are reviewed by hand (they can drop or change Node support)
       - dependency-name: '*'
         update-types: [ 'version-update:semver-major' ]
 

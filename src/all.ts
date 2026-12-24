@@ -2,14 +2,8 @@
 // Includes: core + plugins + presets (axios-adapter excluded)
 
 // Core
-export * from '../packages/core/src/index';
-
-// Plugins
-export * from '../packages/plugins/src/index';
-
-// Presets
-export * from '../packages/presets/src/index';
-
+export * from "./core/index";
+export type { Client, ClientOptions, Context, Middleware } from "./core/types";
 // Explicitly resolve type re-export ambiguities between core and plugins/presets
 export type {
   CachePluginOptions,
@@ -18,5 +12,8 @@ export type {
   ProgressEvent,
   RateLimitPluginOptions,
   RetryPluginOptions
-} from '../packages/plugins/src/index';
-export type { Client, ClientOptions, Middleware, Context } from '../packages/core/src/types';
+} from "./plugins/index";
+// Plugins
+export * from "./plugins/index";
+// Presets
+export * from "./presets/index";

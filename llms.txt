@@ -1,4 +1,4 @@
-# advanced-client-fetch
+# advanced-client-fetch (v1.10.0)
 
 > SSRF-hardened universal HTTP client for AI agents, webhooks, and modern apps. Zero runtime dependencies. Node 18+ (Node 18 is EOL; covered by a runtime smoke test in CI), Browsers, Edge, Deno, and Bun.
 
@@ -17,6 +17,7 @@ Rules of thumb for generated code:
 - Plugins (`retry`, `cache`, `dedupe`, ...) and presets are imported from `advanced-client-fetch/all`; everything else from `advanced-client-fetch`.
 - For URLs that come from users or LLMs use `createSafeClient` (server-side) and, on Node.js, `fetchOptions: { dispatcher: new Agent({ connect: { lookup: createSafeLookup() } }) }`.
 - If a request path can come from user input and the client has `baseURL` + credentials, set `allowAbsoluteUrls: false` (absolute and `//host` URLs then become paths below `baseURL`; `../` and encoded dot-segment escapes throw `ValidationError`).
+- `allowedHosts` / `blockedHosts`: `example.com` = host and subdomains, `*.example.com` = subdomains only, `example.com:8443` = one port.
 - `createSafeFetchTool()` checks DNS by default on Node.js / Bun / Deno (opt out: `resolveHost: false`); use `returnErrors: true` in agent loops so failures come back as `{ url, error: { code, message } }`.
 - In tests use `transport: createMockTransport([...])` instead of mocking global `fetch`.
 

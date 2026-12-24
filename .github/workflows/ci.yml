@@ -2,114 +2,72 @@ name: CI
 
 on:
   push:
-    branches: [ main, develop ]
+    branches: [main]
   pull_request:
-    branches: [ main, develop ]
+    branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  test:
-    name: Test (Node ${{ matrix.node-version }})
+  # Types, lint, build, tests, smoke tests, version pins, publint and attw for both packages.
+  verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        # 22 and 24 (maintenance LTS) and 26 (active LTS); 20 is end-of-life but within the
-        # declared engines range, so it stays tested. Node 18 is covered by the runtime smoke job.
-        node-version: [20, 22, 24, 26]
-
+        # The supported Node lines (Dec 2026).
+        node-version: [22, 24, 26]
     steps:
-    - name: Checkout code
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.9 # exact version (no pnpm published minutes ago in CI); bump by hand
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: pnpm
+      # No dependency needs an install script, so none may run.
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: pnpm verify
+      - name: Audit dependencies
+        run: |
+          pnpm audit --prod
+          pnpm audit --audit-level=high
 
-    - name: Setup pnpm
-      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      with:
-        version: 10.34.9 # exact version (no pnpm published minutes ago in CI or release builds); bump by hand
-
-    - name: Setup Node.js ${{ matrix.node-version }}
-      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-      with:
-        node-version: ${{ matrix.node-version }}
-        cache: 'pnpm'
-
-    - name: Install dependencies
-      run: pnpm install --frozen-lockfile
-
-    - name: Lint
-      run: pnpm lint
-
-    - name: Type check
-      run: pnpm typecheck
-
-    - name: Test
-      run: pnpm test
-
-    - name: Build
-      run: pnpm build
-
-    - name: Smoke test dist (ESM/CJS, shared core, browser safety)
-      run: pnpm test:dist
-
-    - name: Type check examples
-      run: pnpm exec tsc -p examples/tsconfig.json
-
-    - name: Package lint (publint, attw)
-      if: matrix.node-version == 24
-      run: |
-        npx --yes publint@0.3.25
-        npx --yes @arethetypeswrong/cli@0.18.6 --pack . --exclude-entrypoints ./llms.txt ./llms-full.txt
-        npx --yes publint@0.3.25 packages/axios-adapter
-        (cd packages/axios-adapter && npx --yes @arethetypeswrong/cli@0.18.6 --pack .)
-
-    - name: Audit (production dependencies)
-      if: matrix.node-version == 24
-      run: pnpm audit --prod
-
-    - name: Pack dry run
-      run: npm pack --dry-run
-
-  node18-runtime:
-    name: Node 18 runtime smoke (built package)
+  # `engines` allows Node 18 and 20, which the toolchain no longer supports: the packages are built
+  # with Node 24, and the smoke scripts (no test runner) run on the old versions.
+  old-node:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [18, 20]
     steps:
-    - name: Checkout code
-      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      with:
-        persist-credentials: false
-
-    - name: Setup pnpm
-      uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      with:
-        version: 10.34.9 # exact version (no pnpm published minutes ago in CI or release builds); bump by hand
-
-    - name: Setup Node.js 24 (build toolchain)
-      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-      with:
-        node-version: 24
-        cache: 'pnpm'
-
-    - name: Install dependencies & build
-      run: pnpm install --frozen-lockfile && pnpm build
-
-    - name: Setup Node.js 18 (runtime under test)
-      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-      with:
-        node-version: 18
-
-    - name: Smoke test dist + runtime on Node 18
-      run: |
-        node --version
-        node scripts/smoke-dist.mjs
-        node scripts/smoke-runtime.mjs
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 10.34.9 # exact version (no pnpm published minutes ago in CI); bump by hand
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --ignore-scripts && pnpm build
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node-version }}
+          package-manager-cache: false
+      - run: |
+          node --version
+          node scripts/smoke-dist.mjs
+          node scripts/smoke-runtime.mjs

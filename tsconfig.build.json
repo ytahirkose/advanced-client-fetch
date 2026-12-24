@@ -1,0 +1,11 @@
+{
+  // Published sources only: every export needs an explicit type, so .d.ts files are generated per
+  // file (fast) and never depend on inference.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "declaration": true,
+    "isolatedDeclarations": true
+  },
+  "include": ["src", "packages/axios-adapter/src"],
+  "exclude": ["**/__tests__/**"]
+}

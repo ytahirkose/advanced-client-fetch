@@ -344,6 +344,16 @@ The axios adapter accepts the same `transport` option:
 Run your existing integration tests against a real server; the adapter returns axios-shaped
 responses and errors (`error.response.status`, `error.code`, `axios.isCancel`).
 
+## ⬆️ Upgrading to 1.10.0 (from 1.9.x)
+
+No API changes.
+
+- Check your `allowedHosts` / `blockedHosts` lists: entries such as `*.example.com` or `example.com:8443` had no effect and now do.
+- `defaultDedupeKeyGenerator()` returns a SHA-256 key (64 hex characters instead of 16). In-memory stores need nothing; entries of a persistent custom store are simply not found any more.
+- `timeout()` and `retry({ totalTimeout })` stop at the headers for a raw `Response` result, as they did for streams. Pass a `signal` to limit the download itself.
+- `response.headers['set-cookie']` contains all cookies, joined with `, `. Use `getSetCookies(headers)` for a list.
+- Axios adapter 1.7.0: `response.headers['set-cookie']` is an array. Size limits and unparsable URLs have the axios codes `ERR_BAD_RESPONSE`, `ERR_BAD_REQUEST` and `ERR_INVALID_URL` instead of `VALIDATION_ERROR`; rejected `3xx` responses are `ERR_BAD_RESPONSE`.
+
 ## ⬆️ Upgrading to 1.9.4 (from 1.9.3)
 
 No API changes.

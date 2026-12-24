@@ -6,7 +6,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-Ready-blue.svg)](https://www.typescriptlang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](https://github.com/ytahirkose/advanced-client-fetch/blob/main/LICENSE)
 
-Axios-compatible adapter powered by `advanced-client-fetch` (~3.9 KB gzipped) with interceptors, transforms, `CancelToken` (constructor and `source()`), `AxiosError` metadata, and optional SSRF/retry plugins across Node.js, Browsers, Edge, Deno, and Bun.
+Axios-compatible adapter powered by `advanced-client-fetch` (~5 KB gzipped) with interceptors, transforms, `CancelToken` (constructor and `source()`), `AxiosError` metadata, and optional SSRF/retry plugins across Node.js, Browsers, Edge, Deno, and Bun.
 
 **[Live Demo →](https://ytahirkose.github.io/advanced-client-fetch/)** · **[Full Guide →](https://github.com/ytahirkose/advanced-client-fetch/blob/main/docs/GUIDE.md)** · **[Core Package →](https://github.com/ytahirkose/advanced-client-fetch/blob/main/README.md)**
 
@@ -55,18 +55,18 @@ Testing without a network: pass `transport: createMockTransport([...])` from `ad
 |---------|---------|-------|
 | `.get / .post / .put / .patch / .delete / .head / .options / .request` | Supported | Plus callable instance `api(config)` / `api(url, config)` and `.create(defaults)`; a child starts from the parent's *current* `defaults`, including changes made after the parent was created (axios behaviour) |
 | `defaults` | Supported | Mutable; applied on every request. `defaults.headers.common` and per-method groups (`get`, `post`, ...) exist up front, so `api.defaults.headers.common['X-App'] = 'web'` works |
-| `.interceptors.request` / `.interceptors.response` | Supported | Axios ordering: request interceptors run in **reverse** insertion order, response interceptors in insertion order; `onRejected` handlers are called and can recover by returning a value |
+| `.interceptors.request` / `.interceptors.response` | Supported | Axios ordering: request interceptors run in **reverse** insertion order, response interceptors in insertion order; `onRejected` handlers are called and can recover by returning a value; `runWhen` is honoured |
 | `baseURL`, `params`, `paramsSerializer`, `validateStatus`, `auth` (basic), `timeout` | Supported | Per request and via `defaults` |
 | `allowAbsoluteUrls` (axios ≥ 1.8) | Supported | `false` keeps every `url` below `baseURL` (use it when `url` can come from user input); protocol-relative `//evil.example/x` becomes a path below `baseURL`, and `../` / encoded dot segments that would escape it reject with `ERR_INVALID_URL` (1.6.0) |
 | `fetchOptions` / `transport` (core options) | Supported | e.g. `fetchOptions: { dispatcher: new ProxyAgent(...) }` for proxies or `createSafeLookup()` DNS pinning |
-| `transformRequest` / `transformResponse` | Supported | `transformResponse` receives the parsed body |
+| `transformRequest` / `transformResponse` | Supported | One function or a list, called with `(data, headers)` / `(data, headers, status)` and the config as `this`. Unlike axios, `transformResponse` receives the parsed body and `defaults.transformRequest` / `transformResponse` start empty |
 | `responseType` | Supported | `json` (lenient: non-JSON bodies stay strings), `text`, `blob`, `arraybuffer`, `stream` |
-| `new CancelToken(executor)` / `CancelToken.source()` / `AbortSignal` / `.isCancel()` | Supported | Backed by native `AbortController`; tokens expose `reason`, `promise`, `throwIfRequested()` and `signal` (since 1.6.0 `source().token` is a token, not a bare `AbortSignal`: pass `token.signal` to native fetch) |
-| Response `headers` | Supported | Plain lower-cased object plus case-insensitive `get()` / `has()` helpers (non-enumerable, so keys and JSON are unchanged) |
-| `AxiosError` / `.isAxiosError()` | Supported | Axios codes `ERR_BAD_REQUEST`, `ERR_BAD_RESPONSE`, `ERR_NETWORK`, `ECONNABORTED`, `ERR_CANCELED`, `ERR_INVALID_URL`; `error.response.data` / `headers` populated |
-| `maxContentLength` / `maxBodyLength` / `maxRedirects: 0` / `withCredentials` | Supported | Enforced by the core client |
-| `onUploadProgress` / `onDownloadProgress` | With plugin | Add `progress()` from `advanced-client-fetch/all` to `plugins` |
-| Request `data` | Supported | Objects are sent as JSON, or as a form with `Content-Type: application/x-www-form-urlencoded` (1.6.2). Differences from axios: `params` arrays are sent as `ids=1&ids=2` (axios: `ids[]=1`) and `params` objects as JSON (axios: `f[a]=1`), see `paramsSerializer`; a string body without `Content-Type` is sent as `text/plain` |
+| `new CancelToken(executor)` / `CancelToken.source()` / `AbortSignal` / `.isCancel()` | Supported | Backed by native `AbortController`; tokens expose `reason`, `promise`, `throwIfRequested()` and `signal`; `signal` and `cancelToken` can be combined, and tokens of axios itself work too (since 1.6.0 `source().token` is a token, not a bare `AbortSignal`: pass `token.signal` to native fetch) |
+| Response `headers` | Supported | Plain lower-cased object, `set-cookie` as an array (1.7.0), plus case-insensitive `get()` / `has()` / `set()` / `delete()` / `getSetCookie()` (non-enumerable, so keys and JSON are unchanged). The config headers in interceptors and `transformRequest` have the same methods |
+| `AxiosError` / `.isAxiosError()` | Supported | Axios codes `ERR_BAD_REQUEST`, `ERR_BAD_RESPONSE`, `ERR_NETWORK`, `ECONNABORTED`, `ERR_CANCELED`, `ERR_INVALID_URL`; `error.response.data` / `headers` / `error.request` populated. Differences from axios: network failures are `ERR_NETWORK` (axios on Node: `ECONNREFUSED`, ...; the original error is `error.cause`), and the error classes have their own names (`AxiosHttpError`, ...) |
+| `maxContentLength` / `maxBodyLength` / `maxRedirects: 0` / `withCredentials` / `timeoutErrorMessage` | Supported | Other `maxRedirects` values have no effect (fetch follows up to 20 redirects); use `createSSRFProtection({ maxRedirects })` in `plugins` for a limit |
+| `onUploadProgress` / `onDownloadProgress` | With plugin | Add `progress()` from `advanced-client-fetch/all` to `plugins`; events have `loaded`, `total`, `progress` and `bytes` |
+| Request `data` | Supported | Objects are sent as JSON, or as a form with `Content-Type: application/x-www-form-urlencoded` (1.6.2) or `multipart/form-data` (1.7.0). Differences from axios: `params` arrays are sent as `ids=1&ids=2` (axios: `ids[]=1`) and `params` objects as JSON (axios: `f[a]=1`), see `paramsSerializer`; a string body without `Content-Type` is sent as `text/plain`; `GET` / `HEAD` with `data` rejects (fetch does not allow it); a `204` has `data: undefined` |
 | `proxy`, `httpAgent`, `httpsAgent`, `socketPath`, `decompress`, `maxRate`, `xsrf*`, `adapter` | Not supported | Accepted for typing only (`@deprecated`); use `fetchOptions.dispatcher`, a custom `transport` or plugins |
 | `plugins` (`createSSRFProtection`, `retry`, `cache`) | Built-in | Compose any `advanced-client-fetch` plugin directly |
 

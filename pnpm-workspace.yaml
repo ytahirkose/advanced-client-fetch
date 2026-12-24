@@ -5,11 +5,6 @@ packages:
 # matching the Dependabot cooldown.
 minimumReleaseAge: 10080
 
-overrides:
-  # GHSA-g7r4-m6w7-qqqr (esbuild serve on Windows, < 0.28.1). tsup 8 still asks for ^0.27; the
-  # build API it uses is unchanged in 0.28. Drop this when moving to tsup 9 (Node >= 22.18).
-  'esbuild@<0.28.1': 0.28.2
-
 # pnpm settings live here, not in .npmrc: pnpm >= 11 (and so Dependabot) no longer reads them from
 # .npmrc, and a different `autoInstallPeers` makes `pnpm install --frozen-lockfile` fail in CI.
 autoInstallPeers: false

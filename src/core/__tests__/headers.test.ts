@@ -1,0 +1,125 @@
+import { describe, expect, it } from "vitest";
+import { parseHttpDate } from "../http-date";
+import {
+  clearStringCache,
+  createClient,
+  getStringCacheStats,
+  internHeaders,
+  internObjectKeys
+} from "../index";
+import { parseRetryAfter } from "../retry-policy";
+
+describe("interned headers", () => {
+  it("never keeps header values (credentials) in the global string cache", () => {
+    clearStringCache();
+    const out = internHeaders(new Headers({ Authorization: "Bearer secret-user-1" }));
+    expect(out.get("authorization")).toBe("Bearer secret-user-1");
+    expect(getStringCacheStats().size).toBe(1);
+  });
+});
+
+describe("Retry-After", () => {
+  it("accepts delay-seconds and RFC 9110 HTTP-dates only", () => {
+    expect(parseRetryAfter("120")).toBe(120000);
+    for (const bad of ["+5", "12.", "abc 1", "x 2030", "tomorrow", "Wed, 21 Oct 2015"]) {
+      expect(parseRetryAfter(bad)).toBe(1000);
+    }
+    const future = new Date(Date.now() + 60_000);
+    const imf = future.toUTCString();
+    expect(parseRetryAfter(imf)).toBeGreaterThan(50_000);
+    const [wd, d, mon, y, t] = imf.split(" ");
+    const days: Record<string, string> = {
+      "Sun,": "Sunday",
+      "Mon,": "Monday",
+      "Tue,": "Tuesday",
+      "Wed,": "Wednesday",
+      "Thu,": "Thursday",
+      "Fri,": "Friday",
+      "Sat,": "Saturday"
+    };
+    expect(parseRetryAfter(`${days[wd!]}, ${d}-${mon}-${y!.slice(2)} ${t} GMT`)).toBeGreaterThan(
+      50_000
+    );
+    expect(
+      parseRetryAfter(`${wd!.slice(0, 3)} ${mon} ${String(Number(d)).padStart(2, " ")} ${t} ${y}`)
+    ).toBeGreaterThan(50_000);
+    expect(parseRetryAfter("Wed, 21 Oct 2015 07:28:00 GMT")).toBe(0);
+  });
+});
+
+describe("HTTP dates", () => {
+  it("accepts lower case, UTC and IMF dates without weekday, like 1.9.0", () => {
+    const future = new Date(Date.now() + 60_000).toUTCString(); // "Wed, 23 Dec 2026 05:15:49 GMT"
+    for (const value of [future.toLowerCase(), future.replace("GMT", "UTC"), future.slice(5)]) {
+      expect(parseRetryAfter(value), value).toBeGreaterThan(50_000);
+      expect(Number.isNaN(parseHttpDate(value)), value).toBe(false);
+    }
+    for (const bad of ["2030", "x 2030", "+5", "1", "Wed, 21 Oct 2099", ""]) {
+      expect(Number.isNaN(parseHttpDate(bad)), bad).toBe(true);
+    }
+    expect(parseHttpDate("Sun Nov  6 08:49:37 1994")).toBe(Date.UTC(1994, 10, 6, 8, 49, 37));
+    expect(parseHttpDate("Sunday, 06-Nov-94 08:49:37 GMT")).toBe(Date.UTC(1994, 10, 6, 8, 49, 37));
+  });
+});
+
+describe("strict parsing", () => {
+  it("rejects impossible dates instead of rolling them over", () => {
+    for (const bad of [
+      "Sun, 31 Feb 2030 00:00:00 GMT",
+      "Thu, 29 Feb 2029 00:00:00 GMT",
+      "Sun, 06 Nov 1994 24:00:00 GMT",
+      "Sun, 06 Nov 1994 08:60:00 GMT",
+      "Sun, 06 Nov 1994 08:49:60 GMT",
+      "Sat, 01 Jan 0000 00:00:00 GMT",
+      "Sun, 06 Xyz 1994 08:49:37 GMT",
+      "Sunday, 31-Apr-94 08:49:37 GMT",
+      "Sun Feb 30 08:49:37 1994",
+      "2030-02-31T00:00:00Z",
+      "2030-01-01T24:00:00Z"
+    ]) {
+      expect(Number.isNaN(parseHttpDate(bad)), bad).toBe(true);
+    }
+    expect(parseHttpDate("Thu, 29 Feb 2024 23:59:59 GMT")).toBe(Date.UTC(2024, 1, 29, 23, 59, 59));
+    expect(parseHttpDate("Sat, 01 Jan 0099 00:00:00 GMT")).toBe(
+      new Date("0099-01-01T00:00:00Z").getTime()
+    );
+  });
+
+  it("RFC 850 two-digit years: more than 50 years ahead means the past century (RFC 9110 §5.6.7)", () => {
+    const year = new Date().getUTCFullYear();
+    const yy = (y: number) => String(y % 100).padStart(2, "0");
+    expect(
+      new Date(parseHttpDate(`Monday, 01-Jan-${yy(year + 10)} 00:00:00 GMT`)).getUTCFullYear()
+    ).toBe(year + 10);
+    expect(
+      new Date(parseHttpDate(`Monday, 01-Jan-${yy(year + 60)} 00:00:00 GMT`)).getUTCFullYear()
+    ).toBe(year - 40);
+  });
+
+  it("normalizeHeaderNames trims, lower-cases, skips empty entries and rejects non-tokens", async () => {
+    const { normalizeHeaderNames } = await import("../headers");
+    const { ConfigurationError } = await import("../errors");
+    expect(normalizeHeaderNames([" X-A ", "x-a", "", "B"], "o")).toEqual(["x-a", "b"]);
+    expect(normalizeHeaderNames("X-One", "o")).toEqual(["x-one"]);
+    for (const bad of [["x a"], ["x:"], ["x\ny"], [1], {}]) {
+      expect(() => normalizeHeaderNames(bad, "o")).toThrow(ConfigurationError);
+      expect(normalizeHeaderNames(bad, "o", true)).toEqual([]);
+    }
+  });
+});
+
+describe("response header record", () => {
+  it("keeps every Set-Cookie value", async () => {
+    const headers = new Headers();
+    headers.append("set-cookie", "a=1");
+    headers.append("set-cookie", "b=2");
+    const client = createClient({ transport: async () => new Response("", { headers }) });
+    expect((await client.get("https://api.test/")).headers["set-cookie"]).toBe("a=1, b=2");
+  });
+
+  it("internObjectKeys copies a __proto__ key without setting the prototype", () => {
+    const copy = internObjectKeys(JSON.parse('{"__proto__":{"polluted":true},"a":1}'));
+    expect((copy as any).polluted).toBeUndefined();
+    expect(Object.getPrototypeOf(copy)).toBe(Object.prototype);
+  });
+});
