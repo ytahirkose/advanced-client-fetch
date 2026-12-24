@@ -344,6 +344,10 @@ The axios adapter accepts the same `transport` option:
 Run your existing integration tests against a real server; the adapter returns axios-shaped
 responses and errors (`error.response.status`, `error.code`, `axios.isCancel`).
 
+## ⬆️ Upgrading to 1.10.2 (from 1.10.1)
+
+Documentation-only release; no API changes.
+
 ## ⬆️ Upgrading to 1.10.1 (from 1.10.0)
 
 No breaking API changes.

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Repository guide for coding agents working in `advanced-client-fetch` (v1.10.1).
+Repository guide for coding agents working in `advanced-client-fetch` (v1.10.2).
 
 ## Architecture
 

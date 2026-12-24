@@ -1,4 +1,4 @@
-# advanced-client-fetch (v1.10.1)
+# advanced-client-fetch (v1.10.2)
 
 > SSRF-hardened universal HTTP client for AI agents, webhooks, and modern apps. Zero runtime dependencies. Node 18+ (Node 18 is EOL; covered by a runtime smoke test in CI), Browsers, Edge, Deno, and Bun.
 

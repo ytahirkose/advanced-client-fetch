@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [1.10.2] - 2026-12-25
+
+Released together with `advanced-client-fetch-axios-adapter` 1.7.2.
+
+### Documentation
+- Streamlined root `README.md` and `packages/axios-adapter/README.md` for concise scannability.
+
 ## [1.10.1] - 2026-12-25
 
 Released together with `advanced-client-fetch-axios-adapter` 1.7.1.
