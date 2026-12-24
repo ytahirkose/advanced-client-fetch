@@ -510,6 +510,8 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
     const selecting = selectingTuple(ctx.req.headers);
     const key = `${method}|${await keyGenerator(ctx.req)}${credentials ? `|cred:${credentialDigest(credentials)}` : ''}${selecting ? `|sel:${selecting}` : ''}`;
     const directives = requestDirectives(ctx.req);
+    // A `no-cache` / `no-store` request must not join a call that an inner cache may answer
+    const pendingKey = directives.noCache ? `${key}|no-cache` : key;
     const canUseCompletedCache =
       maxAge > 0 && SAFE_METHODS.includes(method as HttpMethod) && !selecting && !directives.noStore;
 
@@ -536,7 +538,7 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
       // Never start (or join) a network call for a caller that has already given up
       throw abortErrorFrom(callerSignal);
     }
-    const found = pendingRequests.get(key);
+    const found = pendingRequests.get(pendingKey);
     const existing = found && !found.controller.signal.aborted ? found : undefined;
     if (existing && existing.credentials !== credentials) {
       // Same key, different credentials (a collision): never join, never take over the entry
@@ -565,7 +567,7 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
     const shared: SharedRequest = {
       promise: undefined as unknown as Promise<Response>,
       timestamp: Date.now(),
-      key,
+      key: pendingKey,
       controller: new AbortController(),
       waiting: new Set(),
       credentials,
@@ -605,14 +607,14 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
         }
         return res;
       } finally {
-        if (pendingRequests.get(key) === shared) {
-          pendingRequests.delete(key);
+        if (pendingRequests.get(pendingKey) === shared) {
+          pendingRequests.delete(pendingKey);
           updatePending();
         }
       }
     })();
 
-    pendingRequests.set(key, shared);
+    pendingRequests.set(pendingKey, shared);
     updatePending();
 
     shared.promise.then(

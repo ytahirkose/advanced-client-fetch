@@ -206,6 +206,21 @@ describe('dedupe: request Cache-Control and failures while sharing', () => {
     expect([await text(), await text(), await text({ 'cache-control': 'no-cache' }), await text()]).toEqual(['1', '1', '2', '2']);
   });
 
+  it('no-cache does not join a concurrent request that an inner cache answers', async () => {
+    let calls = 0;
+    const c = createClient({
+      transport: async () => {
+        await tick(5);
+        return new Response(`r${++calls}`, { headers: { 'cache-control': 'max-age=60' } });
+      },
+      plugins: [dedupe(), cache()]
+    });
+    const get = async (headers = {}) => (await c.get(URL_, { headers, responseType: 'text' })).data;
+    await get();
+    await tick();
+    expect(await Promise.all([get(), get({ 'cache-control': 'no-cache' }), get({ 'cache-control': 'no-cache' })])).toEqual(['r1', 'r2', 'r2']);
+  });
+
   it('a body consumed further in rejects every caller instead of hanging', async () => {
     const mw = dedupe();
     const next = async () => {
