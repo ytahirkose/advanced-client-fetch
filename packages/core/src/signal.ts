@@ -5,6 +5,13 @@
 import type { AbortSignal } from './types';
 import { TimeoutError } from './errors';
 
+/** Longest delay `setTimeout` supports (about 24.8 days); a larger one would fire at once. */
+const MAX_TIMER_DELAY = 2 ** 31 - 1;
+
+function toTimerDelay(ms: number): number {
+  return Math.min(ms, MAX_TIMER_DELAY);
+}
+
 /**
  * Combine multiple abort signals into one and get a `cleanup()` that detaches every listener that
  * was added to the source signals. Always call `cleanup()` once the combined signal is no longer
@@ -90,14 +97,14 @@ export function combineTimeoutAndSignal(
   /** Stop the timeout timer only, keeping the link to the caller's signal (used for streamed bodies). */
   clearTimer?: () => void;
 } {
-  if (!timeout || timeout <= 0) {
+  if (!timeout || timeout <= 0 || timeout === Infinity) {
     return { signal: signal || new AbortController().signal, cleanup: undefined };
   }
 
   const controller = new AbortController();
   const timeoutId = setTimeout(
     () => controller.abort(new TimeoutError(timeout, controller.signal)),
-    timeout
+    toTimerDelay(timeout)
   );
   if (typeof (timeoutId as any).unref === 'function') {
     (timeoutId as any).unref();
@@ -134,9 +141,10 @@ export function combineTimeoutAndSignal(
  */
 export function createTimeoutSignal(timeout: number): AbortSignal {
   const controller = new AbortController();
+  if (timeout === Infinity) return controller.signal;
   const id = setTimeout(
     () => controller.abort(new TimeoutError(timeout, controller.signal)),
-    timeout
+    toTimerDelay(timeout)
   );
   if (typeof (id as any).unref === 'function') {
     (id as any).unref();
@@ -156,7 +164,8 @@ export function isAborted(signal?: AbortSignal): boolean {
  */
 export function createDelayedSignal(delay: number): AbortSignal {
   const controller = new AbortController();
-  const id = setTimeout(() => controller.abort(), delay);
+  if (delay === Infinity) return controller.signal;
+  const id = setTimeout(() => controller.abort(), toTimerDelay(delay));
   if (typeof (id as any).unref === 'function') {
     (id as any).unref();
   }

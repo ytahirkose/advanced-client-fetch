@@ -510,8 +510,9 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
     const selecting = selectingTuple(ctx.req.headers);
     const key = `${method}|${await keyGenerator(ctx.req)}${credentials ? `|cred:${credentialDigest(credentials)}` : ''}${selecting ? `|sel:${selecting}` : ''}`;
     const directives = requestDirectives(ctx.req);
-    // A `no-cache` / `no-store` request must not join a call that an inner cache may answer
-    const pendingKey = directives.noCache ? `${key}|no-cache` : key;
+    // A `no-cache` / `no-store` / `cache: false` request must not join a call that an inner cache
+    // may answer
+    const pendingKey = directives.noCache || ctx.meta?.cache === false ? `${key}|no-cache` : key;
     const canUseCompletedCache =
       maxAge > 0 && SAFE_METHODS.includes(method as HttpMethod) && !selecting && !directives.noStore;
 

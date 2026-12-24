@@ -344,6 +344,14 @@ The axios adapter accepts the same `transport` option:
 Run your existing integration tests against a real server; the adapter returns axios-shaped
 responses and errors (`error.response.status`, `error.code`, `axios.isCancel`).
 
+## ⬆️ Upgrading to 1.9.4 (from 1.9.3)
+
+No API changes.
+
+- `query` values that are dates are sent as ISO 8601 and plain objects as JSON, as documented. Pass strings, or your own `querySerializer`, if a server relied on the previous text (`Thu Jan 01 1970 …`, `[object Object]`).
+- `circuitBreaker()` ignores requests that the caller aborted; timeouts still count as failures.
+- Axios adapter 1.6.2: `null` / `false` / `undefined` header values remove the default header, options set to `undefined` keep the default, `params: null` drops the default `params`, and objects with `Content-Type: application/x-www-form-urlencoded` are sent as a form.
+
 ## ⬆️ Upgrading to 1.9.3 (from 1.9.2)
 
 No API changes.

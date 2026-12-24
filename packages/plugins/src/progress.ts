@@ -3,6 +3,7 @@
  */
 
 import {
+  copyResponseMeta,
   getRequestSize,
   registerRequestBody,
   getRegisteredRequestBody,
@@ -130,6 +131,7 @@ export function progress(options: ProgressPluginOptions = {}): Middleware {
         statusText: res.statusText,
         headers: res.headers
       });
+      copyResponseMeta(updatedRes, res);
       ctx.res = updatedRes;
       ctx.response = updatedRes;
     }

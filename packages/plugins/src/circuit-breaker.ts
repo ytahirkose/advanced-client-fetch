@@ -2,7 +2,7 @@
  * Circuit breaker plugin for Advanced Client Fetch
  */
 
-import { CircuitBreakerError, type Middleware } from '@advanced-client-fetch/core';
+import { BaseAbortError, CircuitBreakerError, type Middleware } from '@advanced-client-fetch/core';
 
 export interface CircuitBreakerEntry {
   state: 'closed' | 'open' | 'half-open';
@@ -37,6 +37,13 @@ export interface CircuitBreakerPluginOptions {
   storage?: Map<string, CircuitBreakerEntry>;
   /** Enable circuit breaker */
   enabled?: boolean;
+}
+
+/** The caller cancelled the request (`signal`), as opposed to a timeout or an upstream failure. */
+function isCallerAbort(error: any, signal: AbortSignal | undefined): boolean {
+  const isTimeout = (e: any): boolean => e?.name === 'TimeoutError' || e?.reason === 'timeout';
+  if (isTimeout(error) || (signal?.aborted && isTimeout(signal.reason))) return false;
+  return error?.name === 'AbortError' || BaseAbortError.isAbortError(error) || (signal?.aborted === true && error === signal.reason);
 }
 
 const defaultIsFailure = (response: Response): boolean => response.status >= 500;
@@ -200,7 +207,16 @@ export function circuitBreaker(options: CircuitBreakerPluginOptions): Middleware
         if (info.failureTimestamps.length === 0) storage.delete(key);
       }
     } catch (error) {
-      recordFailure(info, key, Date.now(), isProbe);
+      if (isCallerAbort(error, ctx.signal)) {
+        // Says nothing about the upstream: free the probe slot so that the next request can probe
+        const stored = storage.get(key);
+        if (isProbe && stored?.state === 'half-open') {
+          stored.halfOpenAttempts = Math.max(0, stored.halfOpenAttempts - 1);
+          storage.set(key, stored);
+        }
+      } else {
+        recordFailure(info, key, Date.now(), isProbe);
+      }
       throw error;
     }
   };

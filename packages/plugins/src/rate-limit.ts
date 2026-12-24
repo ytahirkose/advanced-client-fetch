@@ -60,6 +60,17 @@ export function rateLimit(options: RateLimitPluginOptions): Middleware {
   const fixedStorage = new Map<string, { count: number; resetTime: number }>();
   const slidingStorage = new Map<string, number[]>();
 
+  // Expired keys are dropped when the map outgrows `maxEntries`, and again only after it doubled:
+  // with many live keys a sweep on every request would make each request scan all of them.
+  let sweepAbove = maxEntries;
+  const sweep = <V>(storage: Map<string, V>, isExpired: (value: V) => boolean): void => {
+    if (storage.size <= sweepAbove) return;
+    for (const [entryKey, value] of storage) {
+      if (isExpired(value)) storage.delete(entryKey);
+    }
+    sweepAbove = Math.max(maxEntries, storage.size * 2);
+  };
+
   const reject = (req: Request, key: string, retryAfter: number): never => {
     onLimitReached?.(key, requests);
     throw new RateLimitError(
@@ -77,13 +88,7 @@ export function rateLimit(options: RateLimitPluginOptions): Middleware {
     const now = Date.now();
 
     if (algorithm === 'sliding-window') {
-      if (slidingStorage.size > maxEntries) {
-        for (const [entryKey, ts] of slidingStorage.entries()) {
-          if (ts.length === 0 || now - ts[ts.length - 1] >= window) {
-            slidingStorage.delete(entryKey);
-          }
-        }
-      }
+      sweep(slidingStorage, (ts) => ts.length === 0 || now - ts[ts.length - 1] >= window);
 
       const timestamps = (slidingStorage.get(key) ?? []).filter((t) => now - t < window);
       if (timestamps.length >= requests) {
@@ -96,13 +101,7 @@ export function rateLimit(options: RateLimitPluginOptions): Middleware {
       return;
     }
 
-    if (fixedStorage.size > maxEntries) {
-      for (const [entryKey, entry] of fixedStorage.entries()) {
-        if (now >= entry.resetTime) {
-          fixedStorage.delete(entryKey);
-        }
-      }
-    }
+    sweep(fixedStorage, (entry) => now >= entry.resetTime);
 
     let info = fixedStorage.get(key);
 

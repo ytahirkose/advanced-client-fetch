@@ -15,11 +15,13 @@ import { createClient } from './client';
 import { SecurityError, RateLimitError } from './errors';
 import {
   cloneRequest,
+  copyResponseMeta,
   getRegisteredRequestBody,
   getRequestSize,
   isReadableStream,
   normalizeHeaderNames,
-  registerRequestBody
+  registerRequestBody,
+  RETURN_REDIRECT_RESPONSE
 } from './utils';
 
 export type { SecurityOptions, SecurityViolation, SafeClientOptions };
@@ -485,7 +487,8 @@ export function createSSRFProtection(options: SecurityOptions = {}): Middleware 
 
     await assertUrlAllowed(initialUrl, options, false);
 
-    if (!validateRedirects) {
+    // The caller passed `maxRedirects: 0` to the client or the request and wants the 3xx itself. With `maxRedirects: 0` in these options a redirect stays a violation.
+    if (!validateRedirects || (ctx.meta?.[RETURN_REDIRECT_RESPONSE as any] === true && maxRedirects > 0)) {
       await next();
       return;
     }
@@ -680,6 +683,8 @@ function limitResponseBody(
   options: SecurityOptions,
   url: string
 ): Response {
+  // HEAD / 204 / 304: Content-Length describes a body that is not sent
+  if (res.body === null) return res;
   const contentLength = res.headers.get('content-length');
   if (contentLength) {
     const parsed = parseInt(contentLength, 10);
@@ -692,8 +697,8 @@ function limitResponseBody(
       });
     }
   }
-  if (!res.body) return res;
 
+  if (!res.body) return res; // fetch implementations without body streams
   let total = 0;
   const limiter = new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
@@ -712,11 +717,14 @@ function limitResponseBody(
     }
   });
 
-  return new Response(res.body.pipeThrough(limiter), {
-    status: res.status,
-    statusText: res.statusText,
-    headers: res.headers
-  });
+  return copyResponseMeta(
+    new Response(res.body.pipeThrough(limiter), {
+      status: res.status,
+      statusText: res.statusText,
+      headers: res.headers
+    }),
+    res
+  );
 }
 
 /**

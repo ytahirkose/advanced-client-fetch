@@ -2,6 +2,30 @@
 
 ## [Unreleased]
 
+## [1.9.4] - 2026-12-24
+
+Released together with `advanced-client-fetch-axios-adapter` 1.6.2. All fixes concern behaviour older than 1.9.3.
+
+### Axios adapter 1.6.2: Security & Bug Fixes
+- **A default header could not be removed for one request.** `api.get(url, { headers: { Authorization: null } })` (also `false` / `undefined`) still sent the default `Authorization`. The header is now left out, as in axios; `create({ headers })` too.
+- **Options that are explicitly `undefined` replaced the defaults.** `allowAbsoluteUrls: undefined` switched off `allowAbsoluteUrls: false` and sent the credentials to the absolute URL; `timeout`, `maxContentLength`, `auth` and `baseURL` were lost the same way. They now keep the default (`validateStatus: undefined` still means "accept every status").
+- An object sent with `Content-Type: application/x-www-form-urlencoded` is encoded as a form (`a=1&list[]=2&b[c]=3`) instead of JSON text.
+- `params: null` drops the default `params`.
+
+### Bug Fixes
+- **`parseSSEStream()` / `parseNDJSONStream()` with a `signal` kept every chunk in memory until the stream ended.**
+- **`circuitBreaker()` counted requests cancelled by the caller as failures**, so a search-as-you-type field could open the circuit of a healthy service. Timeouts still count. A cancelled half-open probe no longer reopens the circuit.
+- `query` values: dates are sent as ISO 8601 and plain objects as JSON, as documented, instead of `Thu Jan 01 1970 …` / `[object Object]`.
+- `HEAD` requests no longer fail with `maxContentLength` / `maxResponseSize` because of the size the server declares for the `GET` body.
+- `createSafeClient()` and `createSSRFProtection()` honour `maxRedirects: 0` of the request (or of `createClient()`): the 3xx is not followed. It is an error as usual, unless `validateStatus` accepts it.
+- `timeout: Infinity` and timeouts above about 24.8 days no longer abort at once.
+- `retry({ retries: undefined })` uses the default instead of sending no request.
+- `dedupe()` outside `cache()`: a `cache: false` request no longer joins a request that the cache answers.
+- `Response.url` / `redirected` survive `progress()`, `maxResponseSize` and `maxContentLength`. `xsrf()` keeps the request body known to `dedupeWithBody()`.
+
+### Performance
+- `rateLimit()` no longer scans all keys on every request when more than `maxEntries` keys are active.
+
 ## [1.9.3] - 2026-12-24
 
 Fixes from a last independent review. All of these are older than 1.9.2 unless noted. Upgrade if you use `dedupe()`, which the presets (`createNodeClient()`, …) enable by default.

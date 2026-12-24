@@ -214,6 +214,7 @@ requests get a `404` (or `fallback`).
 | 1.9.1: `MemoryCookieJar` matches `__Secure-`/`__Host-` case-insensitively; an `http:` response cannot overwrite a `Secure` cookie | — (RFC 6265bis) |
 | 1.9.2: `dedupe({ maxAge })` reuses only what `cache()` would (no `Set-Cookie`, `no-store`, `private`, `no-cache`, `Vary: *`); concurrent `GET`/`HEAD`/`OPTIONS` `dedupe()` callers never share a `Set-Cookie` response (followers send their own request; unsafe methods are never sent twice) | — (security fix) |
 | 1.9.3: `dedupe()` keeps requests with different `Range` / conditional headers apart, and never hands a response to a caller with other values of the headers in its `Vary` | — (security fix) |
+| 1.9.4: `query` dates are sent as ISO 8601 and plain objects as JSON; `circuitBreaker()` does not count requests aborted by the caller | pass strings / a custom `querySerializer` |
 
 See the [Changelog](https://github.com/ytahirkose/advanced-client-fetch/blob/main/CHANGELOG.md) for every fix.
 

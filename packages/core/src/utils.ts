@@ -179,6 +179,11 @@ export function buildURL(
 function serializeQueryValue(value: unknown): string {
   if (value instanceof Date) return Number.isNaN(value.getTime()) ? '' : value.toISOString();
   if (value !== null && typeof value === 'object') {
+    // URL, URLSearchParams, Decimal, ObjectId, moment, … have a text form of their own
+    if (!Array.isArray(value) && typeof value.toString === 'function') {
+      const text = String(value);
+      if (!text.startsWith('[object ')) return text;
+    }
     try {
       return JSON.stringify(value);
     } catch {
@@ -1177,6 +1182,13 @@ export function hashKey(
  * @internal
  */
 export const CLIENT_SENSITIVE_HEADERS: unique symbol = Symbol.for('advanced-client-fetch.clientSensitiveHeaders') as any;
+
+/**
+ * `ctx.meta` key set by the client when the caller passed `maxRedirects: 0`. `redirect: 'manual'` on
+ * the request does not tell: an outer `createSSRFProtection()` sets it while it follows redirects.
+ * @internal
+ */
+export const RETURN_REDIRECT_RESPONSE: unique symbol = Symbol.for('advanced-client-fetch.returnRedirectResponse') as any;
 
 /** RFC 9110 §5.6.2 token, lower-case (header names are compared lower-case) */
 const HEADER_NAME_TOKEN = /^[!#$%&'*+.^_`|~0-9a-z-]+$/;

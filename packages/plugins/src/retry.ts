@@ -88,6 +88,11 @@ function computeDelay(attempt: number, config: ResolvedRetryConfig, response?: R
   );
 }
 
+/** `{ retries: undefined }` means "not set": it must not replace the default. */
+function definedOnly<T extends object>(options: T): Partial<T> {
+  return Object.fromEntries(Object.entries(options).filter(([, value]) => value !== undefined)) as Partial<T>;
+}
+
 function resolvePerRequestConfig(
   ctx: Context,
   base: ResolvedRetryConfig
@@ -95,7 +100,7 @@ function resolvePerRequestConfig(
   const override = ctx.meta?.retry;
   if (override === false) return false;
   if (override && typeof override === 'object') {
-    return { ...base, ...override } as ResolvedRetryConfig;
+    return { ...base, ...definedOnly(override) } as ResolvedRetryConfig;
   }
   return base;
 }
@@ -108,7 +113,7 @@ function resolvePerRequestConfig(
  * (`RequestOptions.retry`): `false` disables retries, an object overrides options.
  */
 export function retry(options: RetryPluginOptions = {}): Middleware {
-  const baseConfig = { ...DEFAULT_OPTIONS, ...options } as ResolvedRetryConfig;
+  const baseConfig = { ...DEFAULT_OPTIONS, ...definedOnly(options) } as ResolvedRetryConfig;
 
   if (!baseConfig.enabled) {
     return async (_ctx, next) => next();

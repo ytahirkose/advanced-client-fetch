@@ -66,6 +66,7 @@ Testing without a network: pass `transport: createMockTransport([...])` from `ad
 | `AxiosError` / `.isAxiosError()` | Supported | Axios codes `ERR_BAD_REQUEST`, `ERR_BAD_RESPONSE`, `ERR_NETWORK`, `ECONNABORTED`, `ERR_CANCELED`, `ERR_INVALID_URL`; `error.response.data` / `headers` populated |
 | `maxContentLength` / `maxBodyLength` / `maxRedirects: 0` / `withCredentials` | Supported | Enforced by the core client |
 | `onUploadProgress` / `onDownloadProgress` | With plugin | Add `progress()` from `advanced-client-fetch/all` to `plugins` |
+| Request `data` | Supported | Objects are sent as JSON, or as a form with `Content-Type: application/x-www-form-urlencoded` (1.6.2). Differences from axios: `params` arrays are sent as `ids=1&ids=2` (axios: `ids[]=1`) and `params` objects as JSON (axios: `f[a]=1`), see `paramsSerializer`; a string body without `Content-Type` is sent as `text/plain` |
 | `proxy`, `httpAgent`, `httpsAgent`, `socketPath`, `decompress`, `maxRate`, `xsrf*`, `adapter` | Not supported | Accepted for typing only (`@deprecated`); use `fetchOptions.dispatcher`, a custom `transport` or plugins |
 | `plugins` (`createSSRFProtection`, `retry`, `cache`) | Built-in | Compose any `advanced-client-fetch` plugin directly |
 

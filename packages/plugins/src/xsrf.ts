@@ -7,7 +7,7 @@
  * the server's job.
  */
 
-import type { Middleware, Context, HttpMethod } from '@advanced-client-fetch/core';
+import { cloneRequest, type Middleware, type Context, type HttpMethod } from '@advanced-client-fetch/core';
 
 export interface XSRFPluginOptions {
   /** XSRF cookie name (default: 'XSRF-TOKEN'; per-request override: `RequestOptions.xsrfCookieName`) */
@@ -114,7 +114,7 @@ export function xsrf(options: XSRFPluginOptions = {}): Middleware {
     if (token) {
       const headers = new Headers(req.headers);
       headers.set(effectiveHeaderName, token);
-      const updatedReq = new Request(req, { headers });
+      const updatedReq = cloneRequest(req, { headers });
       ctx.req = updatedReq;
       ctx.request = updatedReq;
     }

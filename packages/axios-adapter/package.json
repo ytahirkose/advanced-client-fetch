@@ -1,6 +1,6 @@
 {
   "name": "advanced-client-fetch-axios-adapter",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "description": "🔄 Axios-compatible adapter for Advanced Client Fetch. Drop-in replacement for Axios with modern fetch-based architecture.",
   "type": "module",
   "private": false,

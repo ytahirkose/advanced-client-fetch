@@ -74,7 +74,10 @@ interface InterceptorEntry<V> {
 const METHOD_HEADER_KEYS = ['common', 'get', 'post', 'put', 'patch', 'delete', 'head', 'options'];
 const FORBIDDEN_HEADER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-function setHeaderCaseInsensitive(target: Record<string, string>, key: string, value: string): void {
+/** `null`, `false` and `undefined` remove a header set by the defaults (axios behaviour). */
+const isRemovedHeader = (value: unknown): boolean => value === undefined || value === null || value === false;
+
+function setHeaderCaseInsensitive(target: Record<string, any>, key: string, value: string | null): void {
   const lower = key.toLowerCase();
   if (FORBIDDEN_HEADER_KEYS.has(lower)) return;
   for (const existing of Object.keys(target)) {
@@ -107,8 +110,9 @@ function mergeRawHeaders(
       if (METHOD_HEADER_KEYS.includes(lower) && value && typeof value === 'object') {
         const prev = out[lower] && typeof out[lower] === 'object' ? out[lower] : {};
         out[lower] = mergeRawHeaders(prev, value as Record<string, any>);
-      } else if (value !== undefined && value !== null && value !== false) {
-        setHeaderCaseInsensitive(out, key, String(value));
+      } else {
+        // `null` is kept: it also removes the header from `common` / method groups when sending
+        setHeaderCaseInsensitive(out, key, isRemovedHeader(value) ? null : String(value));
       }
     }
   };
@@ -197,9 +201,9 @@ function withHeaderGroups(headers: Record<string, any>): Record<string, any> {
   return headers;
 }
 
-/** Flatten axios-style headers ({ common, get, post, ...flat }) for one method */
-function flattenHeaders(headers: any, method: string): Record<string, string> {
-  const result: Record<string, string> = {};
+/** Flatten axios-style headers ({ common, get, post, ...flat }) for one method; `null` = removed */
+function flattenHeaders(headers: any, method: string): Record<string, string | null> {
+  const result: Record<string, string | null> = {};
   if (!headers) return result;
   if (typeof Headers !== 'undefined' && headers instanceof Headers) {
     headers.forEach((value, key) => {
@@ -212,14 +216,31 @@ function flattenHeaders(headers: any, method: string): Record<string, string> {
     for (const [key, value] of Object.entries(source)) {
       const lower = key.toLowerCase();
       if (FORBIDDEN_HEADER_KEYS.has(lower) || METHOD_HEADER_KEYS.includes(lower)) continue;
-      if (value === undefined || value === null || value === false) continue;
-      setHeaderCaseInsensitive(result, key, String(value));
+      setHeaderCaseInsensitive(result, key, isRemovedHeader(value) ? null : String(value));
     }
   };
   assign(headers.common);
   assign(headers[method.toLowerCase()]);
   assign(headers);
   return result;
+}
+
+function withoutRemoved(headers: Record<string, string | null>): Record<string, string> {
+  for (const key of Object.keys(headers)) {
+    if (headers[key] === null) delete headers[key];
+  }
+  return headers as Record<string, string>;
+}
+
+/**
+ * `{ timeout: undefined }` means "not set" and must not replace a default (axios behaviour), least
+ * of all `allowAbsoluteUrls: false` or a size limit. Only `validateStatus: undefined` has a meaning
+ * of its own: accept every status.
+ */
+function definedConfig<T extends object>(config: T): T {
+  return Object.fromEntries(
+    Object.entries(config).filter(([key, value]) => value !== undefined || key === 'validateStatus')
+  ) as T;
 }
 
 function mergeConfig(defaults: AxiosRequestConfig, config: AxiosRequestConfig): AxiosRequestConfig {
@@ -231,11 +252,11 @@ function mergeConfig(defaults: AxiosRequestConfig, config: AxiosRequestConfig): 
   }
   return {
     ...defaults,
-    ...config,
+    ...definedConfig(config),
     method,
-    headers,
+    headers: withoutRemoved(headers),
     params:
-      defaults.params || config.params ? { ...defaults.params, ...config.params } : undefined
+      config.params !== null && (defaults.params || config.params) ? { ...defaults.params, ...config.params } : undefined
   };
 }
 
@@ -371,6 +392,34 @@ function encodeBasicAuth(username: string, password: string): string {
   return `Basic ${btoa(bin)}`;
 }
 
+/** Plain object with `Content-Type: application/x-www-form-urlencoded`: `a=1&b[c]=2&list[]=3` like axios. */
+function encodeFormBody(body: unknown, headers: Record<string, any>): unknown {
+  if (body === null || typeof body !== 'object') return body;
+  const proto = Object.getPrototypeOf(body);
+  if (!Array.isArray(body) && proto !== Object.prototype && proto !== null) return body;
+  const typeKey = Object.keys(headers).find((key) => key.toLowerCase() === 'content-type');
+  if (!typeKey || !/^\s*application\/x-www-form-urlencoded\b/i.test(String(headers[typeKey]))) return body;
+
+  const out = new URLSearchParams();
+  const ancestors = new Set<unknown>();
+  const append = (path: string, value: any): void => {
+    if (value === undefined || value === null) return;
+    if (value instanceof Date) out.append(path, value.toISOString());
+    else if (typeof value !== 'object') out.append(path, String(value));
+    else {
+      if (ancestors.has(value)) throw new TypeError(`Circular reference detected in ${path}`);
+      ancestors.add(value);
+      const flat = Array.isArray(value) && !value.some((v) => v !== null && typeof v === 'object');
+      for (const [key, v] of Object.entries(value)) {
+        append(path ? `${path}[${flat ? '' : key}]` : key, v);
+      }
+      ancestors.delete(value);
+    }
+  };
+  append('', body);
+  return out.toString();
+}
+
 function mapResponseType(responseType: AxiosRequestConfig['responseType']): ResponseType {
   switch (responseType) {
     case 'arraybuffer':
@@ -465,7 +514,7 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
 
   async function dispatchRequest(config: AxiosRequestConfig): Promise<AxiosResponse> {
     const method = (config.method || 'get').toUpperCase();
-    const requestHeaders = flattenHeaders(config.headers, method);
+    const requestHeaders = withoutRemoved(flattenHeaders(config.headers, method));
 
     if (config.auth) {
       setHeaderCaseInsensitive(
@@ -484,7 +533,7 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
       url: buildFullURL(config),
       method: method as any,
       headers: requestHeaders,
-      body: body as any,
+      body: encodeFormBody(body, requestHeaders) as any,
       timeout: config.timeout,
       signal: resolveSignal(config),
       responseType: mapResponseType(config.responseType),
@@ -658,7 +707,7 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
         ...(current.auth ? { auth: current.auth } : {}),
         ...(current.maxContentLength !== undefined ? { maxContentLength: current.maxContentLength } : {}),
         ...(current.maxBodyLength !== undefined ? { maxBodyLength: current.maxBodyLength } : {}),
-        ...config,
+        ...(config ? definedConfig(config) : {}),
         headers: mergeRawHeaders(current.headers, config?.headers),
         ...(mergedParams ? { params: mergedParams } : {})
       } as AxiosAdapterOptions);

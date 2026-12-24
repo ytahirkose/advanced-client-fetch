@@ -141,33 +141,50 @@ function parseField(line: string): [string, string] {
   return [field, value];
 }
 
-function createAbortWatcher(
+/**
+ * `reader.read()` that rejects as soon as `signal` aborts. Only the read in progress is linked to
+ * the signal: racing every read against one long-lived promise would keep every chunk of the
+ * stream in memory until it ends.
+ */
+function createAbortableReader(
   reader: ReadableStreamDefaultReader<Uint8Array>,
   signal?: AbortSignal
-): { abortPromise?: Promise<never>; cleanup: () => void } {
+): { read: () => Promise<ReadableStreamReadResult<Uint8Array>>; cleanup: () => void } {
   if (!signal) {
-    return { cleanup: () => {} };
+    return { read: () => reader.read(), cleanup: () => {} };
   }
-  let onAbort: (() => void) | undefined;
-  const abortPromise = new Promise<never>((_, reject) => {
-    onAbort = () => {
-      const err = createStreamAbortError(signal);
-      // Reject before cancelling so the abort error deterministically wins Promise.race
-      // over reader.read() resolving with { done: true } on cancellation.
-      reject(err);
-      reader.cancel(err).catch(() => {});
-    };
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
-  abortPromise.catch(() => {});
+  let abortError: Error | undefined;
+  let rejectRead: ((error: Error) => void) | undefined;
+  const onAbort = () => {
+    const err = createStreamAbortError(signal);
+    abortError = err;
+    // Reject before cancelling so the abort error deterministically wins over reader.read()
+    // resolving with { done: true } on cancellation.
+    rejectRead?.(err);
+    rejectRead = undefined;
+    reader.cancel(err).catch(() => {});
+  };
+  signal.addEventListener('abort', onAbort, { once: true });
   return {
-    abortPromise,
-    cleanup: () => {
-      if (onAbort) {
-        signal.removeEventListener('abort', onAbort);
-        onAbort = undefined;
-      }
-    }
+    read: () =>
+      new Promise((resolve, reject) => {
+        if (abortError) {
+          reject(abortError);
+          return;
+        }
+        rejectRead = reject;
+        reader.read().then(
+          (result) => {
+            rejectRead = undefined;
+            resolve(result);
+          },
+          (error) => {
+            rejectRead = undefined;
+            reject(error);
+          }
+        );
+      }),
+    cleanup: () => signal.removeEventListener('abort', onAbort)
   };
 }
 
@@ -197,7 +214,7 @@ export async function* parseSSEStream(
   }
 
   const reader = stream.getReader();
-  const watcher = createAbortWatcher(reader, signal);
+  const abortable = createAbortableReader(reader, signal);
   const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 
   let finished = false;
@@ -313,11 +330,7 @@ export async function* parseSSEStream(
 
   try {
     for (;;) {
-      const readPromise = reader.read();
-      readPromise.catch(() => {});
-      const { done, value } = watcher.abortPromise
-        ? await Promise.race([readPromise, watcher.abortPromise])
-        : await readPromise;
+      const { done, value } = await abortable.read();
 
       if (done) {
         finished = true;
@@ -395,7 +408,7 @@ export async function* parseSSEStream(
       }
     }
   } finally {
-    watcher.cleanup();
+    abortable.cleanup();
     if (!finished) {
       await reader.cancel().catch(() => {});
     }
@@ -432,7 +445,7 @@ export async function* parseNDJSONStream<T = unknown>(
   }
 
   const reader = stream.getReader();
-  const watcher = createAbortWatcher(reader, signal);
+  const abortable = createAbortableReader(reader, signal);
   const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
 
   let finished = false;
@@ -487,11 +500,7 @@ export async function* parseNDJSONStream<T = unknown>(
 
   try {
     for (;;) {
-      const readPromise = reader.read();
-      readPromise.catch(() => {});
-      const { done, value } = watcher.abortPromise
-        ? await Promise.race([readPromise, watcher.abortPromise])
-        : await readPromise;
+      const { done, value } = await abortable.read();
 
       if (done) {
         finished = true;
@@ -563,7 +572,7 @@ export async function* parseNDJSONStream<T = unknown>(
       }
     }
   } finally {
-    watcher.cleanup();
+    abortable.cleanup();
     if (!finished) {
       await reader.cancel().catch(() => {});
     }

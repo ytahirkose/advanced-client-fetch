@@ -32,7 +32,8 @@ import {
   registerRequestBody,
   cloneRequest,
   normalizeHeaderNames,
-  CLIENT_SENSITIVE_HEADERS
+  CLIENT_SENSITIVE_HEADERS,
+  RETURN_REDIRECT_RESPONSE
 } from './utils';
 import { combineTimeoutAndSignal } from './signal';
 import {
@@ -61,7 +62,7 @@ export function createClient(options: ClientOptions = {}): Client {
     plugins = [],
     timeout = 0,
     signal,
-    paramsSerializer = defaultParamsSerializer,
+    paramsSerializer,
     validateStatus = defaultValidateStatus,
     withCredentials = false,
     interceptors = {},
@@ -203,7 +204,8 @@ export function createClient(options: ClientOptions = {}): Client {
           ...requestOptions.meta,
           ...(sensitiveHeaderNames.length > 0 ? { sensitiveHeaders: [...sensitiveHeaderNames] } : {}),
           // Same names on a channel a request's `meta` cannot override (plugins union both)
-          ...(extraSensitiveHeaders.length > 0 ? { [CLIENT_SENSITIVE_HEADERS]: extraSensitiveHeaders } : {})
+          ...(extraSensitiveHeaders.length > 0 ? { [CLIENT_SENSITIVE_HEADERS]: extraSensitiveHeaders } : {}),
+          ...(maxRedirects === 0 ? { [RETURN_REDIRECT_RESPONSE]: true } : {})
         },
         state: {}
       };
@@ -650,25 +652,6 @@ const defaultTransport: Transport = async (
 };
 
 /**
- * Default query parameter serializer
- */
-const defaultParamsSerializer = (params: Record<string, any>): string => {
-  const searchParams = new URLSearchParams();
-
-  Object.entries(params).forEach(([key, value]) => {
-    if (value !== null && value !== undefined) {
-      if (Array.isArray(value)) {
-        value.forEach((v) => searchParams.append(key, String(v)));
-      } else {
-        searchParams.set(key, String(value));
-      }
-    }
-  });
-
-  return searchParams.toString();
-};
-
-/**
  * Default status validator
  */
 const defaultValidateStatus = (status: number): boolean => {
@@ -679,6 +662,8 @@ const defaultValidateStatus = (status: number): boolean => {
  * Read a response body while enforcing a byte limit
  */
 async function readLimitedBody(response: Response, maxBytes: number): Promise<Response> {
+  // HEAD / 204 / 304: Content-Length describes a body that is not sent
+  if (response.body === null) return response;
   const contentLength = response.headers.get('content-length');
   if (contentLength) {
     const parsed = parseInt(contentLength, 10);
@@ -691,8 +676,8 @@ async function readLimitedBody(response: Response, maxBytes: number): Promise<Re
       );
     }
   }
-  if (!response.body) return response;
 
+  if (!response.body) return response; // fetch implementations without body streams
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
@@ -716,11 +701,14 @@ async function readLimitedBody(response: Response, maxBytes: number): Promise<Re
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return new Response(bytes, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers
-  });
+  return copyResponseMeta(
+    new Response(bytes, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers
+    }),
+    response
+  );
 }
 
 /**

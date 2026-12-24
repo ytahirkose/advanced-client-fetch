@@ -42,7 +42,7 @@ export function isStreamedExchange(ctx: Context): boolean {
 export function timeout(options: TimeoutPluginOptions = {}): Middleware {
   const { timeout: timeoutMs = 30000, enabled = true, message } = options;
 
-  if (!enabled || timeoutMs <= 0) {
+  if (!enabled || !(timeoutMs > 0) || timeoutMs === Infinity) {
     return async (_ctx, next) => next();
   }
 
@@ -68,7 +68,7 @@ export function timeout(options: TimeoutPluginOptions = {}): Middleware {
         }
         timeoutController.abort(timeoutErr);
         reject(timeoutErr);
-      }, timeoutMs);
+      }, Math.min(timeoutMs, 2 ** 31 - 1)); // setTimeout fires at once above this
 
       if (typeof (timer as any).unref === 'function') {
         (timer as any).unref();
