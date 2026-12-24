@@ -344,6 +344,13 @@ The axios adapter accepts the same `transport` option:
 Run your existing integration tests against a real server; the adapter returns axios-shaped
 responses and errors (`error.response.status`, `error.code`, `axios.isCancel`).
 
+## ⬆️ Upgrading to 1.10.1 (from 1.10.0)
+
+No breaking API changes.
+
+- `parseHostPattern` trims whitespace and strips paths/queries/fragments before extracting host ports in `allowedHosts` / `blockedHosts`.
+- Axios adapter 1.7.1: `responseType: "stream"` cleans up abort listeners on completion/cancel/errors, and `combineURL` preserves `baseURL` query strings.
+
 ## ⬆️ Upgrading to 1.10.0 (from 1.9.x)
 
 No API changes.

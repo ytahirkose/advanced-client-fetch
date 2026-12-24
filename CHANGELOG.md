@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [1.10.1] - 2026-12-25
+
+Released together with `advanced-client-fetch-axios-adapter` 1.7.1.
+
+### Security
+- `parseHostPattern` now parses ports from the trimmed, scheme-stripped authority segment before `/`, `?`, or `#`, preventing trailing-whitespace port-restriction bypasses and false port matches in paths.
+
+### Axios adapter 1.7.1
+- Wrap `responseType: "stream"` bodies so abort signal listeners are always cleaned up on stream end, error, cancel, or `settle()` failure (e.g. `validateStatus` rejection).
+- Preserve `baseURL` query strings in `combineURL`, matching core `joinBaseAndPath`.
+- Synced `SECURITY.md` notes and simplified package metadata and README docs.
+
 ## [1.10.0] - 2026-12-25
 
 Released together with `advanced-client-fetch-axios-adapter` 1.7.0. The public API is unchanged; both packages are now built, linted and checked with one toolchain.
