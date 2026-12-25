@@ -88,6 +88,9 @@ const DEFAULT_KEYS = [
   "maxBodyLength"
 ] as const satisfies (keyof AxiosAdapterOptions & keyof AxiosRequestConfig)[];
 
+/** The axios default: servers that negotiate (Laravel, Rails) answer a bare wildcard with HTML. */
+const DEFAULT_ACCEPT = "application/json, text/plain, */*";
+
 const RESPONSE_TYPES: Record<string, ResponseType> = {
   arraybuffer: "arrayBuffer",
   blob: "blob",
@@ -212,7 +215,9 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
     ...given,
     // Deep copy (method groups included), so instances created from one config object never share
     // header objects
-    headers: withHeaderGroups(mergeRawHeaders({}, options.headers))
+    headers: withHeaderGroups(
+      mergeRawHeaders({ common: { Accept: DEFAULT_ACCEPT } }, options.headers)
+    )
   };
 
   async function dispatchRequest(config: AxiosRequestConfig): Promise<AxiosResponse> {
@@ -224,7 +229,9 @@ export function createAxiosAdapter(options: AxiosAdapterOptions = {}): AxiosAdap
 
     let body = encodeBody(
       runTransforms(config, config.transformRequest, config.data, headers),
-      headers
+      headers,
+      method,
+      [config.transformRequest ?? []].flat().length > 0
     );
     // fetch rejects even an empty body here
     if (body === "" && (method === "GET" || method === "HEAD")) body = undefined;

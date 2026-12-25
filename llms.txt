@@ -1,6 +1,6 @@
-# advanced-client-fetch (v1.10.2)
+# advanced-client-fetch (v1.11.0)
 
-> SSRF-hardened universal HTTP client for AI agents, webhooks, and modern apps. Zero runtime dependencies. Node 18+ (Node 18 is EOL; covered by a runtime smoke test in CI), Browsers, Edge, Deno, and Bun.
+> Fetch-based HTTP client that can request untrusted URLs safely (SSRF checks on addresses, DNS and redirects). Also: a fetch tool for LLM agents, SSE/NDJSON streaming, retry/cache/dedupe plugins. No runtime dependencies. Node.js 18+ (22+ recommended), Bun, Deno, edge runtimes, browsers.
 
 ## Entry Points
 
@@ -23,7 +23,7 @@ Rules of thumb for generated code:
 
 ## Recipes
 
-### SSRF-Hardened Client (Server-Side)
+### Client for untrusted URLs (server-side)
 
 ```ts
 import { createSafeClient, createNodeDnsResolver } from 'advanced-client-fetch';
@@ -67,7 +67,7 @@ if (isSafeFetchToolError(res)) {
 ### DNS-Rebinding-Safe Connections (Node.js)
 
 ```ts
-import { Agent } from 'undici';
+import { Agent } from 'undici'; // npm install undici@7 (undici 8 only works with fetch of Node.js 26)
 import { createSafeClient, createSafeLookup } from 'advanced-client-fetch';
 
 // Every address the socket connects to is checked; blocked -> SecurityError (type 'ssrf', cause.code 'ESSRF')
@@ -83,7 +83,8 @@ import { jsonSchema } from 'ai'; // Vercel AI SDK only
 
 const fetchUrl = createSafeFetchTool({ timeoutMs: 15_000, returnErrors: true }); // MCP shape: { name, description, inputSchema, execute }
 const anthropicTools = [toAnthropicTool(fetchUrl)];           // { name, description, input_schema }
-const openaiTools = [toOpenAITool(fetchUrl, { strict: true })]; // { type: 'function', function: {...} }
+const openaiTools = [toOpenAITool(fetchUrl, { strict: true })]; // Chat Completions: { type: 'function', function: {...} }
+const responsesTools = [{ type: 'function', ...toOpenAITool(fetchUrl).function, strict: true }]; // Responses API: flat
 const aiSdkTools = { fetch_url: toAISDKTool(fetchUrl, jsonSchema) }; // { description, inputSchema, execute }
 const result = await fetchUrl.execute(toolInput, { abortSignal }); // JSON-serializable result or { url, error }
 ```
@@ -106,6 +107,8 @@ transport.calls.length; // recorded requests
 ### Validate Responses (Standard Schema: Zod, Valibot, ArkType)
 
 ```ts
+import { z } from 'zod';
+
 const User = z.object({ id: z.number() });
 const { data } = await client.get<z.infer<typeof User>>('/users/1', { schema: User });
 // invalid -> ValidationError { field: 'schema', value: issues }
@@ -120,7 +123,7 @@ const client = createClient({ baseURL: 'https://api.openai.com' });
 for await (const evt of client.sse('/v1/chat/completions', {
   method: 'POST',
   headers: { authorization: `Bearer ${apiKey}` },
-  body: { model: 'gpt-4o-mini', stream: true, messages: [] },
+  body: { model, stream: true, messages },
   maxEventBytes: 1024 * 1024,
   maxEvents: 1000,
   stopOnDone: true
@@ -157,7 +160,7 @@ for await (const item of parseNDJSONStream<MyType>(response.body!, { maxLineByte
 }
 ```
 
-### Resilient Client with Plugins
+### Plugins
 
 ```ts
 import { createClient } from 'advanced-client-fetch';
@@ -192,5 +195,6 @@ const api = createClient({
 - `createSafeClient` without `resolveHost` checks only IP-literal hostnames; pass `createNodeDnsResolver()` in Node.js to verify resolved A/AAAA records on the initial URL and every redirect hop. `createSafeFetchTool` does this by default on Node.js / Bun / Deno (`resolveHost: false` opts out).
 - Cross-origin redirects strip `DEFAULT_SENSITIVE_HEADERS` (`authorization`, `cookie`, `proxy-authorization`, `x-api-key`, `api-key`, `x-auth-token`, `x-access-token`, `x-goog-api-key`, `x-csrf-token`, `x-xsrf-token`, `private-token`, `x-amz-security-token`); extend with `sensitiveHeaders`. `blockHttpsDowngrade: true` rejects `https:` -> `http:` hops.
 - Even with `resolveHost`, `fetch()` performs its own DNS lookup afterwards (TOCTOU window); on Node.js add `createSafeLookup()` via `fetchOptions.dispatcher` for a connect-time check. IP-literal URLs skip `lookup`, so keep `createSafeClient` in front. With an HTTP proxy only the proxy address is checked.
+- Text returned by `fetch_url` is untrusted (possible prompt injection).
 - `allowLocalhost` covers loopback (`127.0.0.0/8`, `::1`, `localhost`, `0.0.0.0`); `allowPrivateIPs` covers every other private/reserved range.
 - Browsers return opaque responses for `redirect: 'manual'`, so `createSafeClient` rejects redirects there; run SSRF-sensitive fetches server-side.

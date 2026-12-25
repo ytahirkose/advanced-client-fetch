@@ -1,329 +1,87 @@
-# Migration Guide: From Axios to Advanced Client Fetch
+# Migration
 
-This guide helps you migrate from Axios to Advanced Client Fetch with minimal code changes and maximum benefits.
+- [From axios, keeping the axios API](#from-axios-keeping-the-axios-api)
+- [From axios to `createClient`](#from-axios-to-createclient)
+- [Upgrading between versions](#upgrading-to-1102-from-1101)
 
-## 🚀 Quick Migration (5 minutes)
-
-### 1. Install Advanced Client Fetch
+## From axios, keeping the axios API
 
 ```bash
-# Remove Axios
-npm uninstall axios
-
-# Install Advanced Client Fetch with Axios compatibility
 npm install advanced-client-fetch advanced-client-fetch-axios-adapter
 ```
 
-### 2. Update Imports
+Replace the instance and leave the calls as they are:
 
 ```typescript
-// Before (Axios)
-import axios from 'axios';
+// before: import axios from 'axios'; const api = axios.create({ ... });
+import { createAxiosAdapter } from 'advanced-client-fetch-axios-adapter';
 
-// After (Advanced Client Fetch with Axios compatibility)
-import { createAxiosInstance } from 'advanced-client-fetch-axios-adapter';
-const axios = createAxiosInstance();
-```
-
-### 3. That's it! 🎉
-
-Your existing Axios code will work exactly the same, but now with Advanced Client Fetch's power under the hood.
-
-## 🔄 Step-by-Step Migration
-
-### Step 1: Basic Setup
-
-```typescript
-// Before
-import axios from 'axios';
-
-const api = axios.create({
+const api = createAxiosAdapter({
   baseURL: 'https://api.example.com',
   timeout: 10000,
-  headers: {
-    'Authorization': 'Bearer token'
-  }
+  headers: { Authorization: 'Bearer token' }
 });
-
-// After
-import { createAxiosInstance } from 'advanced-client-fetch-axios-adapter';
-
-const api = createAxiosInstance({
-  baseURL: 'https://api.example.com',
-  timeout: 10000,
-  headers: {
-    'Authorization': 'Bearer token'
-  }
-});
-```
-
-### Step 2: Interceptors
-
-```typescript
-// Before (Axios)
-axios.interceptors.request.use(
-  (config) => {
-    config.headers['X-Custom'] = 'value';
-    return config;
-  },
-  (error) => Promise.reject(error)
-);
-
-axios.interceptors.response.use(
-  (response) => response,
-  (error) => {
-    if (error.response?.status === 401) {
-      // Handle unauthorized
-    }
-    return Promise.reject(error);
-  }
-);
-
-// After (Advanced Client Fetch with Axios compatibility)
-// Same code! Interceptors work exactly the same
-api.interceptors.request.use(
-  (config) => {
-    config.headers['X-Custom'] = 'value';
-    return config;
-  },
-  (error) => Promise.reject(error)
-);
 
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401) {
-      // Handle unauthorized
-    }
+    if (error.response?.status === 401) console.error('signed out');
     return Promise.reject(error);
   }
 );
+
+const { data } = await api.get('/users');
 ```
 
-### Step 3: Request Methods
+Before you switch, read the [differences](https://github.com/ytahirkose/advanced-client-fetch/blob/main/packages/axios-adapter/README.md#differences-from-axios):
+arrays and objects in `params` are written differently, and Node.js options such as `proxy` and `httpAgent` do not
+exist. There is no default export, so code that uses the global `axios` needs an instance.
+
+## From axios to `createClient`
+
+The parsed body is in `data` here too. `params` is called `query`, and errors have their own classes.
 
 ```typescript
-// Before (Axios)
-const users = await axios.get('/users');
-const user = await axios.post('/users', { name: 'John' });
-const updated = await axios.put('/users/1', { name: 'Jane' });
-await axios.delete('/users/1');
+import { createClient, isHttpError, isNetworkError, isTimeoutError } from 'advanced-client-fetch';
 
-// After (Advanced Client Fetch with Axios compatibility)
-// Same code! All methods work exactly the same
-const users = await api.get('/users');
-const user = await api.post('/users', { name: 'John' });
-const updated = await api.put('/users/1', { name: 'Jane' });
-await api.delete('/users/1');
-```
+const api = createClient({ baseURL: 'https://api.example.com', timeout: 10000 });
 
-### Step 4: Error Handling
-
-```typescript
-// Before (Axios)
-try {
-  const response = await axios.get('/users');
-} catch (error) {
-  if (error.response) {
-    console.error('Server Error:', error.response.status);
-  } else if (error.request) {
-    console.error('Network Error');
-  } else {
-    console.error('Error:', error.message);
-  }
-}
-
-// After (Advanced Client Fetch with Axios compatibility)
-// Same code! Error handling works exactly the same
-try {
-  const response = await api.get('/users');
-} catch (error) {
-  if (error.response) {
-    console.error('Server Error:', error.response.status);
-  } else if (error.request) {
-    console.error('Network Error');
-  } else {
-    console.error('Error:', error.message);
-  }
-}
-```
-
-## 🌟 Advanced Migration (Get Advanced Client Fetch Benefits)
-
-### Step 1: Use Native Advanced Client Fetch API
-
-```typescript
-// Before (Axios)
-import axios from 'axios';
-
-const api = axios.create({
-  baseURL: 'https://api.example.com',
-  timeout: 10000
-});
-
-// After (Advanced Client Fetch native)
-import { createClient } from 'advanced-client-fetch';
-
-const api = createClient({
-  baseURL: 'https://api.example.com',
-  timeout: 10000
-});
-```
-
-### Step 2: Add Platform-Specific Features
-
-```typescript
-import { createNodeClient, createEdgeClient, createBrowserClient } from 'advanced-client-fetch/all';
-
-// Node.js: retry, timeout, cache and dedupe are on by default
-const nodeApi = createNodeClient({
-  baseURL: 'https://api.example.com',
-  retry: { retries: 3 },
-  cookies: true // in-memory cookie jar
-});
-// Proxies / keep-alive agents: pass an undici dispatcher via `fetchOptions: { dispatcher }`.
-// For user/LLM-controlled URLs use `createSafeClient` (from 'advanced-client-fetch').
-
-// Edge runtime: retry, timeout, dedupe, metrics (no cache option)
-const edgeApi = createEdgeClient({
-  baseURL: 'https://api.example.com',
-  retry: { retries: 3 }
-});
-
-// Browser: send cookies cross-site with withCredentials
-const browserApi = createBrowserClient({
-  baseURL: 'https://api.example.com',
-  withCredentials: true
-});
-```
-
-### Step 3: Add Resilience Features
-
-Middleware goes into the `plugins` option (outermost first):
-
-```typescript
-import { createClient } from 'advanced-client-fetch';
-import { retry, cache, circuitBreaker, rateLimit } from 'advanced-client-fetch/all';
-
-const api = createClient({
-  baseURL: 'https://api.example.com',
-  plugins: [
-    retry({ retries: 3, minDelay: 100, maxDelay: 2000 }),
-    cache({ ttl: 300000 }), // Cache-Control / Vary are always respected
-    circuitBreaker({ failureThreshold: 5, window: 60000, resetTimeout: 30000 }),
-    rateLimit({ requests: 1000, window: 60000 })
-  ]
-});
-```
-
-### Step 4: Update Request Methods
-
-```typescript
-// Same shape as axios: the parsed body is on `.data`
 const { data: users } = await api.get('/users', { query: { page: 1 } });
-const { data: created } = await api.post('/users', { name: 'Ada' });
-```
-
-## 🔧 Common Migration Patterns
-
-### 1. CORS + Cookie Authentication
-
-```typescript
-// Before (Axios)
-axios.defaults.withCredentials = true;
-
-// After
-import { createBrowserClient } from 'advanced-client-fetch/all';
-
-const api = createBrowserClient({
-  baseURL: 'https://api.example.com',
-  withCredentials: true // fetch credentials: 'include'
-});
-// The server must still answer with Access-Control-Allow-Credentials: true and an explicit origin.
-```
-
-### 2. Retry Logic
-
-```typescript
-// Before (Axios + axios-retry)
-import axiosRetry from 'axios-retry';
-axiosRetry(axios, { retries: 3, retryDelay: axiosRetry.exponentialDelay });
-
-// After
-import { createClient } from 'advanced-client-fetch';
-import { retry } from 'advanced-client-fetch/all';
-
-const api = createClient({
-  plugins: [
-    retry({
-      retries: 3,
-      minDelay: 100,
-      maxDelay: 2000,
-      respectRetryAfter: true,
-      retryAfterExceedsCap: 'stop' // return a 429 that asks for a longer wait than maxDelay
-    })
-  ]
-});
-```
-
-### 3. Caching
-
-```typescript
-import { createClient } from 'advanced-client-fetch';
-import { cache, cacheWithSWR } from 'advanced-client-fetch/all';
-
-const api = createClient({
-  plugins: [
-    cache({ ttl: 300000 }) // or cacheWithSWR({ ttl: 60000, staleTtl: 300000 })
-  ]
-});
-```
-
-### 4. Error Handling
-
-```typescript
-import { createClient, isHttpError, isTimeoutError, isNetworkError } from 'advanced-client-fetch';
-
-const api = createClient({ baseURL: 'https://api.example.com' });
 
 try {
-  await api.get('/users/1');
+  await api.post('/users', { name: 'Ada' });
 } catch (error) {
   if (isHttpError(error)) console.error(error.status, error.data);
   else if (isTimeoutError(error)) console.error('timed out');
-  else if (isNetworkError(error)) console.error('network down');
+  else if (isNetworkError(error)) console.error('no connection');
   else throw error;
 }
 ```
 
-## 🎯 Migration Benefits
+| axios | here |
+|-------|------|
+| `params` | `query` |
+| `error.response.data`, `error.response.status` | `error.data`, `error.status` |
+| `withCredentials` | the same |
+| `httpAgent`, `proxy` | `fetchOptions: { dispatcher }` with an undici agent |
+| `axios-retry` | `retry()` from `advanced-client-fetch/all` |
+| `axios-mock-adapter` | `transport: createMockTransport([...])` |
+| cookies on Node.js with a jar package | `cookies: true` |
 
-### Immediate Benefits (Axios Compatibility)
-
-- ✅ **Familiar API**: the adapter supports the common axios surface (instances, interceptors, defaults, `CancelToken`, `validateStatus`, transforms); check the compatibility notes in the adapter README for the rest
-- ✅ **Fetch-based**: one code path for Node.js 18+, browsers, Deno, Bun and edge runtimes
-- ✅ **Zero runtime dependencies**
-
-### Advanced Benefits (Native Advanced Client Fetch)
-
-- ✅ **SSRF-safe client and AI fetch tool** (`createSafeClient`, `createSafeFetchTool`)
-- ✅ **Resilience plugins**: retry, timeout, cache/SWR, dedupe, rate limit, circuit breaker, idempotency keys
-- ✅ **Streaming**: `client.sse()` / `client.ndjson()` with size limits
-- ✅ **Standard Schema validation** (`schema` option)
-
-## 🧪 Testing Your Migration
-
-### 1. Unit Tests
+Replacing `axios-retry`:
 
 ```typescript
-// Before (Axios tests)
-import axios from 'axios';
-import MockAdapter from 'axios-mock-adapter';
+import { createClient, retry } from 'advanced-client-fetch/all';
 
-const mock = new MockAdapter(axios);
-mock.onGet('/users').reply(200, { users: [] });
+const api = createClient({
+  baseURL: 'https://api.example.com',
+  plugins: [retry({ retries: 3 })] // GET, HEAD and OPTIONS only; retryAll() includes POST
+});
+```
 
-// After: no global fetch mock needed
+Replacing `axios-mock-adapter` (the adapter takes the same `transport` option):
+
+```typescript
 import { createClient, createMockTransport } from 'advanced-client-fetch';
 
 const transport = createMockTransport([
@@ -332,30 +90,29 @@ const transport = createMockTransport([
 const client = createClient({ baseURL: 'https://api.example.com', transport });
 
 const response = await client.get('/users');
-expect(response.data).toEqual({ users: [] });
-expect(transport.calls).toHaveLength(1);
+console.log(response.data, transport.calls.length); // { users: [] } 1
 ```
 
-The axios adapter accepts the same `transport` option:
-`createAxiosInstance({ baseURL, transport })`.
+## Upgrading to 1.11.0 (from 1.10.x)
 
-### 2. Integration Tests
+No API changes.
 
-Run your existing integration tests against a real server; the adapter returns axios-shaped
-responses and errors (`error.response.status`, `error.code`, `axios.isCancel`).
+- `cache({ key })` and `cacheWithSWR({ key })` now use `key`. It was ignored before, so requests that you wanted to keep apart shared entries. Clear a persistent cache that was filled this way.
+- Responses with an `Age` header leave the cache earlier, and `must-revalidate` responses are not served stale.
+- Axios adapter 1.8.0: string bodies without a `Content-Type` are sent as `application/x-www-form-urlencoded` instead of `text/plain`, and requests send the `Accept` header of axios. Set these headers yourself if a server relied on the old ones.
 
-## ⬆️ Upgrading to 1.10.2 (from 1.10.1)
+## Upgrading to 1.10.2 (from 1.10.1)
 
 Documentation-only release; no API changes.
 
-## ⬆️ Upgrading to 1.10.1 (from 1.10.0)
+## Upgrading to 1.10.1 (from 1.10.0)
 
 No breaking API changes.
 
 - `parseHostPattern` trims whitespace and strips paths/queries/fragments before extracting host ports in `allowedHosts` / `blockedHosts`.
 - Axios adapter 1.7.1: `responseType: "stream"` cleans up abort listeners on completion/cancel/errors, and `combineURL` preserves `baseURL` query strings.
 
-## ⬆️ Upgrading to 1.10.0 (from 1.9.x)
+## Upgrading to 1.10.0 (from 1.9.x)
 
 No API changes.
 
@@ -365,15 +122,15 @@ No API changes.
 - `response.headers['set-cookie']` contains all cookies, joined with `, `. Use `getSetCookies(headers)` for a list.
 - Axios adapter 1.7.0: `response.headers['set-cookie']` is an array. Size limits and unparsable URLs have the axios codes `ERR_BAD_RESPONSE`, `ERR_BAD_REQUEST` and `ERR_INVALID_URL` instead of `VALIDATION_ERROR`; rejected `3xx` responses are `ERR_BAD_RESPONSE`.
 
-## ⬆️ Upgrading to 1.9.4 (from 1.9.3)
+## Upgrading to 1.9.4 (from 1.9.3)
 
 No API changes.
 
-- `query` values that are dates are sent as ISO 8601 and plain objects as JSON, as documented. Pass strings, or your own `querySerializer`, if a server relied on the previous text (`Thu Jan 01 1970 …`, `[object Object]`).
+- `query` values that are dates are sent as ISO 8601 and plain objects as JSON, as documented. Pass strings, or your own `paramsSerializer`, if a server relied on the previous text (`Thu Jan 01 1970 …`, `[object Object]`).
 - `circuitBreaker()` ignores requests that the caller aborted; timeouts still count as failures.
 - Axios adapter 1.6.2: `null` / `false` / `undefined` header values remove the default header, options set to `undefined` keep the default, `params: null` drops the default `params`, and objects with `Content-Type: application/x-www-form-urlencoded` are sent as a form.
 
-## ⬆️ Upgrading to 1.9.3 (from 1.9.2)
+## Upgrading to 1.9.3 (from 1.9.2)
 
 No API changes.
 
@@ -381,7 +138,7 @@ No API changes.
 - A custom `DedupeStorage` must keep the new optional `variant` field of `DedupeEntry`; without it, stored responses with `Vary` are not reused.
 - `cache()` treats an unreadable `max-age` as stale, and `requireCacheHeaders` accepts `s-maxage`.
 
-## ⬆️ Upgrading to 1.9.2 (from 1.9.1)
+## Upgrading to 1.9.2 (from 1.9.1)
 
 No API changes.
 
@@ -390,7 +147,7 @@ No API changes.
 - Cache and `dedupe({ maxAge })` hits (and their clones) report the stored response's `url`, `redirected` and `type`.
 - `advanced-client-fetch-axios-adapter` 1.6.1 has the peer range `^1.9.1`. If you pin an older core exactly, `npm install` fails with `ERESOLVE`: upgrade `advanced-client-fetch` to ≥ 1.9.1 (or keep adapter 1.6.0 until you can). pnpm and Yarn print a peer warning.
 
-## ⬆️ Upgrading to 1.9.1 (from 1.9.0)
+## Upgrading to 1.9.1 (from 1.9.0)
 
 Patch release (security and correctness fixes, no API removed):
 
@@ -408,7 +165,7 @@ Patch release (security and correctness fixes, no API removed):
 | `MemoryCookieJar`: case-insensitive `__Secure-`/`__Host-` prefixes; `http:` responses cannot overwrite or shadow `Secure` cookies | — |
 | `parseRetryAfter()` reads delay-seconds, HTTP-dates (case-insensitive, `GMT`/`UTC`) and ISO 8601 only (other values → 1 s) | — |
 
-## ⬆️ Upgrading to 1.9.0 (from 1.8.x)
+## Upgrading to 1.9.0 (from 1.8.x)
 
 No API was removed. These defaults changed (security or correctness fixes); each has an opt-out:
 
@@ -430,7 +187,7 @@ Axios adapter 1.6.0: with `allowAbsoluteUrls: false`, `//host/...` is treated as
 `CancelToken.source().token` is now an axios-style token, not a bare `AbortSignal`: use
 `token.signal` where you passed the token to native `fetch`.
 
-## ⬆️ Upgrading to 1.8.0 (from 1.7.x)
+## Upgrading to 1.8.0 (from 1.7.x)
 
 No API was removed, but a few defaults changed (see CHANGELOG):
 
@@ -447,55 +204,3 @@ No API was removed, but a few defaults changed (see CHANGELOG):
   cookie prefixes per RFC 6265.
 - Coming from axios ≥ 1.8: `allowAbsoluteUrls: false` is supported by both the core client and the
   adapter; replace `httpAgent` / `proxy` with `fetchOptions: { dispatcher }` (undici).
-
-## 🚨 Common Issues and Solutions
-
-### Issue 1: CORS Errors
-
-CORS is enforced by the browser, not by the HTTP client. The server must send the right
-`Access-Control-Allow-*` headers; with cookies use `withCredentials: true` and an explicit
-`Access-Control-Allow-Origin` (not `*`).
-
-### Issue 2: Cookie Not Sent
-
-```typescript
-import { createBrowserClient } from 'advanced-client-fetch/all';
-
-const api = createBrowserClient({ baseURL: 'https://api.example.com', withCredentials: true });
-```
-
-In Node.js there is no browser cookie store: use `cookies: true` (in-memory jar) or pass a `CookieJar`.
-
-### Issue 3: Edge Runtime Compatibility
-
-```typescript
-import { createEdgeClient } from 'advanced-client-fetch/all';
-
-const client = createEdgeClient({
-  baseURL: 'https://api.example.com',
-  retry: { retries: 2 }
-});
-```
-
-### Issue 4: Bundle Size
-
-```typescript
-// Core only (client, errors, SSRF-safe client, streaming, fetch tool)
-import { createClient } from 'advanced-client-fetch';
-
-// Plugins and presets come from /all, which shares core with the main entry
-import { retry } from 'advanced-client-fetch/all';
-```
-
-## 📚 Additional Resources
-
-- [README](./README.md) and [Guide](./docs/GUIDE.md)
-- [API reference](./docs/api.md)
-- [Examples](./examples/)
-- [Interactive demo](https://ytahirkose.github.io/advanced-client-fetch/)
-- [CHANGELOG](./CHANGELOG.md)
-
-## 🤝 Need Help?
-
-1. Read the [Guide](./docs/GUIDE.md) and [API reference](./docs/api.md)
-2. Search or open [GitHub Issues](https://github.com/ytahirkose/advanced-client-fetch/issues)

@@ -1,6 +1,32 @@
 # Changelog
 
-## [Unreleased]
+## [1.11.0] - 2026-12-25
+
+Released together with `advanced-client-fetch-axios-adapter` 1.8.0.
+
+### Security
+- `createSafeClient` with `maxRedirects: 0`: if an interceptor built a new `Request` from the URL, `fetch` followed redirects without checking them.
+- `cache({ key })` and `cacheWithSWR({ key })` ignored the `key` option, so callers that a custom key should keep apart shared entries. `key` now works like `keyGenerator`.
+- `168.63.129.16` (the Azure platform endpoint) is blocked as a private address.
+
+### Fixed
+- `timeout` and `signal` had no effect while `resolveHost` was running. A DNS server that did not answer could hold a request, or a `createSafeFetchTool` call, open past its deadline.
+- `toAnthropicTool()`, `toOpenAITool()` and `toAISDKTool()` return types that the current Anthropic, OpenAI and AI SDK packages accept without a cast.
+- `dedupe()` could give a caller the `3xx` response of a concurrent `maxRedirects: 0` request, and `cache()` could answer such a request with the page behind the redirect.
+- A cache or `dedupe({ maxAge })` storage that throws no longer fails the request. Before, a successful `POST` could be reported as failed.
+- `cache()` and `cacheWithSWR()` subtract the `Age` header, so a response that was already old in a CDN is not kept for its full `max-age` again.
+- `cacheWithSWR()` does not serve responses with `must-revalidate` stale.
+- `createSafeClient` could hang on a redirect if another reader held the body, for example with `dedupe()` in `plugins`.
+- `stripHtmlToText()` lost the text after `<!-->` and `<!--x--!>`, and kept the script after `<script/>`.
+
+### Axios adapter
+- String bodies of `POST`, `PUT` and `PATCH` without a `Content-Type` are sent as `application/x-www-form-urlencoded`, as in axios. They were `text/plain`; set the header if you rely on that.
+- Requests send `Accept: application/json, text/plain, */*`, as in axios.
+- With `Content-Type: application/json`, a string that is not JSON is sent as a JSON string. `Date` bodies are sent as JSON.
+- Arrays below the first level of a form get an index (`b[c][0]`), as in axios.
+
+### Documentation
+- The guide, READMEs and security policy are shorter. New: which undici version `createSafeLookup()` needs, and how to register the fetch tool with the OpenAI Responses API and MCP servers.
 
 ## [1.10.2] - 2026-12-25
 

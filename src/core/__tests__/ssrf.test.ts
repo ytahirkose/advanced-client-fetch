@@ -492,3 +492,53 @@ describe("headers of redirected and forwarded requests", () => {
     expect([...cleaned.keys()]).toEqual(["x-kept"]);
   });
 });
+
+describe("redirects and DNS checks inside the middleware chain", () => {
+  it("maxRedirects: 0 keeps redirect: manual when an interceptor rebuilds the request", async () => {
+    const modes: string[] = [];
+    const client = createSafeClient({
+      validateStatus: () => true,
+      interceptors: { request: [(req) => new Request(req.url, { headers: req.headers })] },
+      transport: async (request) => {
+        modes.push(request.redirect);
+        return new Response("ok");
+      }
+    });
+    await client.get("https://a.example/", { maxRedirects: 0 });
+    await client.get("https://a.example/");
+    expect(modes).toEqual(["manual", "manual"]);
+  });
+
+  it("the timeout and an abort end a DNS check that never answers", async () => {
+    const transport = vi.fn(async () => new Response("ok"));
+    const client = createSafeClient({ resolveHost: () => new Promise(() => {}), transport });
+    await expect(client.get("https://a.example/", { timeout: 20 })).rejects.toMatchObject({
+      name: "TimeoutError"
+    });
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 20);
+    await expect(
+      client.get("https://a.example/", { signal: controller.signal })
+    ).rejects.toMatchObject({ name: "AdvancedClientFetchAbortError" });
+    expect(transport).not.toHaveBeenCalled();
+  }, 1000);
+
+  it("does not wait for a redirect body that another reader still holds", async () => {
+    let other: Response | undefined;
+    const client = createSafeClient({
+      transport: async (request) => {
+        if (request.url.endsWith("/b")) return new Response("ok");
+        const moved = new Response("moved", { status: 302, headers: { location: "/b" } });
+        other = moved.clone();
+        return moved;
+      }
+    });
+    expect((await client.get("https://a.example/a")).data).toBe("ok");
+    expect(await other?.text()).toBe("moved");
+  }, 1000);
+
+  it("blocks the Azure platform endpoint", () => {
+    expect(isPrivateIP("168.63.129.16")).toBe(true);
+    expect(isPrivateIP("168.63.129.17")).toBe(false);
+  });
+});

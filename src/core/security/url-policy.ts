@@ -1,4 +1,5 @@
 import { SecurityError } from "../errors";
+import { untilAborted } from "../signal";
 import type { SecurityOptions, SecurityViolation } from "../types";
 import { isDisallowedAddress, isIPLiteral, normalizeHostname } from "./address";
 
@@ -110,7 +111,8 @@ export const isSafeUrl: (url: string, options?: SecurityOptions) => boolean = va
  */
 export async function assertResolvedAddressesSafe(
   url: string,
-  options: SecurityOptions
+  options: SecurityOptions,
+  signal?: AbortSignal
 ): Promise<void> {
   if (!options.resolveHost) return;
   const hostname = normalizeHostname(new URL(url).hostname);
@@ -118,8 +120,10 @@ export async function assertResolvedAddressesSafe(
 
   let addresses: string[];
   try {
-    addresses = await options.resolveHost(hostname);
+    addresses = await untilAborted(options.resolveHost(hostname), signal);
   } catch (error) {
+    // The caller gave up or the timeout passed: that is not a DNS failure
+    if (signal?.aborted) throw error;
     throw reportViolation(options, {
       type: "ssrf",
       message: `SSRF protection: DNS resolution failed for ${hostname}: ${(error as Error)?.message ?? error}`,
@@ -153,7 +157,8 @@ export async function assertResolvedAddressesSafe(
 export async function assertUrlAllowed(
   url: string,
   options: SecurityOptions,
-  isRedirect: boolean
+  isRedirect: boolean,
+  signal?: AbortSignal
 ): Promise<void> {
   if (!validateUrlForSSRF(url, options)) {
     throw reportViolation(options, {
@@ -164,5 +169,5 @@ export async function assertUrlAllowed(
       url
     });
   }
-  await assertResolvedAddressesSafe(url, options);
+  await assertResolvedAddressesSafe(url, options, signal);
 }

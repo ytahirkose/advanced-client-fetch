@@ -1,183 +1,40 @@
-# Contributing to Advanced Client Fetch
+# Contributing
 
-Thank you for your interest in contributing to Advanced Client Fetch! 🚀
+Bug reports and pull requests are welcome. For larger changes, please open an [issue](https://github.com/ytahirkose/advanced-client-fetch/issues) first. Report security problems [privately](./SECURITY.md).
 
-## 🎯 How to Contribute
+A useful bug report has the package version, the runtime and its version, and a few lines of code that show the problem.
 
-### 1. Fork and Clone
+## Setup
+
+You need Node.js 22.18 or later and pnpm 10.16 or later in the 10.x line.
+
 ```bash
-git clone https://github.com/your-username/advanced-client-fetch.git
+git clone https://github.com/ytahirkose/advanced-client-fetch.git
 cd advanced-client-fetch
-```
-
-### 2. Install Dependencies
-```bash
 pnpm install
 ```
 
-### 3. Create a Branch
-```bash
-git checkout -b feature/amazing-feature
-```
+| Command | |
+|---------|---|
+| `pnpm test` | all tests; `pnpm test src/plugins/__tests__/retry.test.ts` for one file |
+| `pnpm format` | format and fix lint errors |
+| `pnpm build` | build both packages and `llms-full.txt` |
+| `pnpm verify` | everything CI checks |
 
-### 4. Make Changes
-- Write your code
-- Add tests for new features
-- Update documentation if needed
+## Where things are
 
-### 5. Test Your Changes
-```bash
-# Run all tests
-pnpm test
+- `src/core`: client, SSRF checks, streaming, cookies, fetch tool
+- `src/plugins`, `src/presets`
+- `packages/axios-adapter`: the axios adapter, a package of its own
+- `docs`, `examples`, `demo`
+- [AGENTS.md](./AGENTS.md): rules the code relies on. Worth reading before you change `src/core`.
 
-# Run the tests of one topic
-pnpm test src/plugins/__tests__/retry.test.ts
+## Pull requests
 
-# Run tests in watch mode
-pnpm test:watch
-```
+- A bug fix needs a test that fails without it.
+- Neither package may get a runtime dependency.
+- Public functions and options need JSDoc. Update `docs/` when behaviour changes, and add a line under `[Unreleased]` in `CHANGELOG.md`.
+- Commit messages follow Conventional Commits (`feat:`, `fix:`, `docs:`, ...).
+- `pnpm verify` has to pass.
 
-### 6. Build and Lint
-```bash
-# Build all packages
-pnpm build
-
-# Lint code
-pnpm lint
-
-# Fix linting issues and format
-pnpm format
-
-# Everything CI checks
-pnpm verify
-```
-
-### 7. Commit and Push
-```bash
-git add .
-git commit -m "feat: add amazing feature"
-git push origin feature/amazing-feature
-```
-
-### 8. Create Pull Request
-Create a pull request on GitHub with a clear description of your changes.
-
-## 📋 Development Guidelines
-
-### Code Style
-- Use TypeScript for all new code
-- Follow existing code patterns
-- Use meaningful variable and function names
-- Add JSDoc comments for public APIs
-
-### Testing
-- Write tests for all new features
-- Aim for high test coverage
-- Test both success and error cases
-- Use descriptive test names
-
-### Documentation
-- Update README.md for user-facing changes
-- Add JSDoc comments for new APIs
-- Update examples if needed
-
-## 🏗️ Project Structure
-
-```
-advanced-client-fetch/
-├── src/
-│   ├── core/           # HTTP client, SSRF guards, streaming, cookies, agent tool
-│   ├── plugins/        # Plugin collection
-│   └── presets/        # Platform presets
-├── packages/
-│   └── axios-adapter/  # Axios compatibility (its own npm package)
-├── docs/               # Documentation
-├── examples/           # Usage examples
-├── scripts/            # Build helpers, dist + Node 18 runtime smoke tests
-└── demo/               # Static interactive demo (GitHub Pages)
-```
-
-## 🐛 Bug Reports
-
-When reporting bugs, please include:
-- Clear description of the issue
-- Steps to reproduce
-- Expected vs actual behavior
-- Environment details (Node version, OS, etc.)
-- Code example if possible
-
-## 💡 Feature Requests
-
-When requesting features, please include:
-- Clear description of the feature
-- Use case and motivation
-- Proposed API design
-- Examples of how it would be used
-
-## 🔧 Development Setup
-
-### Prerequisites
-- Node.js 22.18+ or 24+ (the toolchain needs it; the published packages support Node.js 18+, checked by the CI smoke job)
-- pnpm 10 (`minimumReleaseAge` in `pnpm-workspace.yaml` needs pnpm >= 10.16)
-
-### Commands
-```bash
-# Install dependencies
-pnpm install
-
-# Build all packages
-pnpm build
-
-# Run tests
-pnpm test
-
-# Run tests in watch mode
-pnpm test:watch
-
-# Lint code
-pnpm lint
-
-# Fix linting issues and format
-pnpm format
-
-# Everything CI checks
-pnpm verify
-
-# Type check
-pnpm typecheck
-```
-
-## 📝 Commit Convention
-
-We use conventional commits:
-
-- `feat:` - New features
-- `fix:` - Bug fixes
-- `docs:` - Documentation changes
-- `style:` - Code style changes
-- `refactor:` - Code refactoring
-- `test:` - Test changes
-- `chore:` - Build/tooling changes
-
-Examples:
-```bash
-git commit -m "feat: add retry plugin with exponential backoff"
-git commit -m "fix: resolve CORS issue in browser environment"
-git commit -m "docs: update README with new examples"
-```
-
-## 🚀 Releases and supported Node.js versions
-
-See [RELEASING.md](./RELEASING.md).
-
-## 🤝 Community
-
-- [GitHub Issues](https://github.com/ytahirkose/advanced-client-fetch/issues) - Bug reports and feature requests
-
-## 📄 License
-
-By contributing to Advanced Client Fetch, you agree that your contributions will be licensed under the MIT License.
-
----
-
-Thank you for contributing to Advanced Client Fetch! 🎉
+Releases are described in [RELEASING.md](./RELEASING.md). Contributions are under the [MIT License](./LICENSE).

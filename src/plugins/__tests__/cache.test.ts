@@ -689,3 +689,78 @@ describe("variants", () => {
     storage.destroy();
   });
 });
+
+describe("key, storage and freshness", () => {
+  const down = async (): Promise<never> => {
+    throw new Error("storage down");
+  };
+  const storageDown = { get: down, set: down, delete: down, clear: down, has: down };
+  const URL_A = "https://api.test/a";
+
+  it.each([
+    ["cache", cache],
+    ["cacheWithSWR", cacheWithSWR]
+  ])("%s uses the `key` option", async (_name, plugin) => {
+    const client = createClient({
+      plugins: [plugin({ key: (r) => `${r.url}|${r.headers.get("x-tenant")}` })],
+      transport: async (r) => new Response(r.headers.get("x-tenant"))
+    });
+    const get = async (tenant: string) =>
+      (await client.get(URL_A, { headers: { "x-tenant": tenant } })).data;
+    expect(await get("a")).toBe("a");
+    await tick();
+    expect(await get("b")).toBe("b");
+  });
+
+  it.each([
+    ["cache", cache],
+    ["cacheWithSWR", cacheWithSWR]
+  ])("%s: a failing storage fails neither a GET nor a POST", async (_name, plugin) => {
+    const transport = vi.fn(async (r: Request) => new Response(r.method));
+    const client = createClient({ plugins: [plugin({ storage: storageDown })], transport });
+    expect((await client.get(URL_A)).data).toBe("GET");
+    expect((await client.post(URL_A, "x")).data).toBe("POST");
+    expect(transport).toHaveBeenCalledTimes(2);
+  });
+
+  it("counts the time a response spent in a CDN (Age)", async () => {
+    const aged = { "cache-control": "max-age=60", age: "60" };
+    expect(await count(cache(), aged)).toEqual(["1", "2"]);
+    expect(await count(cacheWithSWR(), aged)).toEqual(["1", "2"]);
+    expect(await count(cache(), { ...aged, age: "10" })).toEqual(["1", "1"]);
+    // without a lifetime from the server the plugin ttl applies
+    expect(await count(cache(), { age: "9999999" })).toEqual(["1", "1"]);
+  });
+
+  it("cacheWithSWR never serves a must-revalidate response stale", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    let calls = 0;
+    const client = createClient({
+      plugins: [cacheWithSWR()],
+      transport: async () =>
+        new Response(String(++calls), {
+          headers: { "cache-control": "max-age=10, must-revalidate" }
+        })
+    });
+    expect((await client.get(URL_A, { responseType: "text" })).data).toBe("1");
+    await tick();
+    expect((await client.get(URL_A, { responseType: "text" })).data).toBe("1");
+    vi.setSystemTime(Date.now() + 11_000);
+    expect((await client.get(URL_A, { responseType: "text" })).data).toBe("2");
+  });
+
+  it("does not answer maxRedirects: 0 with the page behind a redirect", async () => {
+    const client = createClient({
+      validateStatus: () => true,
+      plugins: [cache()],
+      transport: async (r) => {
+        if (r.redirect === "manual") return new Response(null, { status: 302 });
+        return Object.defineProperty(new Response("page"), "redirected", { value: true });
+      }
+    });
+    await client.get(URL_A);
+    await tick();
+    expect((await client.get(URL_A)).meta?.cacheHit).toBe(true);
+    expect((await client.get(URL_A, { maxRedirects: 0 })).status).toBe(302);
+  });
+});

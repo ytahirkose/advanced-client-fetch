@@ -1032,3 +1032,35 @@ describe("key collisions", () => {
     expect([a!.data, b!.data]).toEqual([first, second]);
   });
 });
+
+describe("requests that must stay apart", () => {
+  it("maxRedirects: 0 does not share its 3xx with a caller that follows redirects", async () => {
+    const client = createClient({
+      validateStatus: () => true,
+      plugins: [dedupe()],
+      transport: async (request) => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        return new Response(null, { status: request.redirect === "manual" ? 302 : 204 });
+      }
+    });
+    const url = "https://api.test/moved";
+    const [manual, followed] = await Promise.all([
+      client.get(url, { maxRedirects: 0 }),
+      client.get(url)
+    ]);
+    expect([manual.status, followed.status]).toEqual([302, 204]);
+  });
+
+  it("a failing maxAge storage does not fail the request", async () => {
+    const down = async (): Promise<never> => {
+      throw new Error("storage down");
+    };
+    const client = createClient({
+      plugins: [
+        dedupe({ maxAge: 1000, storage: { get: down, set: down, delete: down, clear: down } })
+      ],
+      transport: async () => new Response("ok")
+    });
+    expect((await client.get("https://api.test/x")).data).toBe("ok");
+  });
+});

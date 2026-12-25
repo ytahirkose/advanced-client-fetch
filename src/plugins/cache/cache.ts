@@ -50,7 +50,8 @@ function createCacheMiddleware(
     sensitiveHeaders,
     cacheOnlyGET = true,
     cacheAuthenticated = false,
-    keyGenerator = defaultCacheKey,
+    key,
+    keyGenerator = key ?? defaultCacheKey,
     validateResponse = defaultValidateResponse,
     maxEntryBytes,
     requireCacheHeaders = false

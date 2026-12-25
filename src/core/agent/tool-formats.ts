@@ -9,7 +9,7 @@ export interface ToolDefinitionLike {
 export interface AnthropicToolDefinition {
   name: string;
   description: string;
-  input_schema: object;
+  input_schema: { type: "object"; [key: string]: unknown };
 }
 
 /** Tool definition in the OpenAI Chat Completions `tools: [...]` shape */
@@ -18,7 +18,7 @@ export interface OpenAIToolDefinition {
   function: {
     name: string;
     description: string;
-    parameters: object;
+    parameters: Record<string, unknown>;
     strict?: boolean;
   };
 }
@@ -35,14 +35,18 @@ export interface OpenAIToolDefinition {
  * ```
  */
 export function toAnthropicTool(tool: ToolDefinitionLike): AnthropicToolDefinition {
-  return { name: tool.name, description: tool.description, input_schema: tool.inputSchema };
+  return {
+    name: tool.name,
+    description: tool.description,
+    input_schema: tool.inputSchema as AnthropicToolDefinition["input_schema"]
+  };
 }
 
 /**
  * Convert a tool (e.g. from {@link createSafeFetchTool}) to the OpenAI Chat Completions `tools`
  * entry shape (`{ type: 'function', function: { name, description, parameters } }`).
  * Pass `strict: true` only when the schema satisfies OpenAI strict-mode rules (the built-in
- * `fetch_url` schema does).
+ * `fetch_url` schema does). The Responses API has a flat shape: `{ type: 'function', ...toOpenAITool(tool).function }`.
  */
 export function toOpenAITool(
   tool: ToolDefinitionLike,
@@ -53,16 +57,16 @@ export function toOpenAITool(
     function: {
       name: tool.name,
       description: tool.description,
-      parameters: tool.inputSchema,
+      parameters: tool.inputSchema as Record<string, unknown>,
       ...(options.strict !== undefined ? { strict: options.strict } : {})
     }
   };
 }
 
 /** Tool object in the Vercel AI SDK `tool()` shape (`{ description, inputSchema, execute }`). */
-export interface AISDKToolLike<Input, Output> {
+export interface AISDKToolLike<Input, Output, Schema = unknown> {
   description: string;
-  inputSchema: unknown;
+  inputSchema: Schema;
   execute: (input: Input, options?: { abortSignal?: AbortSignal }) => Promise<Output>;
 }
 
@@ -74,15 +78,15 @@ export interface AISDKToolLike<Input, Output> {
  * import { jsonSchema, generateText } from 'ai';
  * const tools = { fetch_url: toAISDKTool(createSafeFetchTool({ returnErrors: true }), jsonSchema) };
  */
-export function toAISDKTool<Input, Output>(
+export function toAISDKTool<Input, Output, Schema = unknown>(
   tool: ToolDefinitionLike & {
     execute: (
       input: Input,
       options?: { abortSignal?: AbortSignal; signal?: AbortSignal }
     ) => Promise<Output>;
   },
-  jsonSchema: (schema: any) => unknown = (schema) => schema
-): AISDKToolLike<Input, Output> {
+  jsonSchema: (schema: any) => Schema = (schema) => schema
+): AISDKToolLike<Input, Output, Schema> {
   return {
     description: tool.description,
     inputSchema: jsonSchema(tool.inputSchema),

@@ -143,7 +143,7 @@ export interface RequestOptions {
   retry?: boolean | RetryOptions;
   /**
    * Per-request cache override, read by the `cache()` plugin (exposed as `ctx.meta.cache`).
-   * `false` bypasses the cache for this request. Has no effect unless a cache plugin is installed.
+   * `false` bypasses the cache for this request; other values have no effect.
    */
   cache?: boolean | CacheOptions;
   /** Upload progress callback (requires the `progress()` plugin; exposed as `ctx.meta.onUploadProgress`) */
@@ -469,7 +469,7 @@ export interface RetryInfo {
 export interface CacheOptions {
   /** Cache TTL in ms */
   ttl?: number;
-  /** Cache key generator */
+  /** Cache key generator (default: method and URL); same as `keyGenerator` */
   key?: (request: Request) => string;
   /** Cache storage implementation */
   storage?: CacheStorage;
@@ -529,7 +529,7 @@ export interface SecurityOptions {
   validateRedirects?: boolean;
   /** Maximum redirect hops (default: 5) */
   maxRedirects?: number;
-  /** Maximum request body size in bytes (checked via Content-Length / known body size) */
+  /** Maximum request body size in bytes (Content-Length or the known body size; streams and `FormData` without a Content-Length are not measured) */
   maxRequestSize?: number;
   /** Maximum response body size in bytes (Content-Length check plus streaming byte count) */
   maxResponseSize?: number;
@@ -725,9 +725,8 @@ export interface KeyGeneratorOptions {
   /** Include all headers in key */
   includeAllHeaders?: boolean;
   /**
-   * Key hashing. NOTE: 'md5' and 'sha256' are legacy names; both produce the same fast,
-   * non-cryptographic 64-bit FNV-1a based hash ('fnv' is the honest alias). Never use these keys
-   * for security purposes.
+   * How the key is hashed (default: `'fnv'`, a fast non-cryptographic 64-bit hash). Use `'sha256'`
+   * when it matters that nobody can construct two inputs with the same key.
    */
   hashAlgorithm?: "fnv" | "md5" | "sha256" | "base64" | "none";
   /** Custom key prefix */

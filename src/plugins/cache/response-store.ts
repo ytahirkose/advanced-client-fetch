@@ -48,11 +48,19 @@ export class ResponseStore {
   /** Stored response for the request, after waiting briefly for a pending write of the same key. */
   async find(lookup: StoreRequest, signal?: AbortSignal): Promise<Response | undefined> {
     await this.pending.settle(lookup.baseKey, signal);
-    const stored = await this.storage.get(this.keyOf(lookup));
+    let stored: Response | undefined;
+    try {
+      stored = await this.storage.get(this.keyOf(lookup));
+    } catch {
+      // An unavailable storage (e.g. Redis down) is a miss, not a failed request
+      return undefined;
+    }
     // Exact comparison on top of the digest in the key; unknown (custom storage) counts as equal
     if (!stored || (storedCredentials(stored) ?? lookup.credentials) !== lookup.credentials) {
       return undefined;
     }
+    // This caller wants to see redirects, not the page behind one
+    if (lookup.request.redirect === "manual" && stored.redirected) return undefined;
     return stored;
   }
 
@@ -103,6 +111,9 @@ export class ResponseStore {
       return;
     }
     this.pending.invalidate(baseKey);
-    await Promise.all(this.variants.take(baseKey).map((key) => this.storage.delete(key)));
+    // The write has succeeded: a storage error must not make the caller send it again
+    await Promise.allSettled(
+      this.variants.take(baseKey).map(async (key) => this.storage.delete(key))
+    );
   }
 }

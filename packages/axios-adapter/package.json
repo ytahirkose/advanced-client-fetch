@@ -1,7 +1,7 @@
 {
   "name": "advanced-client-fetch-axios-adapter",
-  "version": "1.7.2",
-  "description": "Axios-compatible adapter for Advanced Client Fetch with a modern fetch-based architecture.",
+  "version": "1.8.0",
+  "description": "The axios API on top of advanced-client-fetch: interceptors, defaults, transforms, CancelToken and axios error codes, sent through fetch.",
   "type": "module",
   "private": false,
   "main": "./dist/index.cjs",
@@ -32,17 +32,19 @@
   },
   "keywords": [
     "axios",
-    "adapter",
-    "http",
-    "client",
+    "axios-adapter",
+    "axios-compatible",
+    "axios-alternative",
     "fetch",
-    "compatibility",
+    "http-client",
+    "interceptors",
+    "ssrf",
     "typescript",
     "node",
     "browser"
   ],
   "author": {
-    "name": "Yasar Tahir Kose",
+    "name": "Yaşar Tahir Köse",
     "email": "ytahirkose@gmail.com",
     "url": "https://github.com/ytahirkose"
   },

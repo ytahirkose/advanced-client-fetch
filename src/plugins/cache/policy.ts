@@ -37,9 +37,26 @@ export function defaultValidateResponse(response: Response): boolean {
   return !directives.noStore && !directives.private;
 }
 
+/**
+ * How long (ms) a response may be reused. The time it already spent in a CDN or proxy cache (`Age`)
+ * counts (RFC 9111 §4.2.3); without freshness headers it is `defaultTTL`.
+ */
 export function calculateTTL(response: Response, defaultTTL: number): number {
+  const lifetime = freshnessLifetime(response);
+  if (lifetime === undefined) return defaultTTL;
+  const age = /^\s*(\d+)/.exec(response.headers.get("age") ?? "");
+  return Math.max(lifetime - (age ? Number(age[1]) * 1000 : 0), 0);
+}
+
+/** `Cache-Control: must-revalidate`: never serve it stale (RFC 9111 §5.2.2.2) */
+export function mustRevalidate(response: Response): boolean {
+  return /must-revalidate/i.test(response.headers.get("cache-control") ?? "");
+}
+
+/** Freshness lifetime (ms) the server gave; `undefined` when it gave none. */
+function freshnessLifetime(response: Response): number | undefined {
   const cacheControl = response.headers.get("cache-control")?.toLowerCase();
-  if (!cacheControl) return expiresTTL(response) ?? defaultTTL;
+  if (!cacheControl) return expiresTTL(response);
 
   // no-cache requires revalidation before every reuse; no-store forbids storage
   const directives = reuseDirectives(response);
@@ -60,7 +77,7 @@ export function calculateTTL(response: Response, defaultTTL: number): number {
   // default TTL
   if (/max-age|s-maxage/.test(cacheControl)) return 0;
 
-  return expiresTTL(response) ?? defaultTTL;
+  return expiresTTL(response);
 }
 
 /**

@@ -1,13 +1,10 @@
 # advanced-client-fetch
 
-Fetch-based HTTP client for Node.js 18+, browsers, Edge, Deno, and Bun with per-hop SSRF validation, bounded SSE/NDJSON streaming, and composable plugins. Zero runtime dependencies.
+An HTTP client built on `fetch` that can safely request URLs you do not control, such as a webhook address from a user or a link picked by an LLM. It checks every address and every redirect, so such a URL cannot reach your internal network.
 
 [![npm](https://img.shields.io/npm/v/advanced-client-fetch.svg)](https://www.npmjs.com/package/advanced-client-fetch)
 [![CI](https://github.com/ytahirkose/advanced-client-fetch/actions/workflows/ci.yml/badge.svg)](https://github.com/ytahirkose/advanced-client-fetch/actions/workflows/ci.yml)
-[![Demo](https://img.shields.io/badge/demo-live-0ea5e9)](https://ytahirkose.github.io/advanced-client-fetch/)
 [![License](https://img.shields.io/badge/license-MIT-yellow.svg)](https://github.com/ytahirkose/advanced-client-fetch/blob/main/LICENSE)
-
-[Demo](https://ytahirkose.github.io/advanced-client-fetch/) · [Guide](https://github.com/ytahirkose/advanced-client-fetch/blob/main/docs/GUIDE.md) · [Security](https://github.com/ytahirkose/advanced-client-fetch/blob/main/SECURITY.md) · [Axios Adapter](https://github.com/ytahirkose/advanced-client-fetch/blob/main/packages/axios-adapter/README.md) · [Changelog](https://github.com/ytahirkose/advanced-client-fetch/blob/main/CHANGELOG.md)
 
 ## Install
 
@@ -15,79 +12,106 @@ Fetch-based HTTP client for Node.js 18+, browsers, Edge, Deno, and Bun with per-
 npm install advanced-client-fetch
 ```
 
-- `advanced-client-fetch`: core client, SSRF guards, `createSafeFetchTool`, bounded SSE/NDJSON parsers, Standard Schema validation, `createMockTransport`.
-- `advanced-client-fetch/all`: core plus plugins (`retry`, `cache`, `dedupe`, `rateLimit`, `circuitBreaker`, `idempotencyKey`) and runtime presets.
+Works on Node.js 18+, Bun, Deno, edge runtimes and in browsers. No runtime dependencies. Use Node.js 22 or newer if you can: 18 and 20 no longer get security fixes.
 
-## Quick Start
+## Fetch a URL you do not trust
 
 ```ts
-import { createNodeDnsResolver, createSafeClient } from 'advanced-client-fetch';
-import { retry } from 'advanced-client-fetch/all';
+import { createNodeDnsResolver, createSafeClient, isSecurityError } from 'advanced-client-fetch';
 
-const safeFetch = createSafeClient({
+const http = createSafeClient({
   timeout: 5000,
-  maxRedirects: 5,
   maxResponseSize: 5 * 1024 * 1024,
-  resolveHost: createNodeDnsResolver({ ttlMs: 0 }),
-  blockHttpsDowngrade: true,
-  plugins: [retry({ retries: 2 })],
+  resolveHost: createNodeDnsResolver()
 });
 
-const { data, status } = await safeFetch.get('https://api.example.com/feed');
+try {
+  const { data, status } = await http.get('https://example.com/');
+  console.log(status, data);
+} catch (error) {
+  if (isSecurityError(error)) console.error('Blocked:', error.message);
+  else throw error;
+}
 ```
 
-`createSafeClient` validates the initial URL and every redirect hop (`redirect: 'manual'`), blocks loopback/private/metadata IP ranges (including IPv4-mapped/translated IPv6), and strips `DEFAULT_SENSITIVE_HEADERS` on cross-origin redirects.
+Every method resolves to `{ data, status, headers, ... }` with the parsed body in `data`. Statuses other than 2xx throw a `ClientError` or `ServerError`.
 
-## AI Agent Tool & Bounded Streaming
+`createSafeClient` rejects private, loopback and cloud metadata addresses, checks each redirect before following it, and removes credential headers when a redirect leaves the origin. With `resolveHost` it also checks the addresses a host name resolves to.
+
+## Give an LLM a fetch tool
 
 ```ts
-import { createClient, createSafeFetchTool, toAnthropicTool } from 'advanced-client-fetch';
+import { createSafeFetchTool, toAnthropicTool } from 'advanced-client-fetch';
 
-const fetchUrl = createSafeFetchTool({
-  maxBytes: 2 * 1024 * 1024,
-  timeoutMs: 15_000,
-  maxChars: 20_000,
-  allowedContentTypes: ['text/', 'application/json'],
-  allowedDomains: ['docs.example.com'],
-  returnErrors: true,
-});
+const fetchUrl = createSafeFetchTool({ returnErrors: true });
 
-const tool = toAnthropicTool(fetchUrl); // also: toOpenAITool, toAISDKTool
+const tools = [toAnthropicTool(fetchUrl)]; // or toOpenAITool, toAISDKTool
+const result = await fetchUrl.execute({ url: 'https://example.com/' });
+```
+
+The tool returns plain text with a size limit and a deadline. With `returnErrors` a failure comes back as `{ url, error: { code, message } }`, which you can hand to the model. The [guide](https://github.com/ytahirkose/advanced-client-fetch/blob/main/docs/GUIDE.md) shows how to register it with OpenAI, Anthropic, the Vercel AI SDK and MCP servers.
+
+## Read a stream
+
+```ts
+import { createClient } from 'advanced-client-fetch';
 
 const llm = createClient({ baseURL: 'https://api.openai.com' });
+
 for await (const event of llm.sse('/v1/chat/completions', {
   method: 'POST',
   headers: { authorization: `Bearer ${process.env.OPENAI_API_KEY}` },
-  body: { model: 'gpt-4o-mini', stream: true, messages: [{ role: 'user', content: 'Hi' }] },
-  maxEventBytes: 1024 * 1024,
-  maxEvents: 1000,
+  body: {
+    model: process.env.OPENAI_MODEL,
+    stream: true,
+    messages: [{ role: 'user', content: 'Hi' }]
+  },
+  maxEventBytes: 1024 * 1024
 })) {
   process.stdout.write(event.data);
 }
 ```
 
-## Security Notes
+`client.ndjson()` does the same for newline-delimited JSON.
 
-`createSafeFetchTool()` checks DNS by default on Node.js, Bun, and Deno. `createSafeClient()` checks IP literals only unless you pass `resolveHost: createNodeDnsResolver()`, and on Node.js you should also pass `createSafeLookup()` via an undici `Agent` dispatcher to close the DNS-rebinding window. Set `allowAbsoluteUrls: false` when paths come from user or LLM input so default credentials stay on `baseURL`. Full threat model and limits: [SECURITY.md](https://github.com/ytahirkose/advanced-client-fetch/blob/main/SECURITY.md).
+## What else is in the package
 
-## Core API
+`advanced-client-fetch` has the client, the SSRF checks, the fetch tool, the stream parsers, a cookie jar, response validation with any Standard Schema library (Zod, Valibot, ArkType) and `createMockTransport` for tests.
 
-| Export | Entry point | Purpose |
-| --- | --- | --- |
-| `createSafeClient` / `createSafeLookup` | `advanced-client-fetch` | Hop-by-hop SSRF client and connect-time Node.js DNS guard |
-| `createSafeFetchTool` | `advanced-client-fetch` | Bounded `fetch_url` tool with HTML stripping and provider adapters |
-| `client.sse` / `client.ndjson` | `advanced-client-fetch` | Bounded SSE and NDJSON stream parsers |
-| `createClient` + `schema` option | `advanced-client-fetch` | Fetch client with Standard Schema response validation |
-| `createMockTransport` | `advanced-client-fetch` | In-memory transport for offline tests |
-| `retry`, `cache`, `dedupe`, `rateLimit`, `circuitBreaker` | `advanced-client-fetch/all` | Composable resilience plugins and runtime presets |
+`advanced-client-fetch/all` adds plugins and presets for each runtime:
 
-## When to use
+```ts
+import { cache, createClient, dedupe, retry } from 'advanced-client-fetch/all';
 
-Use `ky` if you want a minimal fetch wrapper without SSRF or streaming helpers, `undici` if you are Node-only and want direct dispatcher control, or `guarded-fetch` if you only need a guarded `fetch` function on Node.js. Pick `advanced-client-fetch` when you need zero-dependency SSRF checks, bounded SSE/NDJSON, AI `fetch_url` tool adapters, and optional retry/cache plugins in one package across runtimes.
+const api = createClient({
+  baseURL: 'https://api.example.com',
+  plugins: [retry({ retries: 2 }), cache({ ttl: 60_000 }), dedupe()]
+});
+```
 
-## Docs
+The other plugins are `cacheWithSWR`, `timeout`, `rateLimit`, `circuitBreaker`, `idempotencyKey`, `metrics`, `progress` and `xsrf`.
 
-- [Full Guide](https://github.com/ytahirkose/advanced-client-fetch/blob/main/docs/GUIDE.md) · [Migration](https://github.com/ytahirkose/advanced-client-fetch/blob/main/MIGRATION.md) · [Changelog](https://github.com/ytahirkose/advanced-client-fetch/blob/main/CHANGELOG.md)
-- [SECURITY.md](https://github.com/ytahirkose/advanced-client-fetch/blob/main/SECURITY.md) · [AGENTS.md](https://github.com/ytahirkose/advanced-client-fetch/blob/main/AGENTS.md) · [llms.txt](https://github.com/ytahirkose/advanced-client-fetch/blob/main/llms.txt) · [llms-full.txt](https://github.com/ytahirkose/advanced-client-fetch/blob/main/llms-full.txt)
+A bundle with only `createClient` is about 14 KB gzipped, with `createSafeClient` about 17 KB.
 
-MIT © [Yasar Tahir Kose](https://github.com/ytahirkose)
+Coming from axios? [`advanced-client-fetch-axios-adapter`](https://github.com/ytahirkose/advanced-client-fetch/blob/main/packages/axios-adapter/README.md) keeps the axios API on top of this client.
+
+## Limits
+
+- `createClient` does no SSRF checks. Use `createSafeClient` or `createSafeFetchTool` for URLs from outside.
+- `createSafeClient` without `resolveHost` only checks IP addresses written in the URL. `createSafeFetchTool` checks DNS by default on Node.js, Bun and Deno.
+- `fetch` looks the name up again after the check, so a hostile DNS server can still change its answer in between. On Node.js, [`createSafeLookup`](https://github.com/ytahirkose/advanced-client-fetch/blob/main/docs/GUIDE.md) closes that gap.
+- Browsers hide redirect targets, so run the safe client on a server.
+- Caches, rate limits and circuit breakers live in the memory of one process, unless you pass the cache your own storage.
+
+If you only need a small `fetch` wrapper for your own API, [ky](https://github.com/sindresorhus/ky) is smaller.
+
+## Links
+
+- [Guide](https://github.com/ytahirkose/advanced-client-fetch/blob/main/docs/GUIDE.md) and [API reference](https://github.com/ytahirkose/advanced-client-fetch/blob/main/docs/api.md)
+- [Security model](https://github.com/ytahirkose/advanced-client-fetch/blob/main/SECURITY.md)
+- [Migration from axios and between versions](https://github.com/ytahirkose/advanced-client-fetch/blob/main/MIGRATION.md)
+- [Demo](https://ytahirkose.github.io/advanced-client-fetch/)
+- [Changelog](https://github.com/ytahirkose/advanced-client-fetch/blob/main/CHANGELOG.md)
+- For coding agents: [llms.txt](https://github.com/ytahirkose/advanced-client-fetch/blob/main/llms.txt)
+
+MIT © [Yaşar Tahir Köse](https://github.com/ytahirkose)

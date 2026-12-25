@@ -30,13 +30,16 @@ beforeAll(async () => {
       res.setHeader("content-type", "application/json");
       return void res.end("{oops");
     }
-    const { "x-a": a, authorization } = req.headers;
+    const { "x-a": a, authorization, accept } = req.headers;
     // The multipart boundary differs per request
     const type = req.headers["content-type"]?.split(";")[0];
     const fields = type === "multipart/form-data" ? formFields(chunks) : undefined;
     const body = fields ? undefined : Buffer.concat(chunks).toString();
     res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify({ method: req.method, url: req.url, a, authorization, fields, body }));
+    const echo = { method: req.method, url: req.url, a, authorization, accept, fields, body };
+    // Bodies whose type axios sets itself
+    const typed = url.pathname === "/typed" ? { ...echo, type } : echo;
+    res.end(JSON.stringify(typed));
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -98,6 +101,29 @@ const requests: Case[] = [
         )
         .then(data)
   ],
+  [
+    "nested arrays in a form",
+    (c) =>
+      c
+        .post(
+          "/echo",
+          { b: { c: [1, 2] }, l: [{ x: 1 }] },
+          { headers: { "Content-Type": "application/x-www-form-urlencoded" } }
+        )
+        .then(data)
+  ],
+  ["a string body", (c) => c.post("/typed", "a=1&b=2").then(data)],
+  ["a Date body", (c) => c.put("/typed", new Date(0)).then(data)],
+  [
+    "text and JSON text as application/json",
+    (c) =>
+      Promise.all(
+        ["hi", '{"a":1}'].map((body) =>
+          c.post("/typed", body, { headers: { "Content-Type": "application/json" } }).then(data)
+        )
+      )
+  ],
+  ["an own Accept header", (c) => c.get("/echo", { headers: { accept: "text/csv" } }).then(data)],
   [
     "FormData with a given Content-Type",
     (c) => {

@@ -26,7 +26,11 @@ export function createRedirectSecurity(_options: SecurityOptions = {}): Middlewa
   };
 }
 
-async function assertRequestUrlSafe(url: string, options: SecurityOptions): Promise<void> {
+async function assertRequestUrlSafe(
+  url: string,
+  options: SecurityOptions,
+  signal?: AbortSignal
+): Promise<void> {
   if (!validateUrlForSSRF(url, options)) {
     throw reportViolation(options, {
       type: "ssrf",
@@ -34,7 +38,7 @@ async function assertRequestUrlSafe(url: string, options: SecurityOptions): Prom
       url
     });
   }
-  await assertResolvedAddressesSafe(url, options);
+  await assertResolvedAddressesSafe(url, options, signal);
 }
 
 /**
@@ -46,7 +50,7 @@ async function assertRequestUrlSafe(url: string, options: SecurityOptions): Prom
  */
 export function createSecurityMiddleware(options: SecurityOptions = {}): Middleware {
   return async (ctx: Context, next: () => Promise<void>) => {
-    await assertRequestUrlSafe(ctx.req.url, options);
+    await assertRequestUrlSafe(ctx.req.url, options, ctx.signal);
 
     const cleanedHeaders = cleanHopByHopHeaders(ctx.req.headers);
     const updatedReq = cloneRequest(ctx.req, { headers: cleanedHeaders });
@@ -128,7 +132,7 @@ function limitContextResponse(ctx: Context, maxSize: number, options: SecurityOp
  */
 export function createComprehensiveSecurity(options: SecurityOptions = {}): Middleware {
   return async (ctx: Context, next: () => Promise<void>) => {
-    await assertRequestUrlSafe(ctx.req.url, options);
+    await assertRequestUrlSafe(ctx.req.url, options, ctx.signal);
 
     if (
       options.maxRequestSize !== undefined &&

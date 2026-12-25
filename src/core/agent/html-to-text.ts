@@ -89,6 +89,16 @@ function findTagEnd(html: string, start: number): number {
   return -1;
 }
 
+/** End of the comment whose text starts at `start`; as in browsers, also `<!-->`, `<!--->`, `--!>`. */
+function findCommentEnd(html: string, start: number): number {
+  if (html.startsWith(">", start)) return start + 1;
+  if (html.startsWith("->", start)) return start + 2;
+  COMMENT_END.lastIndex = start;
+  return COMMENT_END.test(html) ? COMMENT_END.lastIndex : html.length;
+}
+
+const COMMENT_END = /--!?>/g;
+
 /** One sticky-free, case-insensitive matcher per raw-text tag (`</script`, `</style`, ...). */
 const CLOSING_RAW_TAG: Record<string, RegExp> = {
   script: /<\/script(?=[\s/>])/gi,
@@ -128,8 +138,7 @@ export function stripHtmlToText(html: string): string {
     // HTML comment <!-- ... -->
     if (html.startsWith("<!--", i)) {
       if (i > textStart) out.push(html.slice(textStart, i));
-      const end = html.indexOf("-->", i + 4);
-      i = end === -1 ? len : end + 3;
+      i = findCommentEnd(html, i + 4);
       textStart = i;
       continue;
     }
@@ -155,10 +164,10 @@ export function stripHtmlToText(html: string): string {
     const isClosing = trimmed.startsWith("/");
     const nameMatch = /^\/?\s*([a-zA-Z][a-zA-Z0-9:-]*)/.exec(trimmed);
     const tagName = nameMatch ? nameMatch[1]!.toLowerCase() : "";
-    const isSelfClosing = rawTag.trimEnd().endsWith("/");
 
     if (!isClosing && SKIP_CONTENT_TAGS.has(tagName)) {
-      i = isSelfClosing ? tagEnd + 1 : findClosingRawTag(html, tagEnd + 1, tagName);
+      // `<script/>` is an ordinary start tag in HTML, so its content is skipped as well
+      i = findClosingRawTag(html, tagEnd + 1, tagName);
       out.push(" ");
       textStart = i;
       continue;

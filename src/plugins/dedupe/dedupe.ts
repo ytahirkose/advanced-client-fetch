@@ -14,7 +14,7 @@ import {
 } from "../shared/stored-response";
 import { sameVariant, variantOf } from "../shared/variant";
 import { abortErrorFrom } from "./caller-body";
-import { defaultDedupeKeyGenerator, selectingTuple } from "./keys";
+import { defaultDedupeKeyGenerator, fetchModeOf, selectingTuple } from "./keys";
 import { MemoryDedupeStorage } from "./memory-storage";
 import type { DedupePluginOptions } from "./options";
 import { OWN_REQUEST, SharedCall } from "./shared-call";
@@ -88,7 +88,8 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
       credentialHeaderNames(ctx, pluginSensitiveHeaders)
     );
     const selecting = selectingTuple(ctx.req.headers);
-    const key = `${method}|${await keyGenerator(ctx.req)}${credentials ? `|cred:${credentialDigest(credentials)}` : ""}${selecting ? `|sel:${selecting}` : ""}`;
+    const mode = fetchModeOf(ctx.req);
+    const key = `${method}|${await keyGenerator(ctx.req)}${credentials ? `|cred:${credentialDigest(credentials)}` : ""}${selecting ? `|sel:${selecting}` : ""}${mode ? `|mode:${mode}` : ""}`;
     const isSafe = SAFE_METHODS.includes(method as HttpMethod);
     const directives = requestDirectives(ctx.req);
     // A `no-cache` / `no-store` / `cache: false` request must not join a call that an inner cache
@@ -97,7 +98,10 @@ export function dedupe(options: DedupePluginOptions = {}): Middleware {
     const canUseCompletedCache = maxAge > 0 && isSafe && !selecting && !directives.noStore;
 
     if (canUseCompletedCache && !directives.noCache) {
-      const cachedEntry = await storage.get(key);
+      // An unavailable storage is a miss, not a failed request
+      const cachedEntry = await Promise.resolve()
+        .then(() => storage.get(key))
+        .catch(() => undefined);
       const names = cachedEntry ? varyNames(cachedEntry.response) : [];
       if (
         cachedEntry &&

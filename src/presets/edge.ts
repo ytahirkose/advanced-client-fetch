@@ -10,7 +10,7 @@ import { buildPresetClient, RECIPES, withUserAgent } from "./build-client";
 
 export interface EdgePresetOptions extends PresetOptions {}
 
-/** Client with retry, timeout and in-flight deduplication for Edge runtimes; at most 3 redirects */
+/** Client with retry, timeout and in-flight deduplication for Edge runtimes */
 export function createEdgeClient(options: EdgePresetOptions = {}): Client {
   return buildPresetClient(
     { ...options, maxRedirects: options.maxRedirects ?? 3 },

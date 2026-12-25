@@ -77,7 +77,8 @@ const { data } = await client.get<User[]>('/users', { query: { page: 1 } });
 | `maxContentLength` / `maxBodyLength` | `number` | Response / request byte limits (`ValidationError`) |
 | `maxRedirects` | `number` | `0` disables redirect following |
 | `onResponse` / `onError` | callbacks | Raw `Response` after success / final error before rejection |
-| `retry` / `cache` | `false \| options` | Per-request overrides read by the `retry()` / `cache()` plugins |
+| `retry` | `false \| options` | Overrides the `retry()` plugin for this request |
+| `cache` | `false` | Skips the `cache()` / `cacheWithSWR()` plugin for this request |
 | `onUploadProgress` / `onDownloadProgress` | callbacks | Used by the `progress()` plugin |
 | `xsrfCookieName` / `xsrfHeaderName` | `string` | Used by the `xsrf()` plugin |
 | `meta` | `Record<string, any>` | Custom metadata exposed as `ctx.meta` |
@@ -134,7 +135,7 @@ Library errors are passed through unchanged; other errors thrown by your middlew
 - `isSafeUrl(url, options?)` / `validateUrlForSSRF(url, options?)`, `isPrivateIP(ip)`, `isLocalhost(host)`,
   `isIPAddress(value)`, `isDisallowedAddress(host, { allowPrivateIPs?, allowLocalhost? })`.
 - `createSafeLookup(options?)` — Node.js connect-time guard (`dns.lookup`-compatible) for undici
-  `Agent({ connect: { lookup } })` / `http(s).Agent({ lookup })`. Options: `allowPrivateIPs`,
+  `Agent({ connect: { lookup } })` (undici 7 on Node.js 22 and 24) / `http(s).Agent({ lookup })`. Options: `allowPrivateIPs`,
   `allowLocalhost`, `isAllowed(address, family, hostname)`, `onBlocked(info)`, `lookup` (custom
   resolver). Blocked connections fail with `code: 'ESSRF'` (`SecurityError` through the client).
 - `createNodeDnsResolver({ ttlMs?, maxEntries? })` — `resolveHost` implementation (Node.js).
@@ -174,7 +175,8 @@ Library errors are passed through unchanged; other errors thrown by your middlew
 - `isSafeFetchToolError(value)` — type guard for the failure shape; `toSafeFetchToolError(error, url)`
   maps any error to it.
 - `toAnthropicTool(tool)` → `{ name, description, input_schema }`.
-- `toOpenAITool(tool, { strict? })` → `{ type: 'function', function: { name, description, parameters, strict? } }`.
+- `toOpenAITool(tool, { strict? })` → `{ type: 'function', function: { name, description, parameters, strict? } }`
+  (Chat Completions; for the Responses API spread `.function` next to `type`).
 - `toAISDKTool(tool, jsonSchema?)` → `{ description, inputSchema, execute(input, { abortSignal? }) }`
   (`AISDKToolLike`) for the Vercel AI SDK `tools` map; pass the SDK's `jsonSchema` helper (no dependency).
 - `stripHtmlToText(html)` — linear-time HTML → text.
@@ -255,14 +257,14 @@ a wrapper `Response` and its clones; internal helper for the bundled plugins).
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `ttl` | `300000` | TTL in ms (`Cache-Control: max-age` wins, then `Expires`; a past or invalid `Expires` (strict HTTP-date) is not stored) |
-| `storage` | `MemoryCacheStorage` | Storage implementation |
-| `keyGenerator` | `METHOD:url` | Cache key |
+| `ttl` | `300000` | TTL in ms for responses without freshness headers. `max-age`, `s-maxage` and `Expires` win, less the response's `Age` |
+| `storage` | `MemoryCacheStorage` | Storage implementation. If it fails, a read counts as a miss and a write or delete is ignored |
+| `keyGenerator` (or `key`) | `METHOD:url` | Cache key |
 | `cacheAuthenticated` | `false` | Cache requests with credentials: `Authorization`, `Cookie` and, since 1.9.1, the other `DEFAULT_SENSITIVE_HEADERS` (`X-API-Key`, `Api-Key`, `X-Auth-Token`, `Private-Token`, ...) and the client's / plugin's `sensitiveHeaders`. Since 1.9.1 entries are kept per credential set (keyed digest in the key, exact comparison on every hit) |
 | `sensitiveHeaders` | - | Extra credential headers |
 | `maxTotalBytes` | 50 MiB | Total body bytes of the default `MemoryCacheStorage` (`new MemoryCacheStorage(maxEntries, maxTotalBytes)`), LRU |
 | `validateResponse` | `200`/`203`, not `no-store`/`private` (SWR also `no-cache`, `max-age=0`) | Storability check; `206` and `Range` requests are never cached |
-| `staleTtl` (SWR) | `ttl` | Extra stale window |
+| `staleTtl` (SWR) | `ttl` | Extra stale window (not used for `must-revalidate` responses) |
 | `revalidateTimeout` (SWR) | `30000` | Deadline of a background revalidation |
 | `revalidate` (SWR) | middleware chain | Custom background fetcher (runs on its own context and signal) |
 | `cacheOnlyGET` | `true` | `false` also caches other methods (body included in the key) |
@@ -340,7 +342,7 @@ Supports `allowAbsoluteUrls: false` (client-wide or per request; `//host` become
 a constructor (`new CancelToken((cancel) => ...)`) and via `CancelToken.source()`; `create()` starts
 from the instance's current `defaults` (axios semantics); response headers have case-insensitive `get()` / `has()`.
 
-Error codes: `ERR_BAD_REQUEST` (4xx), `ERR_BAD_RESPONSE` (5xx), `ERR_NETWORK`, `ECONNABORTED`
+Error codes: `ERR_BAD_REQUEST` (4xx), `ERR_BAD_RESPONSE` (other statuses), `ERR_NETWORK`, `ECONNABORTED`
 (timeout), `ERR_CANCELED`. `error.response.data` holds the parsed body.
 
 ## Presets API (`advanced-client-fetch/all`)

@@ -1,12 +1,8 @@
-# Advanced Client Fetch — Full Guide
+# Guide
 
-> Fetch-first universal HTTP client for Node.js, Browsers, Edge, Deno, and Bun with composable middleware plugins, in-memory response caching, in-flight request deduplication, SSRF hardening, and an Axios-compatible adapter.
-
-- **[Live Interactive Demo →](https://ytahirkose.github.io/advanced-client-fetch/)**
-- **[Root README →](https://github.com/ytahirkose/advanced-client-fetch/blob/main/README.md)**
-- **[Axios Adapter README →](https://github.com/ytahirkose/advanced-client-fetch/blob/main/packages/axios-adapter/README.md)**
-
----
+How to use `advanced-client-fetch` and its plugins. For every option see the
+[API reference](https://github.com/ytahirkose/advanced-client-fetch/blob/main/docs/api.md); for a first
+look see the [README](https://github.com/ytahirkose/advanced-client-fetch/blob/main/README.md).
 
 ## Installation
 
@@ -16,11 +12,13 @@ npm install advanced-client-fetch
 npm install advanced-client-fetch-axios-adapter
 ```
 
-Entry points:
-- `advanced-client-fetch` — lightweight core client, error hierarchy, interceptors, cookie jar, SSRF security utilities.
-- `advanced-client-fetch/all` — core + all plugins (`retry`, `timeout`, `cache`, `dedupe`, `rateLimit`, `circuitBreaker`, `metrics`, `progress`, `xsrf`, `idempotencyKey`, `proxy`, `httpAgents`) + platform presets.
+There are two entry points:
 
-Supported runtimes: Node.js 18+ (Node 18 is EOL; covered by a runtime smoke test in CI), browsers, Edge runtimes, Deno and Bun.
+- `advanced-client-fetch`: the client, errors, cookie jar, SSRF checks, fetch tool and stream parsers.
+- `advanced-client-fetch/all`: the same plus all plugins and the runtime presets.
+
+Both run on Node.js 18+, Bun, Deno, edge runtimes and in browsers. Node.js 18 and 20 no longer get
+security fixes, so prefer 22 or newer.
 
 ---
 
@@ -61,22 +59,16 @@ Request bodies: plain objects/arrays are JSON-encoded; strings, `Blob`, `FormDat
 `ArrayBuffer`, typed arrays / `Buffer` / `DataView` are sent as-is, and `ReadableStream` bodies are
 streamed (`duplex: 'half'` is set automatically).
 
-Useful per-request options: `timeout`, `signal`, `responseType`, `maxContentLength`, `maxBodyLength`,
-`maxRedirects: 0` (do not follow redirects), `onResponse`, `onError`, `schema`, `fetchOptions`,
-`allowAbsoluteUrls`, and plugin overrides
-`retry: false | {...}`, `cache: false`, `onUploadProgress` / `onDownloadProgress` (with the `progress()`
-plugin). Options such as `proxy`, `httpAgent`, `decompress`, `maxRate` are accepted for typing
-compatibility only and have no effect (they are marked `@deprecated`); use a custom `transport` instead.
+Options you can pass per request: `query`, `headers`, `timeout`, `signal`, `responseType`, `schema`,
+`maxContentLength`, `maxBodyLength`, `maxRedirects: 0` (do not follow redirects), `fetchOptions`,
+`allowAbsoluteUrls`, `onResponse`, `onError`, `cache: false` and `retry: false | {...}` for the plugins, and
+`onUploadProgress` / `onDownloadProgress` with the `progress()` plugin. Some axios options (`proxy`, `httpAgent`,
+`decompress`, `maxRate`) exist in the types but do nothing; they are marked `@deprecated`.
 
-Set `cookies: true` (or pass a `CookieJar`) to enable an automatic server-side cookie jar. The built-in
-`MemoryCookieJar` follows the essentials of RFC 6265: `Domain` cookies reach subdomains (host-only
-cookies do not), same-name cookies on different paths coexist, `Max-Age` beats `Expires`, `Secure` /
-`__Secure-` / `__Host-` rules are enforced (prefixes matched case-insensitively; an `http:` response cannot
-overwrite or shadow a `Secure` cookie, RFC 6265bis) and values are sent back exactly as received. Since 1.9.0 it
-also refuses "supercookies": a `Domain=` naming a public suffix (`com`, `co.uk`, `github.io`, ... from a
-small built-in list) is rejected unless it equals the host (then the cookie is host-only), `Domain=` on
-IP hosts must match exactly, and cookies with control characters are dropped. The jar is bounded
-(oldest evicted) and cookies are stored for the final URL after redirects:
+`cookies: true` keeps cookies between requests on a server (browsers do that themselves). The jar follows
+RFC 6265: domain and path rules, `Secure`, expiry and the `__Host-` and `__Secure-` prefixes. It refuses cookies
+for a public suffix such as `com` or `github.io`, but knows only a few of them. If you talk to hosts of different
+owners under one suffix, pass a complete list:
 
 ```typescript
 import { createClient, createCookieJar } from 'advanced-client-fetch';
@@ -94,13 +86,10 @@ const client = createClient({ cookies: jar });
 `createDomainCookieMiddleware(jar, ['example.com'])` limits the jar to the listed domains (and their
 subdomains).
 
-**Timeouts and streams.** `timeout` covers the time until the response headers arrive (and the body
-for parsed response types). For `responseType: 'stream'`, `client.sse()` and `client.ndjson()` the
-timer stops at the headers, but your `signal` stays linked to the download until the body is fully
-read or cancelled, so `controller.abort()` always stops the transfer. `maxContentLength` is enforced
-while such bodies are read. For error statuses the body of a `'stream'` / `'document'` request (and of
-`sse()` / `ndjson()`) is not read: `error.data` is `undefined` and `error.response.body` is still
-readable, so an endless error stream cannot hang the call.
+**Timeouts and streams.** `timeout` covers the headers and the parsed body. For streams (`responseType: 'stream'`,
+`sse()`, `ndjson()`) it ends when the headers arrive; your `signal` still stops the download at any time, and
+`maxContentLength` is still enforced. If a stream request gets an error status, its body is not read:
+`error.data` is `undefined` and you can read `error.response.body`.
 
 **Query parameters.** `query` values are serialised with `URLSearchParams` semantics; arrays repeat
 the key, `Date` values become ISO 8601 strings and plain objects are JSON-encoded. Parameters are
@@ -115,21 +104,20 @@ by the default transport: an undici `dispatcher` (proxy, pool, DNS pinning), `ca
 cannot be bypassed. Custom transports receive them as the second argument.
 
 ```typescript
-import { ProxyAgent } from 'undici';
-const api = createClient({ fetchOptions: { dispatcher: new ProxyAgent('http://proxy:8080') } });
+import { ProxyAgent } from 'undici'; // undici@7 on Node.js 22 and 24
+const api = createClient({
+  baseURL: 'https://api.example.com',
+  fetchOptions: { dispatcher: new ProxyAgent('http://proxy:8080') }
+});
 await api.get('/feed', { fetchOptions: { cache: 'no-store' } });
 ```
 
 ### Keep requests on `baseURL` (`allowAbsoluteUrls: false`)
 
-By default an absolute URL passed to a method replaces `baseURL` (axios / fetch semantics); a
-protocol-relative `//other.host/...` is passed through as is (browsers resolve it against the page
-origin). If a path can come from user or LLM input, set `allowAbsoluteUrls: false`: every URL,
-including `https://other.host/...` and `//other.host/...`, is then resolved *below* `baseURL`, and since
-1.9.0 the path must stay below the `baseURL` path too (`../admin` and encoded forms such as
-`%2e%2e/admin`, `..%2fadmin` and other encoded dot segments reject with `ValidationError`). Default headers such as `Authorization` can therefore
-never reach another host or another part of the API. It can be overridden per request, and
-`isWithinBaseURL(url, baseURL)` exposes the same check.
+An absolute URL passed to a method replaces `baseURL`, as in axios. If the path comes from a user or an LLM, your
+default `Authorization` header could then go to another host. With `allowAbsoluteUrls: false` every URL stays below
+`baseURL`, and paths that climb out of it (`../admin`, `%2e%2e/admin`) reject with a `ValidationError`.
+`isWithinBaseURL(url, baseURL)` is the same check as a function.
 
 ```typescript
 const api = createClient({ baseURL: 'https://api.example.com/v1', allowAbsoluteUrls: false });
@@ -146,6 +134,8 @@ Schema, ...) can validate the parsed body. Invalid bodies reject with `Validatio
 and transforms applied). Types are not inferred, so pass the type argument:
 
 ```typescript
+import { z } from 'zod';
+
 const Todo = z.object({ id: z.number(), title: z.string() });
 const { data } = await api.get<z.infer<typeof Todo>>('/todos/1', { schema: Todo });
 ```
@@ -190,7 +180,17 @@ const api = createClient({
 
 ### Retry (`retry`, `retryIdempotent`, `retryAll`)
 
-Retries network errors, per-attempt timeouts and retryable HTTP status codes (`408`, `429`, `500`, `502`, `503`, `504`) using exponential backoff with full jitter, respects `Retry-After` (capped by `retryAfterCap`, default `maxDelay`), supports `timeoutPerAttempt` (until the headers) / `totalTimeout` (what is left of it also bounds reading a buffered body; streamed/raw responses stay open), updates `ctx.retryCount`, and never retries user aborts. Each attempt sends a fresh clone of the request, so `retryAll()` can replay `POST` bodies. Only `GET`/`HEAD`/`OPTIONS` are retried by default. When `Retry-After` asks for longer than the cap, `retryAfterExceedsCap: 'cap'` (default) waits the cap and retries anyway, `'stop'` returns the response to the caller right away:
+Retries network errors, attempts that time out, and the statuses `408`, `429`, `500`, `502`, `503` and
+`504`. It waits longer after each attempt, with random jitter.
+
+- Only `GET`, `HEAD` and `OPTIONS` are retried. `retryAll()` also replays `POST` and other bodies; add
+  `idempotencyKey()` when you use it.
+- `Retry-After` is respected up to `retryAfterCap` (default `maxDelay`). If the server asks for more,
+  `retryAfterExceedsCap: 'cap'` (default) waits the cap and tries again, and `'stop'` returns the
+  response at once.
+- `timeoutPerAttempt` limits each attempt until its headers arrive. `totalTimeout` limits all attempts
+  together, including the time to read a parsed body.
+- A request that the caller aborted is never retried.
 
 ```typescript
 import { createClient, retry } from 'advanced-client-fetch/all';
@@ -205,8 +205,9 @@ const client = createClient({
       jitter: true,
       respectRetryAfter: true,
       retryAfterExceedsCap: 'stop', // Retry-After longer than retryAfterCap: return the 429/503 now
-      onRetry: ({ attempt, delay, error }) => {
-        console.log(`Attempt #${attempt} failed (${error.message}), retrying in ${delay}ms`);
+      onRetry: ({ attempt, delay, error, response }) => {
+        // `error` for a failed connection, `response` for a status such as 503
+        console.log(`Attempt ${attempt}: ${error?.message ?? response?.status}, next in ${delay} ms`);
       }
     })
   ]
@@ -215,7 +216,21 @@ const client = createClient({
 
 ### Request Deduplication (`dedupe`)
 
-Coalesces identical concurrent **in-flight** `GET`/`HEAD`/`OPTIONS` requests into a single transport call (since 1.9.2, for `GET`/`HEAD`/`OPTIONS` a response with `Set-Cookie` goes to the first waiting caller only; the others send their own request, so no caller receives another's session; unsafe methods deduplicated with `dedupeWithBody()` are never sent twice and keep sharing). Each caller gets its own response and keeps its own abort/timeout: one caller aborting does not reject the others, and the shared request is aborted only when every caller aborted. Since 1.9.3, `Range` and conditional headers (`If-None-Match`, …) are part of the key, and a response with `Vary` only goes to callers with equal values of the named headers; the others send their own request. Streaming requests (SSE / NDJSON / `responseType: 'stream'`) are never shared, and `dedupe()` works behind `retry()` (the preset order). The default key (`defaultDedupeKeyGenerator`) is method + URL + a hash of every `DEFAULT_SENSITIVE_HEADERS` credential header (`Authorization`, `Cookie`, `X-API-Key`, `Api-Key`, `X-Auth-Token`, `Private-Token`, ...) plus `Accept` and `Accept-Language` (`DEDUPE_KEY_HEADERS`; since 1.9.1, before only the first four credentials). Whatever the key generator (default or custom), the plugin adds credential separation: a keyed digest (random per-process key) of the credential headers (`DEFAULT_SENSITIVE_HEADERS` plus the client's and the plugin's `sensitiveHeaders`) is appended to the key, and a request only joins or reuses an entry whose credential headers are exactly equal to its own, so requests of different users are never merged, even if two keys collided. Keys and `onDedupe` never contain credential values. Nothing is remembered after the request completes unless you opt in with `maxAge` (applies to safe methods and 2xx responses only, and since 1.9.2 never to responses that `cache()` would not reuse either: `Set-Cookie`, `Cache-Control: no-store | private | no-cache`, `Vary: *`; since 1.9.3 other `Vary` responses only for equal header values; the response is kept once its whole body arrived, up to `maxEntryBytes`, default 5 MiB, and `maxTotalBytes`, default 50 MiB in total). `POST`/`PUT`/`PATCH`/`DELETE` are never deduplicated by default.
+Identical requests that run at the same time share one network call. Only `GET`, `HEAD` and `OPTIONS` are
+shared by default, and nothing is remembered once the call has finished.
+
+- Every caller gets its own response and keeps its own abort and timeout. The network call is aborted only
+  when all callers have aborted.
+- Requests with different credential headers are never merged. That covers `DEFAULT_SENSITIVE_HEADERS`
+  (`Authorization`, `Cookie`, `X-API-Key`, ...) and your own `sensitiveHeaders`, whatever `keyGenerator`
+  you use.
+- Requests also stay apart when `Accept`, `Accept-Language`, `Range`, conditional headers, the redirect
+  mode or the credentials mode differ, or a header named in the response's `Vary`.
+- A response with `Set-Cookie` goes to one caller. The others send their own request.
+- Streams (SSE, NDJSON, `responseType: 'stream'`) are never shared.
+
+`maxAge` keeps finished responses for that many milliseconds. It applies to 2xx responses that `cache()`
+would also store.
 
 ```typescript
 import { createClient, dedupe, MemoryDedupeStorage, getDedupeStats } from 'advanced-client-fetch/all';
@@ -235,7 +250,8 @@ const client = createClient({
 await getDedupeStats(storage); // { totalEntries, pendingRequests, cacheHits }
 ```
 
-`dedupeWithBody()` additionally includes the request body in the key (string / URLSearchParams / binary bodies; streams and FormData are never shared).
+`dedupeWithBody()` also shares `POST` and other methods when their bodies are equal. Streams and `FormData`
+are never shared.
 
 ### In-Memory Caching (`cache`, `cacheWithSWR`, `MemoryCacheStorage`)
 
@@ -244,35 +260,44 @@ import { createClient, cache, MemoryCacheStorage } from 'advanced-client-fetch/a
 
 const storage = new MemoryCacheStorage(500);
 const client = createClient({
+  baseURL: 'https://api.example.com',
   plugins: [cache({ ttl: 60000, storage })]
 });
 
 const r1 = await client.get('/feed'); // r1.meta.cacheHit === false
-const r2 = await client.get('/feed'); // r2.meta.cacheHit === true (0ms)
+const r2 = await client.get('/feed'); // r2.meta.cacheHit === true
 const r3 = await client.get('/feed', { cache: false }); // bypass for one request
 ```
 
-Only `GET` is cached (`cacheOnlyGET: false` also caches other methods and includes the body in the
-key), and only complete `200`/`203` responses (never `206` partial content; `Range`
-requests bypass the cache). Responses with `Set-Cookie`, streaming responses (SSE / NDJSON /
-`responseType: 'stream'`) and bodies larger than `maxEntryBytes` (default 5 MiB) are never stored. A
-request with `Cache-Control: no-store` bypasses the cache, `no-cache` skips the stored entry, and a
-successful `POST` / `PUT` / `PATCH` / `DELETE` invalidates cached entries of the same URL.
-`requireCacheHeaders: true` stores only responses with explicit freshness (`Cache-Control:
-max-age`/`s-maxage` or `Expires`; the Node.js presets set it); a past or invalid `Expires` (strict HTTP-date) means "not
-cacheable" and a future one sets the TTL. `MemoryCacheStorage` evicts the least
-recently used entry and keeps at most `maxTotalBytes` (default 50 MiB) of bodies. Requests carrying
-credentials (`Authorization`, `Cookie` and, since 1.9.1, the other `DEFAULT_SENSITIVE_HEADERS` such as
-`X-API-Key`, plus the client's / plugin's `sensitiveHeaders`) are not cached unless
-`cacheAuthenticated: true` (then entries are kept per credential set, compared exactly); `Cache-Control: no-store | no-cache | private` and `Vary: *` responses are
-never stored, and other `Vary` headers create per-variant entries. `cacheWithSWR` revalidates stale
-entries in the background through the remaining middleware chain and your `transport` (or a custom
-`revalidate` function), never via the global `fetch`; it follows the same `no-cache` / `max-age` /
-`Vary` rules (a `max-age` shorter than `ttl` shortens freshness).
+What is stored:
+
+- Complete `200` and `203` responses to `GET`. `cacheOnlyGET: false` adds other methods, with the body as
+  part of the key.
+- Never: responses with `Set-Cookie`, `Cache-Control: no-store`, `private` or `no-cache`, `Vary: *`,
+  streams, `Range` requests, and bodies above `maxEntryBytes` (5 MiB).
+- Requests with credentials (`Authorization`, `Cookie`, `X-API-Key` and the other
+  `DEFAULT_SENSITIVE_HEADERS`, or your `sensitiveHeaders`) are not cached. With `cacheAuthenticated: true`
+  they are, separately for each set of credentials.
+- Other `Vary` headers get one entry per variant.
+
+How long: `max-age`, then `s-maxage`, then `Expires`, less the `Age` the response already has. Without any of
+them the plugin's `ttl` applies. `requireCacheHeaders: true` stores only responses that have such a header;
+the Node.js presets set it.
+
+A request with `Cache-Control: no-store` skips the cache, `no-cache` asks the server again. A successful
+`POST`, `PUT`, `PATCH` or `DELETE` removes the entries of its URL.
+
+`MemoryCacheStorage` holds at most 50 MiB (`maxTotalBytes`) and drops the least recently used entry first. Your
+own `storage` may fail: a failed read counts as a miss, and a failed write or delete is ignored. An entry that
+could not be deleted stays until its TTL ends.
+
+`cacheWithSWR` answers with a stale entry and refreshes it in the background, through the plugins after it and
+your `transport`. A response with `must-revalidate` is never served stale.
 
 ### Timeout (`timeout`, `timeoutWithMessage`, `timeoutByMethod`)
 
-Aborts slow requests cleanly via `AbortController` and always clears its timer in `finally`:
+Ends a request that takes too long. The `timeout` client option does the same; the plugin lets you choose the
+message or the time per method:
 
 ```typescript
 import { createClient, timeout } from 'advanced-client-fetch/all';
@@ -284,14 +309,21 @@ const client = createClient({
 
 ### Additional Built-in Plugins
 
-- `rateLimit({ requests, window, algorithm })` — client-side limiter; `algorithm: 'fixed-window'` (default) or `'sliding-window'`. Requests over the limit are rejected (not queued) with a `RateLimitError` (`retryAfter` in ms). Since 1.9.0 the default key is the request origin (`defaultRateLimitKey`, one budget per upstream host); use `keyGenerator: (req) => req.url` for per-URL budgets.
-- `idempotencyKey({ header?, methods?, generate? })` — adds one `Idempotency-Key` (default methods `POST`, `PATCH`; `crypto.randomUUID()`) per logical request; every retry of that call reuses the key, whatever the plugin order (also as `plugins: [idempotencyKey()]` of a preset). A key set by the caller is kept.
-- `circuitBreaker({ failureThreshold, window, resetTimeout })` — trips open on repeated failures within a sliding window; open-circuit calls reject with `CircuitBreakerError`. One circuit per origin by default (since 1.8.0; use `keyGenerator: (req) => req.url` for per-URL circuits); only the half-open probe can close the circuit; storage is bounded by `maxEntries` (default 1000) and healthy circuits are dropped.
-- `metrics({ onMetrics, sampling })` — latency, status, retry count and size telemetry (a throwing `onMetrics` never fails the request)
-- `progress()` — upload/download progress; per-request callbacks come from `onUploadProgress` / `onDownloadProgress` request options
-- `xsrf()` — reads the XSRF token cookie (`document.cookie` in browsers, the request `Cookie` header elsewhere) and sends it as `X-XSRF-TOKEN` on same-origin unsafe requests. It never generates tokens or sets cookies.
-- `proxy()` / `httpAgents()` — **deprecated, informational only**: they store a proxy/agent on `ctx.state` but do not change how requests are sent. Use `fetchOptions: { dispatcher: new ProxyAgent(...) }` (undici) instead.
-- Composition helpers from core: `compose`, `conditional`, `once` (runs a middleware once per request), `parallel` (runs side-effect middleware concurrently, then sends the request once), `withErrorHandling`, `withTiming`, `withLogging`.
+- `rateLimit({ requests, window, algorithm })` rejects requests over the limit with a `RateLimitError`
+  (`retryAfter` in ms); it does not queue them. `algorithm` is `'fixed-window'` (default) or
+  `'sliding-window'`. The limit is per origin; use `keyGenerator: (req) => req.url` for one per URL.
+- `idempotencyKey({ header?, methods?, generate? })` adds an `Idempotency-Key` to `POST` and `PATCH`. All
+  retries of a call send the same key. A key you set yourself is kept.
+- `circuitBreaker({ failureThreshold, window, resetTimeout })` stops calling an origin after repeated failures
+  and rejects with `CircuitBreakerError` until a trial request succeeds.
+- `metrics({ onMetrics, sampling })` reports duration, status, retries and sizes of each request.
+- `progress()` enables the `onUploadProgress` and `onDownloadProgress` request options.
+- `xsrf()` sends the XSRF cookie as `X-XSRF-TOKEN` on same-origin unsafe requests. Your server has to set the
+  cookie.
+- `proxy()` and `httpAgents()` are deprecated and change nothing. Use `fetchOptions: { dispatcher }`.
+
+The core also exports helpers to combine middleware: `compose`, `conditional`, `once`, `parallel`,
+`withErrorHandling`, `withTiming`, `withLogging`.
 
 ### Writing a Custom Middleware
 
@@ -307,74 +339,77 @@ const logger: Middleware = async (ctx, next) => {
 
 ---
 
-## Security & SSRF Protection (`createSafeClient` & `createSSRFProtection`)
+## Requesting untrusted URLs (`createSafeClient`)
 
-Built-in hardening against Server-Side Request Forgery: IPv4 private/loopback/CGNAT/link-local/metadata (`169.254.169.254`), documentation and benchmark nets (`192.0.0.0/24`, `192.0.2.0/24`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`), multicast/reserved/broadcast, IPv6 (`::1`, `fe80::/10`, `fec0::/10`, `fc00::/7`, `ff00::/8`, Teredo `2001::/32`, `2001:2::/48`, `2001:10::/28`, `2001:20::/28`, `2001:db8::/32`, `3fff::/20`, `5f00::/16`), IPv4 embedded in IPv4-mapped, NAT64 (`64:ff9b::/96`) and 6to4 (`2002::/16`) addresses, **and per-hop HTTP redirect validation**.
+If a URL comes from a user, a webhook setting or an LLM, it may point at your own network
+(`http://localhost:6379`, `http://169.254.169.254/`). `createSafeClient` is `createClient` with checks against
+that (server-side request forgery, SSRF):
 
-> **DNS:** the checks above apply to IP-literal hosts. `createSafeClient` resolves hostnames only when
-> you pass `resolveHost: (hostname) => Promise<string[]>`; then every resolved address must pass.
-> Without it there is **no DNS-rebinding protection**. (`createSafeFetchTool` resolves by default on
-> Node.js / Bun / Deno since 1.9.0; see below.) Even with it, fetch resolves the name again; on Node.js
-> add the connect-time guard `createSafeLookup()` (below) for a strict guarantee.
->
-> **Address policy:** `allowLocalhost` governs loopback/unspecified addresses (`localhost`,
-> `127.0.0.0/8`, `::1`, `0.0.0.0`, `::`); `allowPrivateIPs` governs every other private/reserved range.
-> They are independent since 1.8.0 (`isDisallowedAddress(host, options)` exposes the rule).
->
-> **Host lists:** an `allowedHosts` / `blockedHosts` entry covers the host and its subdomains;
-> `*.example.com` or `.example.com` covers the subdomains only, `example.com:8443` one port, `*` every
-> host. International names may be written as such (`bücher.de`).
->
-> **Browsers:** `redirect: 'manual'` yields an opaque response whose target cannot be read, so
-> `createSSRFProtection` rejects it with a `SecurityError`; pass `validateRedirects: false` in browsers
-> if redirects must be followed.
+- The URL and every redirect target are checked before a request is sent to them. At most `maxRedirects` (5)
+  redirects are followed.
+- Blocked are loopback, private, link-local, cloud metadata, documentation, multicast and reserved addresses,
+  in every notation (`0x7f000001`, `::ffff:127.0.0.1`, NAT64, 6to4, ...).
+- Only `http:` and `https:` are allowed (`allowedProtocols`).
+- When a redirect leaves the origin, credential headers are removed: `DEFAULT_SENSITIVE_HEADERS` and the names
+  in `sensitiveHeaders`.
+- A redirect to a URL with `user:pass@` is rejected. `blockHttpsDowngrade: true` also rejects redirects from
+  `https:` to `http:`.
+- A streamed upload is not sent again after a `307` or `308`; the request fails instead.
 
-### `createSafeClient(options?)` — AI Agent `fetch_url` & Webhook Presets
+A blocked request rejects with a `SecurityError` and calls `onSecurityViolation`.
 
-`createSafeClient` wraps `createClient` with `createSSRFProtection({ validateRedirects: true, maxRedirects: 5, ...options })` enabled out of the box, plus request guards for `blockedHeaders` (stripped), `maxRequestSize`/`maxBodySize`, `maxResponseSize` (Content-Length and streamed byte count), `customValidators`, and an optional per-host sliding-window limit (`enableRateLimiting`, `rateLimitWindow`, `rateLimitMax`). Violations reject with `SecurityError` (or `RateLimitError`):
+**Host names.** Without `resolveHost` only IP addresses in the URL are checked. A public name that points to a
+private address passes. With `resolveHost: createNodeDnsResolver()` every resolved address must be public.
+`fetch` then looks the name up again, so add `createSafeLookup()` (below) if the DNS server itself may be
+hostile.
 
-- Validates the initial URL before any request executes.
-- Forces `redirect: 'manual'` and intercepts `301`, `302`, `303`, `307`, and `308` responses with a `Location` header.
-- Resolves each `Location` relative to the hop URL and re-runs `validateUrlForSSRF()` **before** issuing the next hop request (blocking `https://api.example.com/go` → `302 http://169.254.169.254/latest/meta-data/` before connecting).
-- Strips credential headers on cross-origin redirects: `DEFAULT_SENSITIVE_HEADERS` (`authorization`, `cookie`, `proxy-authorization`, `x-api-key`, `api-key`, `x-auth-token`, `x-access-token`, `x-goog-api-key`, `x-csrf-token`, `x-xsrf-token`, `private-token`, `x-amz-security-token`). Add your own with `sensitiveHeaders: ['x-my-token']` (names are added to the defaults, which are always stripped).
-- Rejects a redirect `Location` with `user:pass@`; `blockHttpsDowngrade: true` also rejects `https:` → `http:` hops.
-- Replays registered request bodies for `307`/`308` without buffering a copy; a streamed upload that would need a replay fails with `SecurityError` (`type: 'redirect'`).
-- Preserves HTTP method semantics (`303` → `GET`, `301`/`302` `POST` → `GET`, `307`/`308` → preserves method and body) and enforces `maxRedirects` (firing `onSecurityViolation` with `type: 'redirect'`).
+**Allow and block lists.** In `allowedHosts` and `blockedHosts`, `example.com` covers the host and its
+subdomains, `*.example.com` only the subdomains, and `example.com:8443` one port.
+
+**Your own network.** `allowLocalhost: true` permits loopback addresses, `allowPrivateIPs: true` all other
+private and reserved ranges. Neither implies the other.
+
+**Other limits.** `maxResponseSize` counts the decompressed bytes. `maxRequestSize` needs a known size, so
+streams and `FormData` are not measured. `blockedHeaders` are removed from requests. `customValidators` can
+reject a request. `enableRateLimiting` with `rateLimitMax` and `rateLimitWindow` limits requests per host.
+
+**Browsers** hide redirect targets, so redirects fail there. Run this on a server, or pass
+`validateRedirects: false`.
 
 ```typescript
-import { createSafeClient, isSafeUrl, createSSRFProtection } from 'advanced-client-fetch';
+import {
+  createClient,
+  createNodeDnsResolver,
+  createSafeClient,
+  createSSRFProtection,
+  isSafeUrl
+} from 'advanced-client-fetch';
 import { retry, timeout } from 'advanced-client-fetch/all';
 
-// AI Agent fetch_url tool or webhook dispatcher
 const safeClient = createSafeClient({
   timeout: 5000,
-  maxRedirects: 5,
-  validateRedirects: true,
   allowedProtocols: ['https:'],
-  resolveHost: async (host) =>
-    (await (await import('node:dns')).promises.lookup(host, { all: true })).map((a) => a.address),
+  resolveHost: createNodeDnsResolver(),
   onSecurityViolation: (violation) => {
     console.warn(`[SSRF blocked] ${violation.type}: ${violation.url}`);
   },
   plugins: [retry({ retries: 2 })]
 });
 
-// Safe external URL succeeds (and strips Auth header if redirected cross-origin)
 const res = await safeClient.get('https://api.example.com/article');
 
-// Or compose createSSRFProtection manually on an existing client:
+// Or add the check to any client:
 const customClient = createClient({
   plugins: [
     createSSRFProtection({
       allowedHosts: ['api.example.com', 'cdn.example.com'],
-      validateRedirects: true,
       maxRedirects: 3
     }),
     timeout({ timeout: 4000 })
   ]
 });
 
-// Standalone URL helpers:
+// Only check a URL (no DNS):
 isSafeUrl('https://api.example.com/users');                 // true
 isSafeUrl('https://127.0.0.1/admin');                       // false
 isSafeUrl('http://[::ffff:7f00:1]/');                       // false
@@ -383,13 +418,17 @@ isSafeUrl('http://169.254.169.254/latest/meta-data/');      // false
 
 ### Connect-time guard against DNS rebinding (`createSafeLookup`, Node.js)
 
-`createSafeLookup(options?)` returns a `dns.lookup`-compatible function for undici's
-`Agent({ connect: { lookup } })` (used by Node's built-in `fetch` through `dispatcher`) and for
-`http(s).Agent({ lookup })` (axios, got, `http.request`). It resolves the name, and if **any**
-returned address is disallowed the connection fails with an error whose `code` is `'ESSRF'`; the
-client reports it as `SecurityError` (`type: 'ssrf'`). Because the check runs on the address the
-socket really connects to, a DNS server cannot answer "public" to the pre-check and "private" to the
-connection.
+A DNS server can answer with a public address when the client checks a name and with a private one when `fetch`
+connects. `createSafeLookup()` checks the address the socket really connects to. It has the signature of
+`dns.lookup`, so it fits undici's `Agent` (used by Node's `fetch` through `dispatcher`) and
+`http(s).Agent({ lookup })`. If any returned address is not allowed, the request fails with a `SecurityError`.
+
+The `Agent` has to match the `fetch` of your Node.js version. On Node.js 22 and 24 install `undici@7`; with
+undici 8 every request there fails with `invalid onRequestStart method`. Node.js 26 works with both.
+
+```bash
+npm install undici@7
+```
 
 ```typescript
 import { Agent } from 'undici';
@@ -406,14 +445,13 @@ const dispatcher = new Agent({
 });
 
 const safe = createSafeClient({
-  resolveHost: createNodeDnsResolver(), // early, friendly rejection (optional)
-  fetchOptions: { dispatcher }          // authoritative connect-time check
+  resolveHost: createNodeDnsResolver(), // optional: rejects before connecting
+  fetchOptions: { dispatcher }
 });
 ```
 
-Notes: IP-literal URLs do not call `lookup` (`createSafeClient` rejects those itself); with an HTTP
-proxy the socket connects to the proxy, so only the proxy address is checked; `node:dns` is loaded
-lazily, so importing the package stays browser/Edge-safe.
+Keep `createSafeClient` in front: a URL with an IP address never calls `lookup`. Behind an HTTP proxy the socket
+connects to the proxy, so only the proxy's address is checked.
 
 ---
 
@@ -450,29 +488,45 @@ if (isSafeFetchToolError(out)) out.error.code; // e.g. 'url_not_allowed'
 else out.text;                                 // { url, status, contentType, text, truncated, bytesRead }
 ```
 
-**Default DNS check (since 1.9.0).** On Node.js / Bun / Deno the tool resolves every hostname
-(initial URL and each redirect hop) with `createNodeDnsResolver()` and requires every address to be
-public, so names such as `localtest.me` that resolve to `127.0.0.1` are blocked. It costs one cached
-lookup per host and fails closed when DNS is unavailable. Pass your own `resolveHost`, or
-`resolveHost: false` to only check IP literals. In browsers / Edge there is no DNS API and only
-IP-literal hosts are checked. The connect-time `createSafeLookup()` dispatcher above closes the
-remaining DNS-rebinding window.
+On Node.js, Bun and Deno the tool resolves the host name before each request and redirect, and every address must
+be public. It fails if DNS is not available. Pass your own `resolveHost`, or `false` to check only IP addresses
+in the URL. Browsers and edge runtimes have no DNS API, so only those are checked there.
 
-- **Anthropic Messages API:** `tools: [toAnthropicTool(fetchUrl)]`, then for each `tool_use` block call
-  `fetchUrl.execute(block.input)` and send the JSON result back as a `tool_result`.
-- **OpenAI Chat Completions / Responses:** `tools: [toOpenAITool(fetchUrl, { strict: true })]`.
-- **MCP servers:** register `{ name, description, inputSchema }` as-is and call `execute()` in the
-  `tools/call` handler.
-- **Vercel AI SDK:** `tools: { fetch_url: toAISDKTool(fetchUrl, jsonSchema) }` (pass the SDK's own
-  `jsonSchema` helper from `ai`; no dependency is added). The adapter forwards `{ abortSignal }`.
+How to register it:
 
-By default errors (`SecurityError`, timeout, `ValidationError`, `NetworkError`) reject `execute()`.
-With `returnErrors: true` they resolve to `{ url, error: { code, message } }` with `code` one of
-`invalid_input`, `url_not_allowed`, `too_large`, `unsupported_content_type`, `timeout`, `aborted`,
-`fetch_failed` (`SafeFetchToolErrorCode`); messages never contain resolved IP addresses, so the tool
-cannot be used as a DNS oracle. `isSafeFetchToolError(value)` narrows the result and
-`toSafeFetchToolError(error, url)` maps any error to the same shape. Non-2xx statuses resolve normally
-with their `status`, so the model can see a 404 page.
+- **Anthropic:** `tools: [toAnthropicTool(fetchUrl)]`. For a `tool_use` block call
+  `fetchUrl.execute(block.input)` and send the result back as `tool_result`.
+- **OpenAI Chat Completions:** `tools: [toOpenAITool(fetchUrl, { strict: true })]`.
+- **OpenAI Responses:** the same fields without nesting:
+  `tools: [{ type: 'function', ...toOpenAITool(fetchUrl).function, strict: true }]`.
+- **Vercel AI SDK:** `tools: { fetch_url: toAISDKTool(fetchUrl, jsonSchema) }`, with `jsonSchema` from `ai`.
+- **MCP** (`@modelcontextprotocol/server` 2.x):
+
+```typescript
+import { fromJsonSchema, McpServer } from '@modelcontextprotocol/server';
+
+const server = new McpServer({ name: 'web', version: '1.0.0' });
+server.registerTool(
+  fetchUrl.name,
+  {
+    description: fetchUrl.description,
+    inputSchema: fromJsonSchema<{ url: string }>({ ...fetchUrl.inputSchema })
+  },
+  async (input) => ({
+    content: [{ type: 'text', text: JSON.stringify(await fetchUrl.execute(input)) }]
+  })
+);
+```
+
+By default a failure rejects `execute()`. With `returnErrors: true` it resolves to
+`{ url, error: { code, message } }`. The codes are `invalid_input`, `url_not_allowed`, `too_large`,
+`unsupported_content_type`, `timeout`, `aborted` and `fetch_failed`. The messages never contain resolved IP
+addresses. `isSafeFetchToolError(value)` tells the two results apart.
+
+A 404 or 500 is not a failure: the result has its `status`, so the model can see the page.
+
+The page text is written by someone else. The tool limits where requests go and how much comes back, but it does
+not filter instructions hidden in a page. Treat its output as untrusted.
 
 ### Streaming LLM output (SSE / NDJSON)
 
@@ -490,10 +544,9 @@ for await (const evt of llm.sse('/v1/messages', {
 }
 ```
 
-`stopOnDone` (default `true`) ends OpenAI-style streams at `data: [DONE]`. `client.ndjson()` does the
-same for newline-delimited JSON (e.g. Ollama). Both parsers cancel the underlying stream on `break`,
-abort or error, and accept the same request options as any other call (`retry` is not applied to a
-stream once it has started).
+The loop ends at `data: [DONE]`, as OpenAI sends it, unless you pass `stopOnDone: false`. `client.ndjson()` does
+the same for newline-delimited JSON (Ollama, for example). Leaving the loop, an abort or an error closes the
+connection. A stream that has started is not retried.
 
 ---
 
@@ -509,13 +562,19 @@ import {
 } from 'advanced-client-fetch/all';
 ```
 
-Each preset configures defaults for timeouts, retries, caching and in-flight deduplication in its target runtime (presets never deduplicate or replay `POST`/`PUT` responses). Your own `plugins` are kept and run after the preset middleware (since 1.9.0). The Node.js preset caches only responses with explicit freshness headers (`createNodeClient({ cache: { requireCacheHeaders: false } })` restores the old "cache every 200 GET" behaviour). Options you pass always win over a specialised preset's defaults (e.g. `createAPIServerClient({ cache: false })`), and `headers` may be a plain object or a `Headers` instance. Presets do not configure proxies, agents or cookies; pass a custom `transport` / `cookies` option instead. The browser preset sends no `User-Agent` header (it would force CORS preflights).
+A preset is a client with retry, timeout and dedupe already set up for one runtime. The Node.js preset also caches
+responses that have freshness headers (`cache: { requireCacheHeaders: false }` caches every `200`). `POST` and `PUT`
+are never retried or shared.
+
+Your options win over the preset's defaults, and your `plugins` run after the preset's. Presets set up no proxy,
+agent or cookie jar.
 
 ---
 
-## Axios Adapter (`advanced-client-fetch-axios-adapter`)
+## Axios adapter
 
-Axios-compatible API backed by `advanced-client-fetch`:
+[`advanced-client-fetch-axios-adapter`](https://github.com/ytahirkose/advanced-client-fetch/blob/main/packages/axios-adapter/README.md)
+has the axios API. Its README lists what works and what differs.
 
 ```typescript
 import { createAxiosAdapter } from 'advanced-client-fetch-axios-adapter';
@@ -534,30 +593,35 @@ await api({ url: '/report', method: 'post', data: { a: 1 }, auth: { username: 'u
 try {
   await api.get('/missing');
 } catch (err) {
-  err.code;           // 'ERR_BAD_REQUEST' | 'ERR_BAD_RESPONSE' | 'ERR_NETWORK' | 'ECONNABORTED' | 'ERR_CANCELED'
-  err.response?.data; // parsed error body
+  if (!api.isAxiosError(err)) throw err;
+  console.log(err.code, err.response?.data); // 'ERR_BAD_REQUEST' and the parsed error body
 }
 ```
 
-Set `allowAbsoluteUrls: false` (axios ≥ 1.8 option, client-wide or per request) to keep every `url` below `baseURL`; protocol-relative `//evil.example/x` is treated as a path below `baseURL` (`<baseURL>/evil.example/x`) and `../` / encoded dot segments that would escape it reject with `ERR_INVALID_URL`. Core client options such as `fetchOptions` (e.g. an undici `dispatcher`) and `transport` are accepted too.
-
-Supports `.get/.post/.put/.patch/.delete/.head/.options/.request`, calling the instance as `api(config)` / `api(url, config)`, `.create()`, mutable `defaults`, `interceptors` with axios ordering (request interceptors run in reverse insertion order; `onRejected` handlers can recover), per-request `baseURL`, `params`/`paramsSerializer`, `validateStatus`, basic `auth`, `CancelToken` (`new CancelToken(executor)` and `CancelToken.source()`, with `reason` / `promise` / `throwIfRequested()`), `getUri`, `isAxiosError`, `isCancel`, and axios error codes. `instance.create()` starts from the instance's current `defaults` (including changes made after the instance was created), `defaults.headers.common` and per-method groups exist up front, and response headers have case-insensitive `get()` / `has()` helpers (non-enumerable, so keys and JSON are unchanged).
+Client options such as `plugins`, `fetchOptions`, `transport` and `allowAbsoluteUrls` can be passed too.
 
 ---
 
-## Error Hierarchy & Type Guards
+## Errors
 
-- `ClientError` (`4xx`), `ServerError` (`5xx`) — carry `status`, `response` (still readable) and `data` (parsed error body)
-- `NetworkError` (transport failure), `AdvancedClientFetchAbortError` (`reason: 'aborted' | 'timeout'`), `TimeoutError`
-- `SecurityError` (`type: 'ssrf' | 'redirect' | 'header' | 'size' | 'validator'`; also for connections refused by `createSafeLookup`), `RateLimitError`, `CircuitBreakerError`, `ValidationError` (bad URL, `maxContentLength`/`maxBodyLength`, `schema` failures)
-- `advanced-client-fetch` and `advanced-client-fetch/all` share one copy of core (since 1.8.0), so `instanceof` checks work across both entry points.
-- Library errors are never re-wrapped; other errors thrown by your middleware are passed through unchanged.
-- Type guards: `isHttpError`, `isNetworkError`, `isTimeoutError` (true for client timeouts too), `isAbortError`, `isSecurityError`, `isRetryError`, `isRateLimitError`, `isCircuitBreakerError`
+| Class | When |
+|-------|------|
+| `ClientError`, `ServerError` | 4xx and 5xx, with `status`, `data` (parsed body) and `response` |
+| `NetworkError` | the connection failed; the original error is in `cause` |
+| `TimeoutError` | a timeout; `isTimeoutError(error)` covers all of them |
+| `AdvancedClientFetchAbortError` | the caller aborted |
+| `SecurityError` | an SSRF check, a redirect or a size limit; see `type` |
+| `ValidationError` | an invalid URL, `maxContentLength`, `maxBodyLength` or a `schema` mismatch |
+| `RateLimitError`, `CircuitBreakerError` | the plugin refused the request |
 
-Key generators: `hashKey`/`createKeyGenerator` accept `'fnv' | 'md5' | 'sha256' | 'base64' | 'none'`. `'fnv'` (default) is a fast, unkeyed, non-cryptographic 64-bit hash: fine for keys, never a security boundary. `'sha256'` and `'md5'` compute real SHA-256 / MD5 since 1.9.1 (before, they returned the FNV hash).
+Each has a type guard (`isHttpError`, `isNetworkError`, `isSecurityError`, ...). Errors thrown by your own
+middleware are passed on unchanged.
+
+`hashKey` and `createKeyGenerator` use a fast hash by default (`'fnv'`). It is fine for cache keys, but anyone can
+construct two inputs with the same hash. Pass `'sha256'` where that matters.
 
 ---
 
 ## License
 
-MIT © [Yasar Tahir Kose](https://github.com/ytahirkose)
+MIT © [Yaşar Tahir Köse](https://github.com/ytahirkose)

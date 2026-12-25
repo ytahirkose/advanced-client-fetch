@@ -121,6 +121,22 @@ export function combineTimeoutAndSignal(
 }
 
 /**
+ * Wait for `work`, but reject as soon as `signal` aborts. For work that cannot be cancelled itself,
+ * such as a DNS lookup.
+ */
+export function untilAborted<T>(work: T | Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return Promise.resolve(work);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+    Promise.resolve(work)
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
+/**
  * Create a timeout signal
  */
 export function createTimeoutSignal(timeout: number): AbortSignal {

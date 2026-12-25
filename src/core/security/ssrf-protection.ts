@@ -20,6 +20,14 @@ const BODY_HEADERS = [
   "content-type"
 ];
 
+/**
+ * Release a body nobody reads. Not awaited: for a tee branch (a clone, a response shared by
+ * `dedupe()`) `cancel()` only settles once the other branch has ended too.
+ */
+function discardBody(response: Response): void {
+  response.body?.cancel().catch(() => {});
+}
+
 /** Absolute URL of a `Location` header; throws a SecurityError when it must not be followed. */
 function resolveRedirectTarget(location: string, from: string, options: SecurityOptions): string {
   const reject = (message: string) =>
@@ -72,20 +80,32 @@ export function createSSRFProtection(options: SecurityOptions = {}): Middleware 
     const initialReq = ctx.req;
     const initialUrl = initialReq.url;
 
-    await assertUrlAllowed(initialUrl, options, false);
+    await assertUrlAllowed(initialUrl, options, false, ctx.signal);
+
+    if (!validateRedirects) {
+      await next();
+      return;
+    }
+
+    // Before anything else runs: an interceptor may have rebuilt the request without `manual`, and
+    // fetch would then follow redirects that nobody checks
+    let currentReq = initialReq;
+    if (currentReq.redirect !== "manual") {
+      currentReq = cloneRequest(currentReq, { redirect: "manual" });
+      ctx.req = currentReq;
+      ctx.request = currentReq;
+    }
 
     // The caller passed `maxRedirects: 0` to the client or the request and wants the 3xx itself.
     // With `maxRedirects: 0` in these options a redirect stays a violation.
     if (
-      !validateRedirects ||
-      ((ctx.meta as Record<symbol, unknown> | undefined)?.[RETURN_REDIRECT_RESPONSE] === true &&
-        maxRedirects > 0)
+      (ctx.meta as Record<symbol, unknown> | undefined)?.[RETURN_REDIRECT_RESPONSE] === true &&
+      maxRedirects > 0
     ) {
       await next();
       return;
     }
 
-    let currentReq = initialReq;
     // Body to replay on 307/308. A body registered by the client (string, binary, Blob, FormData,
     // URLSearchParams) is reused as-is; a streamed body is never tee'd (that would buffer the
     // whole upload in memory) and cannot be replayed. Unregistered bodies fall back to a tee.
@@ -95,12 +115,6 @@ export function createSSRFProtection(options: SecurityOptions = {}): Middleware 
     const replaySource =
       currentReq.body !== null && registeredBody === undefined ? currentReq.clone() : undefined;
     let cachedBodyBuffer: ArrayBuffer | undefined;
-
-    if (currentReq.redirect !== "manual") {
-      currentReq = cloneRequest(currentReq, { redirect: "manual" });
-      ctx.req = currentReq;
-      ctx.request = currentReq;
-    }
 
     let redirectCount = 0;
     const releaseReplaySource = () => {
@@ -117,7 +131,7 @@ export function createSSRFProtection(options: SecurityOptions = {}): Middleware 
 
         const res = ctx.res ?? ctx.response;
         if (res && res.type === "opaqueredirect") {
-          await res.body?.cancel().catch(() => {});
+          discardBody(res);
           throw reportViolation(options, {
             type: "redirect",
             message:
@@ -137,7 +151,7 @@ export function createSSRFProtection(options: SecurityOptions = {}): Middleware 
         }
 
         if (redirectCount >= maxRedirects) {
-          await res.body?.cancel().catch(() => {});
+          discardBody(res);
           throw reportViolation(options, {
             type: "redirect",
             message: `SSRF protection: Maximum redirects (${maxRedirects}) exceeded`,
@@ -148,14 +162,14 @@ export function createSSRFProtection(options: SecurityOptions = {}): Middleware 
         let nextUrl: string;
         try {
           nextUrl = resolveRedirectTarget(location, currentReq.url, options);
-          await assertUrlAllowed(nextUrl, options, true);
+          await assertUrlAllowed(nextUrl, options, true, ctx.signal);
         } catch (err) {
-          await res.body?.cancel().catch(() => {});
+          discardBody(res);
           throw err;
         }
 
         // Release the redirect response body before following
-        await res.body?.cancel().catch(() => {});
+        discardBody(res);
 
         redirectCount++;
 

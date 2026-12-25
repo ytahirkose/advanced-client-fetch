@@ -38,7 +38,7 @@ export interface CachePluginOptions extends CacheOptions {
    * used entries are evicted first. Ignored when you pass your own `storage`.
    */
   maxTotalBytes?: number;
-  /** Cache key generator */
+  /** Cache key generator (default: method and URL). `key` is the same option; this one wins. */
   keyGenerator?: (request: Request) => string;
   /** Cache validation */
   validateResponse?: (response: Response) => boolean;

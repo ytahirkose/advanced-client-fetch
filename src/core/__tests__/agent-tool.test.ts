@@ -371,6 +371,13 @@ describe("deadline and tool formats", () => {
 });
 
 describe("text extraction", () => {
+  it("ends comments and raw text where browsers do", () => {
+    for (const comment of ["<!-->", "<!--->", "<!--x--!>", "<!-- a > b -->"]) {
+      expect(stripHtmlToText(`<b>a</b>${comment}<b>b</b>`)).toBe("ab");
+    }
+    expect(stripHtmlToText("a<script/>secret()</script>b")).toBe("a b");
+  });
+
   it("stripHtmlToText stays linear with many raw-text tags", () => {
     const html = "<script></script>".repeat(Math.ceil((2 * 1024 * 1024) / 17));
     const started = performance.now();
@@ -454,5 +461,38 @@ describe("errors, content types and AI SDK shape", () => {
     expect(
       toSafeFetchToolError(new Error("connect to 10.0.0.1 and fe80::1 failed"), "x").error.message
     ).not.toMatch(/10\.0\.0\.1|fe80/);
+  });
+});
+
+describe("tool formats fit the official SDKs", () => {
+  it("is assignable to their tool types without a cast (checked by `pnpm typecheck`)", () => {
+    // The relevant parts of `openai`, `@anthropic-ai/sdk` and `@ai-sdk/provider-utils`
+    interface AnthropicTool {
+      name: string;
+      input_schema: { type: "object"; required?: string[] | null; [key: string]: unknown };
+    }
+    interface ResponsesTool {
+      type: "function";
+      name: string;
+      parameters: { [key: string]: unknown } | null;
+      strict: boolean | null;
+    }
+    interface SdkSchema {
+      jsonSchema: unknown;
+    }
+    const tool = createSafeFetchTool({ resolveHost: false });
+    const anthropic: AnthropicTool = toAnthropicTool(tool);
+    const responses: ResponsesTool = {
+      type: "function",
+      ...toOpenAITool(tool).function,
+      strict: true
+    };
+    const aiSdk: { inputSchema: SdkSchema } = toAISDKTool(
+      tool,
+      (schema): SdkSchema => ({ jsonSchema: schema })
+    );
+    expect(anthropic.input_schema.type).toBe("object");
+    expect(responses.parameters).toEqual(tool.inputSchema);
+    expect(aiSdk.inputSchema.jsonSchema).toBe(tool.inputSchema);
   });
 });

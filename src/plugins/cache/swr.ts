@@ -1,4 +1,5 @@
 import type { Context, Middleware } from "../../core/index";
+import { untilAborted } from "../../core/signal";
 import { setBackgroundTimer } from "../../core/timers";
 import { requestDirectives, reuseDirectives } from "../shared/cache-control";
 import { normalizePluginHeaderNames } from "../shared/credentials";
@@ -13,6 +14,7 @@ import {
   isRangeRequest,
   isStorableStatus,
   isStreamingExchange,
+  mustRevalidate,
   STREAMING_CONTENT_TYPE
 } from "./policy";
 import { ResponseStore } from "./response-store";
@@ -68,14 +70,6 @@ function revalidateInBackground(
   });
 }
 
-/** Rejects once `signal` aborts (for work that cannot be aborted itself). */
-function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-    work.then(resolve, reject);
-  });
-}
-
 /**
  * Create cache middleware with stale-while-revalidate
  */
@@ -90,7 +84,8 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
     staleWhileRevalidate = true,
     cacheAuthenticated = false,
     revalidate,
-    keyGenerator = defaultCacheKey,
+    key,
+    keyGenerator = key ?? defaultCacheKey,
     validateResponse,
     maxEntryBytes,
     revalidateTimeout = DEFAULT_REVALIDATE_TIMEOUT
@@ -154,7 +149,7 @@ export function cacheWithSWR(options: CachePluginOptions = {}): Middleware {
     if (stored) {
       const { age, freshFor } = readStamp(stored, ttl);
       const isFresh = age < freshFor;
-      if (isFresh || (age < totalTtl && staleWhileRevalidate)) {
+      if (isFresh || (age < totalTtl && staleWhileRevalidate && !mustRevalidate(stored))) {
         ctx.res = ctx.response = replay(stored);
         ctx.meta.cacheHit = true;
         if (!isFresh) {

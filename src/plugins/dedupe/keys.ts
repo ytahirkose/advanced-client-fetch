@@ -25,6 +25,19 @@ const SELECTING_HEADERS = [
   "if-unmodified-since"
 ];
 
+/**
+ * `redirect` / `credentials` when they are not the fetch defaults: a request that wants the 3xx
+ * itself (`maxRedirects: 0`) or sends no cookies gets another response for the same URL.
+ */
+export function fetchModeOf(request: Request): string {
+  const { redirect, credentials } = request;
+  const modes = [
+    redirect && redirect !== "follow" ? redirect : "",
+    credentials && credentials !== "same-origin" ? credentials : ""
+  ];
+  return modes.filter(Boolean).join(",");
+}
+
 /** The selecting headers of a request as `name:value` pairs, '' when it has none. */
 export function selectingTuple(headers: Headers): string {
   const pairs: Array<[string, string]> = [];
